@@ -29,6 +29,9 @@ import threading
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
+from config_layers import write_deployment  # noqa: E402
+
 # 1..19, derived from the process id: a band of its own, and one that is below
 # the band the runtime CLI test and application_client_test share
 # (20 + pid % 190, that is 20..209), so no two entries of a parallel `ctest -j`
@@ -313,7 +316,7 @@ def build_workspace(source_dir):
     config = json.loads((source_dir / "config/sdk.json").read_text("utf-8"))
     config["telemetry"]["directory"] = str(workspace / "logs")
     config["dds"]["domain"] = CONFIG_DOMAIN
-    (workspace / "config.json").write_text(json.dumps(config), "utf-8")
+    write_deployment(source_dir / "config/sdk.json", workspace / "config.json", config)
     (workspace / "malformed.json").write_text(
         '{"schema_version": 1, "backend": "fake"', "utf-8"
     )

@@ -14,6 +14,9 @@ import threading
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
+from config_layers import load_json, write_robot  # noqa: E402
+
 DOMAIN = 80 + (os.getpid() % 80)
 FAILURES = []
 
@@ -77,17 +80,18 @@ class Runtime:
 
 
 def make_config(source, workspace, imu_required=False):
-    document = json.loads(
-        (source / "tests/support/hardware/real_two_joint.json").read_text()
-    )
+    fixture = source / "tests/support/hardware/real_two_joint.json"
+    document = load_json(fixture)
     document.pop("_comment", None)
+    instance = load_json(fixture.parent / document["robot_instance"])
+    model = load_json(fixture.parent / instance["robot_model"])
     document["telemetry"]["directory"] = str(workspace / "logs")
     document["dds"]["domain"] = DOMAIN
     if imu_required:
         document["runtime"]["imu_required"] = True
-        document["robot"]["imu"] = {"hardware_id": "test-imu", "baudrate": 921600}
+        instance["imu"] = {"hardware_id": "test-imu", "baudrate": 921600}
     path = workspace / ("config-imu.json" if imu_required else "config.json")
-    path.write_text(json.dumps(document))
+    write_robot(path, document, model, instance)
     return path
 
 

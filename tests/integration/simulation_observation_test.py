@@ -34,6 +34,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "tests/support"))
+from config_layers import write_robot  # noqa: E402
 from simulation.main import Runner, load_bootstrap  # noqa: E402
 from simulation.mujoco_warp_engine import MujocoWarpEngine  # noqa: E402
 
@@ -128,23 +130,46 @@ def run(build, peer, yaw):
             socket_directory=str(directory),
             engine="mujoco_warp",
             engine_sha256="a" * 64,
-            asset_sha256="b" * 64,
-            model_path=str(model),
             physics_dt_us=1000,
             host_startup_timeout_us=30000000,
             host_phase_timeout_us=10000000,
-            base_body="base",
-            imu_site="imu",
-            weld_name="support",
             initial_base_position=[0, 0, 1.2],
             initial_base_quaternion=quaternion(0.45, -0.30, yaw),
             initial_joint_position=dict(zip(("test_left", "test_right"), Q)),
-            joint_mapping={
-                n: dict(joint=n, actuator=n) for n in ("test_left", "test_right")
-            },
         )
+        instance = {
+            "schema_version": 1,
+            "robot_model": None,  # Replaced by write_robot with the generated name.
+            "backend": "sim",
+            "simulation": {
+                "model_path": model.name,
+                "asset_sha256": "b" * 64,
+                "base_body": "base",
+                "imu_site": "imu",
+                "weld_name": "support",
+                "joint_mapping": {
+                    n: dict(joint=n, actuator=n) for n in ("test_left", "test_right")
+                },
+            },
+        }
+        robot_model = {
+            "schema_version": 1,
+            "model_id": "irmv-observation-fixture",
+            "revision": "1",
+            "units": {"position": "rad", "velocity": "rad_s", "torque": "Nm"},
+            "joints": [
+                {
+                    "name": n,
+                    "position_min": -2,
+                    "position_max": 2,
+                    "velocity_limit": 10,
+                    "torque_limit": 20,
+                }
+                for n in ("test_left", "test_right")
+            ],
+        }
         config = directory / "sdk.json"
-        config.write_text(json.dumps(cfg))
+        write_robot(config, cfg, robot_model, instance)
         contract = json.loads(
             (ROOT / "tests/support/deployment/valid_two_axis.json")
             .read_text()

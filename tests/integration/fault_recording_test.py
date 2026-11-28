@@ -37,6 +37,9 @@ import tempfile
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
+from config_layers import write_deployment  # noqa: E402
+
 # Fixed test domains 150..153 are already taken by the record/application
 # tests, and the scenario harness allocates its own entries from the 190..229
 # band. 154 is outside both and is unique to this test.
@@ -145,7 +148,7 @@ def run(source_root, runtime_binary, read_record, peer_binary, work, failures, f
         "directory": str(runs_directory),
     }
     config_path = work / "sdk.json"
-    config_path.write_text(json.dumps(document, indent=2) + "\n")
+    write_deployment(source_root / "config" / "sdk.json", config_path, document)
 
     runtime_log = work / "runtime.log"
     peer_log = work / "peer.log"

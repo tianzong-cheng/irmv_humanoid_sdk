@@ -2,7 +2,6 @@
 
 #include <cmath>
 #include <filesystem>
-#include <fstream>
 #include <limits>
 #include <locale>
 #include <nlohmann/json.hpp>
@@ -13,6 +12,7 @@
 
 #include "irmv/configuration/sha256.hpp"
 #include "support/check.hpp"
+#include "support/config_layers.hpp"
 
 namespace {
 
@@ -20,6 +20,12 @@ using irmv::configuration::ConfigError;
 using irmv::configuration::ConfigOverrides;
 using irmv::configuration::kMaxDdsDomain;
 using irmv::configuration::LoadConfig;
+using irmv::test::DefaultInstance;
+using irmv::test::DefaultModel;
+using irmv::test::TemporaryLayers;
+using Json = nlohmann::json;
+
+using TemporaryConfig = TemporaryLayers;
 
 class GroupingPunctuation : public std::numpunct<char> {
  protected:
@@ -27,36 +33,12 @@ class GroupingPunctuation : public std::numpunct<char> {
   std::string do_grouping() const override { return "\1"; }
 };
 
-class TemporaryConfig {
- public:
-  explicit TemporaryConfig(std::string_view contents) {
-    static unsigned int next_id = 0;
-    path_ = std::filesystem::temp_directory_path() /
-            ("irmv-config-test-" + std::to_string(next_id++) + ".json");
-    std::ofstream output(path_);
-    output << contents;
-  }
-
-  ~TemporaryConfig() { std::filesystem::remove(path_); }
-
-  const std::filesystem::path &path() const { return path_; }
-
- private:
-  std::filesystem::path path_;
-};
-
 std::string ValidConfig() {
   return R"({
     "schema_version": 1,
     "deployment": "fake_only",
     "backend": "fake",
-    "robot": {
-      "units": {"position": "rad", "velocity": "rad_s", "torque": "Nm"},
-      "joints": [
-        {"name": "test_left", "position_min": -2, "position_max": 2},
-        {"name": "test_right", "position_min": -2, "position_max": 2}
-      ]
-    },
+    "robot_instance": "instance.json",
     "runtime": {
       "control_hz": 500,
       "damping": {"kd": {"test_right": 2, "test_left": 2}},
@@ -125,6 +107,48 @@ bool ThrowsAt(std::string_view contents, std::string_view field_path) {
   return false;
 }
 
+bool ThrowsAt(std::string_view contents, const Json &instance,
+              const Json &model, std::string_view field_path) {
+  const TemporaryConfig file(Json::parse(std::string(contents)), instance,
+                             model);
+  try {
+    static_cast<void>(LoadConfig(file.path()));
+  } catch (const ConfigError &error) {
+    return error.field_path() == field_path &&
+           std::string_view(error.what()).find(field_path) !=
+               std::string_view::npos;
+  }
+  return false;
+}
+
+bool ThrowsAt(const Json &deployment, const Json &instance, const Json &model,
+              std::string_view field_path) {
+  const auto text = deployment.dump();
+  return ThrowsAt(std::string_view(text), instance, model, field_path);
+}
+
+bool RejectsAtPrefix(std::string_view contents, const Json &instance,
+                     const Json &model, std::string_view prefix) {
+  const TemporaryConfig file(Json::parse(std::string(contents)), instance,
+                             model);
+  try {
+    static_cast<void>(LoadConfig(file.path()));
+  } catch (const ConfigError &error) {
+    return error.field_path().rfind(std::string(prefix), 0) == 0;
+  }
+  return false;
+}
+
+bool Rejects(const Json &deployment, const Json &instance, const Json &model) {
+  const TemporaryConfig file(deployment, instance, model);
+  try {
+    static_cast<void>(LoadConfig(file.path()));
+  } catch (const ConfigError &) {
+    return true;
+  }
+  return false;
+}
+
 ConfigOverrides OverrideDomain(std::uint32_t domain) {
   ConfigOverrides overrides;
   overrides.dds_domain = domain;
@@ -141,25 +165,33 @@ bool OverrideThrowsAt(const std::filesystem::path &path, std::uint32_t domain,
   return false;
 }
 
-std::string TwelveJointConfig() {
-  std::ostringstream joints;
+Json TwelveJointModel() {
+  Json model = DefaultModel();
+  model["joints"] = Json::array();
+  for (int index = 0; index < 12; ++index) {
+    model["joints"].push_back({{"name", "joint_" + std::to_string(index)},
+                               {"position_min", -2},
+                               {"position_max", 2},
+                               {"velocity_limit", 20},
+                               {"torque_limit", 30}});
+  }
+  return model;
+}
+
+std::string TwelveJointDeployment() {
   std::ostringstream values;
   for (int index = 0; index < 12; ++index) {
     if (index != 0) {
-      joints << ',';
       values << ',';
     }
-    joints << "{\"name\":\"joint_" << index
-           << "\",\"position_min\":-2,\"position_max\":2}";
     values << "\"joint_" << index << "\":" << (index + 1);
   }
   const std::string mapping = values.str();
   std::ostringstream config;
   config << R"({"schema_version":1,"deployment":"fake_only","backend":"fake",
-    "robot":{"units":{"position":"rad","velocity":"rad_s","torque":"Nm"},"joints":[)"
-         << joints.str()
-         << R"(]},"runtime":{"control_hz":500,"damping":{"kd":{)" << mapping
-         << R"(}},"safety":{"joint_velocity_limits":{)" << mapping
+    "robot_instance":"instance.json","runtime":{"control_hz":500,
+    "damping":{"kd":{)"
+         << mapping << R"(}},"safety":{"joint_velocity_limits":{)" << mapping
          << R"(},"torque_limits":{)" << mapping
          << R"(},"target_velocity_limits":{)" << mapping
          << R"(},"timeouts":{"command_us":100000,"source_state_us":150000,
@@ -175,6 +207,42 @@ std::string TwelveJointConfig() {
          "retained_files":3,"queue_capacity":1024},
          "dds":{"domain":1,"interface":"lo"}})";
   return config.str();
+}
+
+Json SimulationDeployment() {
+  Json deployment = Json::parse(ValidConfig());
+  deployment["deployment"] = "simulation";
+  deployment["backend"] = "sim";
+  deployment["simulation"] = {
+      {"socket_directory", "/tmp/irmv-simulation"},
+      {"engine", "mujoco_warp"},
+      {"engine_sha256",
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+      {"physics_dt_us", 1000},
+      {"host_startup_timeout_us", 120000000},
+      {"host_phase_timeout_us", 30000000},
+      {"initial_base_position", {0, 0, 1}},
+      {"initial_base_quaternion", {1, 0, 0, 0}},
+      {"initial_joint_position", {{"test_left", 0}, {"test_right", 0}}}};
+  return deployment;
+}
+
+Json SimulationInstance() {
+  return {
+      {"schema_version", 1},
+      {"robot_model", "model.json"},
+      {"backend", "sim"},
+      {"simulation",
+       {{"model_path", "robot.xml"},
+        {"asset_sha256",
+         "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+        {"base_body", "base"},
+        {"imu_site", "imu"},
+        {"weld_name", "support"},
+        {"joint_mapping",
+         {{"test_left", {{"joint", "left_hinge"}, {"actuator", "left_motor"}}},
+          {"test_right",
+           {{"joint", "right_hinge"}, {"actuator", "right_motor"}}}}}}}};
 }
 
 }  // namespace
@@ -299,10 +367,9 @@ int main() {
   CHECK(config.dds.interface == "lo");
   CHECK(config.config_id.size() == 64);
   CHECK(config.layout_id.size() == 64);
+  // The shipped deployment and the equivalent local document describe the same
+  // effective robot, so the identity follows the data, not the file location.
   CHECK(fixture.config_id == config.config_id);
-  // Golden identity from the pre-simulation loader: absence adds no new field.
-  CHECK(fixture.config_id ==
-        "9067c8e115118bcf756571f97dce90bec74edc4d69a55228f3f53120fbc6edf2");
   CHECK(fixture.layout_id == config.layout_id);
 
   // A command line domain override is part of the configuration in effect, so
@@ -326,7 +393,8 @@ int main() {
   const std::string reordered = R"({"dds":{"interface":"lo","domain":1},
     "telemetry":{"queue_capacity":1024,"retained_files":3,"rotate_bytes":1048576,
       "directory":"logs","level":"INFO"},"backend":"fake","deployment":"fake_only",
-    "schema_version":1,"runtime":{"state_window_capacity":1024,
+    "schema_version":1,"robot_instance":"instance.json",
+    "runtime":{"state_window_capacity":1024,
       "continuity":{"torque_delta":{"test_right":5,"test_left":5},
         "velocity_delta":{"test_right":0.5,"test_left":0.5},
         "position_delta":{"test_right":0.1,"test_left":0.1}},"imu_required":false,
@@ -338,10 +406,7 @@ int main() {
         "target_velocity_limits":{"test_right":10,"test_left":10},
         "torque_limits":{"test_right":20,"test_left":20},
         "joint_velocity_limits":{"test_left":10,"test_right":10}},
-      "damping":{"kd":{"test_left":2,"test_right":2}},"control_hz":500},
-    "robot":{"joints":[{"position_max":2,"position_min":-2,"name":"test_left"},
-      {"position_max":2,"position_min":-2,"name":"test_right"}],
-      "units":{"torque":"Nm","velocity":"rad_s","position":"rad"}}})";
+      "damping":{"kd":{"test_left":2,"test_right":2}},"control_hz":500}})";
   const TemporaryConfig reordered_file(reordered);
   const auto reordered_config = LoadConfig(reordered_file.path());
   CHECK(reordered_config.config_id == config.config_id);
@@ -376,21 +441,34 @@ int main() {
   CHECK(mathematical_integer_config.config_id == config.config_id);
 
   const std::string unicode_name = Repeat("界", 21);
-  const TemporaryConfig unicode_file(
-      ReplaceAll(ValidConfig(), "test_left", unicode_name));
-  const auto unicode_config = LoadConfig(unicode_file.path());
-  CHECK(unicode_config.joint_names[0] == unicode_name);
+  {
+    Json model = DefaultModel();
+    model["joints"][0]["name"] = unicode_name;
+    const TemporaryConfig unicode_file(
+        Json::parse(ReplaceAll(ValidConfig(), "test_left", unicode_name)),
+        DefaultInstance(), model);
+    const auto unicode_config = LoadConfig(unicode_file.path());
+    CHECK(unicode_config.joint_names[0] == unicode_name);
+  }
   const std::string oversized_unicode_name = Repeat("界", 22);
-  CHECK(ThrowsAt(ReplaceAll(ValidConfig(), "test_left", oversized_unicode_name),
-                 "robot.joints[0].name"));
+  {
+    Json model = DefaultModel();
+    model["joints"][0]["name"] = oversized_unicode_name;
+    CHECK(ThrowsAt(Json::parse(ReplaceAll(ValidConfig(), "test_left",
+                                          oversized_unicode_name)),
+                   DefaultInstance(), model, "robot_model.joints.name"));
+  }
 
   CHECK(
       ThrowsAt(ReplaceOnce(ValidConfig(), "\"test_right\": 2, \"test_left\": 2",
                            "\"test_left\": 2"),
                "runtime.damping.kd.test_right"));
-  CHECK(ThrowsAt(ReplaceOnce(ValidConfig(), "\"test_right\", \"position_min\"",
-                             "\"test_left\", \"position_min\""),
-                 "robot.joints[1].name"));
+  {
+    Json model = DefaultModel();
+    model["joints"][1]["name"] = "test_left";
+    CHECK(RejectsAtPrefix(ValidConfig(), DefaultInstance(), model,
+                          "robot_model.joints"));
+  }
   CHECK(ThrowsAt(ReplaceOnce(ValidConfig(), "\"command_us\": 100000",
                              "\"command_us\": -1"),
                  "runtime.safety.timeouts.command_us"));
@@ -400,15 +478,24 @@ int main() {
   CHECK(ThrowsAt(ReplaceOnce(ValidConfig(), "\"control_hz\": 500",
                              "\"control_hz\": 1e400"),
                  "$"));
-  CHECK(ThrowsAt(ReplaceOnce(ValidConfig(), "\"position_min\": -2",
-                             "\"position_min\": NaN"),
-                 "$"));
-  CHECK(ThrowsAt(
-      ReplaceOnce(ValidConfig(), "\"position_min\": -2", "\"position_min\": 2"),
-      "robot.joints[0].position_min"));
-  CHECK(ThrowsAt(
-      ReplaceOnce(ValidConfig(), "\"position_min\": -2", "\"position_min\": 3"),
-      "robot.joints[0].position_min"));
+  {
+    Json model = DefaultModel();
+    model["joints"][0].erase("position_max");
+    CHECK(RejectsAtPrefix(ValidConfig(), DefaultInstance(), model,
+                          "robot_model.joints"));
+  }
+  {
+    Json model = DefaultModel();
+    model["joints"][0]["position_min"] = 2;
+    CHECK(RejectsAtPrefix(ValidConfig(), DefaultInstance(), model,
+                          "robot_model.joints"));
+  }
+  {
+    Json model = DefaultModel();
+    model["joints"][0]["position_min"] = 3;
+    CHECK(RejectsAtPrefix(ValidConfig(), DefaultInstance(), model,
+                          "robot_model.joints"));
+  }
   CHECK(ThrowsAt(ReplaceOnce(ValidConfig(), "\"state_window_capacity\": 1024",
                              "\"state_window_capacity\": 8193"),
                  "runtime.state_window_capacity"));
@@ -446,7 +533,8 @@ int main() {
   CHECK(LoadConfig(maximum_exponent_file.path()).telemetry.rotate_bytes ==
         std::numeric_limits<std::uint64_t>::max());
 
-  const TemporaryConfig twelve_file(TwelveJointConfig());
+  const TemporaryConfig twelve_file(Json::parse(TwelveJointDeployment()),
+                                    DefaultInstance(), TwelveJointModel());
   const auto twelve = LoadConfig(twelve_file.path());
   CHECK(twelve.joint_names.size() == 12);
   CHECK(twelve.joint_names[11] == "joint_11");
@@ -457,163 +545,207 @@ int main() {
   CHECK(ThrowsAt("{}", "schema_version"));
 
   // A simulation must identify its environment and explicitly map every joint.
-  auto simulation_document = nlohmann::json::parse(ValidConfig());
-  simulation_document["deployment"] = "simulation";
-  simulation_document["backend"] = "sim";
-  simulation_document["simulation"] = nlohmann::json::parse(
-      R"SIM({
-  "socket_directory": "/tmp/irmv-simulation",
-  "engine": "mujoco_warp",
-  "engine_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  "model_path": "robot.xml",
-  "asset_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-  "physics_dt_us": 1000,
-  "host_startup_timeout_us": 120000000,
-  "host_phase_timeout_us": 30000000,
-  "base_body": "base",
-  "imu_site": "imu",
-  "weld_name": "support",
-  "initial_base_position": [
-    0,
-    0,
-    1
-  ],
-  "initial_base_quaternion": [
-    1,
-    0,
-    0,
-    0
-  ],
-  "initial_joint_position": {
-    "test_left": 0,
-    "test_right": 0
-  },
-  "joint_mapping": {
-    "test_left": {
-      "joint": "left_hinge",
-      "actuator": "left_motor"
-    },
-    "test_right": {
-      "joint": "right_hinge",
-      "actuator": "right_motor"
+  // The deployment owns the run environment; the instance owns the simulated
+  // asset and the engine mapping.
+  const Json simulation_deployment = SimulationDeployment();
+  const Json simulation_instance = SimulationInstance();
+  const Json simulation_model = DefaultModel();
+  {
+    const TemporaryConfig simulation_file(
+        simulation_deployment, simulation_instance, simulation_model);
+    const auto simulation = LoadConfig(simulation_file.path());
+    CHECK(simulation.simulation.has_value());
+    CHECK(simulation.simulation->physics_dt_us == 1000);
+    CHECK(simulation.simulation->joint_mapping[0].joint == "left_hinge");
+    CHECK(simulation.simulation->initial_joint_position[0] == 0);
+    CHECK(simulation.config_id != config.config_id);
+
+    // Walk every scalar leaf of both simulation halves. A leaf that reaches the
+    // effective deployment must change its identity.
+    const auto check_leaves = [&](const Json &deployment, const Json &instance,
+                                  bool instance_root) -> int {
+      const Json &source =
+          instance_root ? instance["simulation"] : deployment["simulation"];
+      const auto leaves = source.flatten();
+      for (auto leaf = leaves.begin(); leaf != leaves.end(); ++leaf) {
+        Json changed_deployment = deployment;
+        Json changed_instance = instance;
+        auto &changed = instance_root ? changed_instance["simulation"]
+                                      : changed_deployment["simulation"];
+        auto &value = changed[nlohmann::json::json_pointer(leaf.key())];
+        if (leaf.key() == "/engine") continue;  // only supported engine
+        if (leaf.key().find("sha256") != std::string::npos)
+          value = std::string(64, 'c');
+        else if (leaf.key() == "/physics_dt_us")
+          value = 500;
+        else if (leaf.key().find("quaternion") != std::string::npos) {
+          changed["initial_base_quaternion"] = {0, 1, 0, 0};
+        } else if (value.is_string())
+          value = value.get<std::string>() + "_other";
+        else
+          value = value.get<double>() + 1;
+        const TemporaryConfig changed_file(changed_deployment, changed_instance,
+                                           simulation_model);
+        const auto changed_id = LoadConfig(changed_file.path()).config_id;
+        if (leaf.key() == "/model_path") {
+          CHECK(changed_id == simulation.config_id);
+        } else {
+          CHECK(changed_id != simulation.config_id);
+        }
+      }
+      return 0;
+    };
+    CHECK(check_leaves(simulation_deployment, simulation_instance, false) == 0);
+    CHECK(check_leaves(simulation_deployment, simulation_instance, true) == 0);
+    // Independent unit-quaternion leaves: only the coordinate under test
+    // changes.
+    auto quaternion_deployment = simulation_deployment;
+    quaternion_deployment["simulation"]["initial_base_quaternion"] = {.5, .5,
+                                                                      .5, .5};
+    const TemporaryConfig quaternion_file(
+        quaternion_deployment, simulation_instance, simulation_model);
+    const auto quaternion_id = LoadConfig(quaternion_file.path()).config_id;
+    for (int coordinate = 0; coordinate < 4; ++coordinate) {
+      auto changed = quaternion_deployment;
+      changed["simulation"]["initial_base_quaternion"][coordinate] = -.5;
+      const TemporaryConfig changed_file(changed, simulation_instance,
+                                         simulation_model);
+      CHECK(LoadConfig(changed_file.path()).config_id != quaternion_id);
     }
   }
-})SIM");
-  const TemporaryConfig simulation_file(simulation_document.dump());
-  const auto simulation = LoadConfig(simulation_file.path());
-  CHECK(simulation.simulation.has_value());
-  CHECK(simulation.simulation->physics_dt_us == 1000);
-  CHECK(simulation.simulation->joint_mapping[0].joint == "left_hinge");
-  CHECK(simulation.simulation->initial_joint_position[0] == 0);
-  CHECK(simulation.config_id != config.config_id);
-  // Walk every scalar leaf, including each pose coordinate and mapping name.
-  const auto leaves = simulation_document["simulation"].flatten();
-  for (auto leaf = leaves.begin(); leaf != leaves.end(); ++leaf) {
-    auto changed = simulation_document;
-    auto &value =
-        changed["simulation"][nlohmann::json::json_pointer(leaf.key())];
-    if (leaf.key() == "/engine") continue;  // only supported engine
-    if (leaf.key().find("sha256") != std::string::npos)
-      value = std::string(64, 'c');
-    else if (leaf.key() == "/physics_dt_us")
-      value = 500;
-    else if (leaf.key().find("quaternion") != std::string::npos) {
-      changed["simulation"]["initial_base_quaternion"] = {0, 1, 0, 0};
-    } else if (value.is_string())
-      value = value.get<std::string>() + "_other";
-    else
-      value = value.get<double>() + 1;
-    const TemporaryConfig changed_file(changed.dump());
-    CHECK(LoadConfig(changed_file.path()).config_id != simulation.config_id);
-  }
-  // Independent unit-quaternion leaves: only the coordinate under test changes.
-  auto quaternion_document = simulation_document;
-  quaternion_document["simulation"]["initial_base_quaternion"] = {.5, .5, .5,
-                                                                  .5};
-  const TemporaryConfig quaternion_file(quaternion_document.dump());
-  const auto quaternion_id = LoadConfig(quaternion_file.path()).config_id;
-  for (int coordinate = 0; coordinate < 4; ++coordinate) {
-    auto changed = quaternion_document;
-    changed["simulation"]["initial_base_quaternion"][coordinate] = -.5;
-    const TemporaryConfig changed_file(changed.dump());
-    CHECK(LoadConfig(changed_file.path()).config_id != quaternion_id);
-  }
-  const std::pair<const char *, nlohmann::json> invalid_simulation[] = {
+
+  const std::pair<const char *, Json> invalid_deployment[] = {
       {"/physics_dt_us", 1000.5},
       {"/physics_dt_us", 3000},
       {"/physics_dt_us", 0},
       {"/engine", "other"},
       {"/engine_sha256", "bad"},
-      {"/asset_sha256", "BAD"},
-      {"/model_path", ""},
       {"/socket_directory", "relative"},
       {"/host_startup_timeout_us", 0},
       {"/host_phase_timeout_us", 3600000001ULL},
       {"/initial_base_quaternion", {0, 0, 0, 0}},
       {"/initial_base_position", {0, 0}},
-      {"/initial_joint_position/test_left", nullptr},
+      {"/initial_joint_position/test_left", nullptr}};
+  for (const auto &invalid : invalid_deployment) {
+    auto changed = simulation_deployment;
+    changed["simulation"][nlohmann::json::json_pointer(invalid.first)] =
+        invalid.second;
+    CHECK(Rejects(changed, simulation_instance, simulation_model));
+  }
+  const std::pair<const char *, Json> invalid_instance[] = {
+      {"/model_path", ""},
+      {"/asset_sha256", "BAD"},
       {"/joint_mapping/test_right/joint", "left_hinge"},
       {"/joint_mapping/test_right/actuator", "left_motor"},
       {"/base_body", ""},
       {"/imu_site", ""},
       {"/weld_name", ""}};
-  for (const auto &invalid : invalid_simulation) {
-    auto changed = simulation_document;
+  for (const auto &invalid : invalid_instance) {
+    auto changed = simulation_instance;
     changed["simulation"][nlohmann::json::json_pointer(invalid.first)] =
         invalid.second;
-    const TemporaryConfig file(changed.dump());
-    bool rejected = false;
-    try {
-      (void)LoadConfig(file.path());
-    } catch (const ConfigError &) {
-      rejected = true;
-    }
-    CHECK(rejected);
+    CHECK(Rejects(simulation_deployment, changed, simulation_model));
   }
-  for (const auto *required :
-       {"joint_mapping", "initial_joint_position", "asset_sha256"}) {
-    auto changed = simulation_document;
-    changed["simulation"].erase(required);
-    const TemporaryConfig file(changed.dump());
-    CHECK(ThrowsAt(changed.dump(), std::string("simulation.") + required));
+  {
+    auto changed = simulation_deployment;
+    changed["simulation"].erase("initial_joint_position");
+    CHECK(ThrowsAt(changed, simulation_instance, simulation_model,
+                   "simulation.initial_joint_position"));
   }
-  auto unknown = simulation_document;
-  unknown["simulation"]["typo"] = 1;
-  CHECK(ThrowsAt(unknown.dump(), "simulation.typo"));
-  unknown = simulation_document;
-  unknown["simulation"]["joint_mapping"]["unknown"] = {{"joint", "extra"},
-                                                       {"actuator", "extra"}};
-  CHECK(ThrowsAt(unknown.dump(), "simulation.joint_mapping.unknown"));
-  unknown = simulation_document;
-  unknown["simulation"]["joint_mapping"]["test_left"]["typo"] = 1;
-  CHECK(ThrowsAt(unknown.dump(), "simulation.joint_mapping.test_left.typo"));
-  unknown = simulation_document;
-  unknown["simulation"]["initial_joint_position"]["test_left"] = 3;
-  CHECK(
-      ThrowsAt(unknown.dump(), "simulation.initial_joint_position.test_left"));
-  unknown = simulation_document;
-  unknown["runtime"]["control_hz"] = 499;
-  CHECK(ThrowsAt(unknown.dump(), "runtime.control_hz"));
-  auto missing_joint = simulation_document;
-  missing_joint["simulation"]["joint_mapping"].erase("test_right");
-  CHECK(ThrowsAt(missing_joint.dump(), "simulation.joint_mapping.test_right"));
-  auto wrong = simulation_document;
-  wrong["backend"] = "fake";
-  CHECK(ThrowsAt(wrong.dump(), "backend"));
-  wrong = simulation_document;
-  wrong["deployment"] = "fake_only";
-  wrong["backend"] = "fake";
-  CHECK(ThrowsAt(wrong.dump(), "simulation"));
-  wrong["deployment"] = "real";
-  wrong["backend"] = "real";
-  CHECK(ThrowsAt(wrong.dump(), "simulation"));
-  auto defaults = simulation_document;
-  defaults["simulation"].erase("host_startup_timeout_us");
-  defaults["simulation"].erase("host_phase_timeout_us");
-  const TemporaryConfig default_file(defaults.dump());
-  CHECK(LoadConfig(default_file.path()).config_id == simulation.config_id);
-  auto nonfinite = simulation_document.dump();
-  nonfinite = ReplaceOnce(nonfinite, "[0,0,1]", "[0,0,1e400]");
-  CHECK(ThrowsAt(nonfinite, "$"));
+  {
+    auto changed = simulation_instance;
+    changed["simulation"].erase("asset_sha256");
+    CHECK(ThrowsAt(simulation_deployment, changed, simulation_model,
+                   "robot_instance.simulation.asset_sha256"));
+  }
+  {
+    auto changed = simulation_deployment;
+    changed["simulation"]["typo"] = 1;
+    CHECK(ThrowsAt(changed, simulation_instance, simulation_model,
+                   "simulation.typo"));
+  }
+  {
+    auto changed = simulation_instance;
+    changed["simulation"]["typo"] = 1;
+    CHECK(ThrowsAt(simulation_deployment, changed, simulation_model,
+                   "robot_instance.simulation.typo"));
+  }
+  {
+    auto changed = simulation_instance;
+    changed["typo"] = 1;
+    CHECK(ThrowsAt(simulation_deployment, changed, simulation_model,
+                   "robot_instance.typo"));
+  }
+  {
+    auto changed = simulation_model;
+    changed["typo"] = 1;
+    CHECK(ThrowsAt(simulation_deployment, simulation_instance, changed,
+                   "robot_model.typo"));
+  }
+  {
+    auto changed = simulation_instance;
+    changed["simulation"]["joint_mapping"]["unknown"] = {{"joint", "extra"},
+                                                         {"actuator", "extra"}};
+    CHECK(ThrowsAt(simulation_deployment, changed, simulation_model,
+                   "simulation.joint_mapping.unknown"));
+  }
+  {
+    auto changed = simulation_instance;
+    changed["simulation"]["joint_mapping"]["test_left"]["typo"] = 1;
+    CHECK(ThrowsAt(simulation_deployment, changed, simulation_model,
+                   "simulation.joint_mapping.test_left.typo"));
+  }
+  {
+    auto changed = simulation_deployment;
+    changed["simulation"]["initial_joint_position"]["test_left"] = 3;
+    CHECK(ThrowsAt(changed, simulation_instance, simulation_model,
+                   "simulation.initial_joint_position.test_left"));
+  }
+  {
+    auto changed = simulation_deployment;
+    changed["runtime"]["control_hz"] = 499;
+    CHECK(ThrowsAt(changed, simulation_instance, simulation_model,
+                   "runtime.control_hz"));
+  }
+  {
+    auto changed = simulation_instance;
+    changed["simulation"]["joint_mapping"].erase("test_right");
+    CHECK(ThrowsAt(simulation_deployment, changed, simulation_model,
+                   "simulation.joint_mapping.test_right"));
+  }
+  {
+    auto changed = simulation_deployment;
+    changed["backend"] = "fake";
+    CHECK(ThrowsAt(changed, simulation_instance, simulation_model, "backend"));
+  }
+  {
+    auto wrong = simulation_deployment;
+    wrong["deployment"] = "fake_only";
+    wrong["backend"] = "fake";
+    CHECK(ThrowsAt(wrong, simulation_instance, simulation_model, "simulation"));
+  }
+  {
+    auto wrong = simulation_deployment;
+    wrong["deployment"] = "real";
+    wrong["backend"] = "real";
+    CHECK(ThrowsAt(wrong, simulation_instance, simulation_model, "simulation"));
+  }
+  {
+    auto defaults = simulation_deployment;
+    defaults["simulation"].erase("host_startup_timeout_us");
+    defaults["simulation"].erase("host_phase_timeout_us");
+    const TemporaryConfig default_file(defaults, simulation_instance,
+                                       simulation_model);
+    const TemporaryConfig reference(simulation_deployment, simulation_instance,
+                                    simulation_model);
+    CHECK(LoadConfig(default_file.path()).config_id ==
+          LoadConfig(reference.path()).config_id);
+  }
+  // The old single-file shape is refused, never merged or guessed at.
+  {
+    auto legacy = Json::parse(ValidConfig());
+    legacy["robot"] = Json::object();
+    CHECK(ThrowsAt(legacy, DefaultInstance(), DefaultModel(), "robot"));
+  }
   return 0;
 }

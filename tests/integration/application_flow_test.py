@@ -55,6 +55,9 @@ import threading
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
+from config_layers import write_deployment  # noqa: E402
+
 # Waits are bounded; the bounds are properties of the phase's configuration
 # (command_us 100 ms, source_state_us 150 ms, supervisor_us 300 ms,
 # request_deadline_us 1 s) plus scheduling slack on the test host.
@@ -278,7 +281,9 @@ class Case:
         config = json.loads((SOURCE_DIR / "config/sdk.json").read_text("utf-8"))
         config["dds"]["domain"] = self.domain
         config["telemetry"]["directory"] = str(self.work / "logs")
-        (self.work / "config.json").write_text(json.dumps(config, indent=2), "utf-8")
+        write_deployment(
+            SOURCE_DIR / "config/sdk.json", self.work / "config.json", config
+        )
         scenario = self.work / "fake_scenario.json"
         shutil.copyfile(SOURCE_DIR / fake_scenario, scenario)
         return self.work / "config.json", scenario

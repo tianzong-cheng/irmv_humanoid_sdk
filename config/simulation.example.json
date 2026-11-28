@@ -2,25 +2,7 @@
   "schema_version": 1,
   "deployment": "simulation",
   "backend": "sim",
-  "robot": {
-    "units": {
-      "position": "rad",
-      "velocity": "rad_s",
-      "torque": "Nm"
-    },
-    "joints": [
-      {
-        "name": "test_left",
-        "position_min": -2,
-        "position_max": 2
-      },
-      {
-        "name": "test_right",
-        "position_min": -2,
-        "position_max": 2
-      }
-    ]
-  },
+  "robot_instance": "simulation.example.robot-instance.json",
   "runtime": {
     "control_hz": 500,
     "damping": {
@@ -157,14 +139,9 @@
     "socket_directory": "/tmp/irmv-simulation-CHOOSE-NEW-RUN",
     "engine": "mujoco_warp",
     "engine_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-    "model_path": "USER_PREPARED/robot.xml",
-    "asset_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
     "physics_dt_us": 1000,
     "host_startup_timeout_us": 120000000,
     "host_phase_timeout_us": 30000000,
-    "base_body": "pelvis",
-    "imu_site": "imu",
-    "weld_name": "support",
     "initial_base_position": [
       0,
       0,
@@ -179,16 +156,6 @@
     "initial_joint_position": {
       "test_left": 0,
       "test_right": 0
-    },
-    "joint_mapping": {
-      "test_left": {
-        "joint": "left",
-        "actuator": "left"
-      },
-      "test_right": {
-        "joint": "right",
-        "actuator": "right"
-      }
     }
   }
 }

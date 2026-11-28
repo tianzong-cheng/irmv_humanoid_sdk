@@ -170,6 +170,7 @@ class ValidationTest(unittest.TestCase):
 
         sys.path.insert(0, str(ROOT / "tools"))
         from prepare_simulation_asset import prepare
+        from simulation.layers import resolve as resolve_layers
 
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
@@ -261,7 +262,11 @@ class ValidationTest(unittest.TestCase):
                         )
                     self.assertFalse(target.exists())
             cfg = json.loads(config.read_text())
-            model = mujoco.MjModel.from_xml_path(cfg["simulation"]["model_path"])
+            layers = resolve_layers(config)
+            model_file = Path(layers.simulation["model_path"])
+            if not model_file.is_absolute():
+                model_file = layers.instance_path.parent / model_file
+            model = mujoco.MjModel.from_xml_path(str(model_file))
             data = mujoco.MjData(model)
             for name, value in zip(
                 contract["action"]["joints"], contract["action"]["default_q"]
@@ -295,17 +300,15 @@ class ValidationTest(unittest.TestCase):
                 0.002,
                 places=9,
             )
-            manifest = json.loads(
-                Path(cfg["simulation"]["model_path"])
-                .with_suffix(".manifest.json")
-                .read_text()
-            )
+            manifest = json.loads(model_file.with_suffix(".manifest.json").read_text())
             self.assertEqual(manifest["collision_support_version"], 1)
             posed_cfg = json.loads(posed.read_text())
+            posed_layers = resolve_layers(posed)
+            posed_model_file = Path(posed_layers.simulation["model_path"])
+            if not posed_model_file.is_absolute():
+                posed_model_file = posed_layers.instance_path.parent / posed_model_file
             posed_manifest = json.loads(
-                Path(posed_cfg["simulation"]["model_path"])
-                .with_suffix(".manifest.json")
-                .read_text()
+                posed_model_file.with_suffix(".manifest.json").read_text()
             )
             pose = dict(test_left=0.6, test_right=0.5)
             self.assertEqual(

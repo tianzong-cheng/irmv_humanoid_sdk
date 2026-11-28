@@ -191,7 +191,37 @@ def main():
             simulation = data.get("simulation")
             if not isinstance(simulation, dict):
                 raise ValueError(f"{config}: expected a simulation object")
+            instance = data.get("robot_instance")
+            if not isinstance(instance, str) or not instance:
+                raise ValueError(f"{config}: expected robot_instance")
+            instance_path = (config.parent / instance).resolve()
+            unit = json.loads(
+                instance_path.read_text(encoding="utf-8"), parse_float=JsonNumber
+            )
+            asset = unit.get("simulation") if isinstance(unit, dict) else None
+            model_ref = unit.get("robot_model") if isinstance(unit, dict) else None
+            if (
+                not isinstance(asset, dict)
+                or not isinstance(model_ref, str)
+                or not model_ref
+            ):
+                raise ValueError(
+                    f"{instance_path}: expected simulation and robot_model"
+                )
+            xml_ref = asset.get("model_path")
+            if not isinstance(xml_ref, str) or not xml_ref:
+                raise ValueError(f"{instance_path}: expected simulation.model_path")
+            # Freeze all three config layers. The XML and meshes stay in the
+            # immutable, digest-bound asset bundle.
+            model = (instance_path.parent / model_ref).read_bytes()
+            asset["model_path"] = str((instance_path.parent / xml_ref).resolve())
+            unit["robot_model"] = "robot-model.json"
+            data["robot_instance"] = "robot-instance.json"
             run = Path(tempfile.mkdtemp(prefix="irmv-sim-", dir="/tmp"))
+            (run / "robot-model.json").write_bytes(model)
+            (run / "robot-instance.json").write_text(
+                snapshot_json(unit), encoding="utf-8"
+            )
             simulation["socket_directory"] = str(run / "run")
             snapshot = run / "sdk.json"
             snapshot.write_text(snapshot_json(data), encoding="utf-8")

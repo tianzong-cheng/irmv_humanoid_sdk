@@ -88,10 +88,15 @@ target_link_libraries(protocol_test PRIVATE irmv_protocol)
 add_test(NAME protocol_test COMMAND protocol_test)
 set_tests_properties(protocol_test PROPERTIES LABELS core)
 
+add_library(irmv_ankle_kinematics src/hardware/parallel_ankle.cpp)
+target_compile_features(irmv_ankle_kinematics PUBLIC cxx_std_17)
+target_include_directories(irmv_ankle_kinematics PUBLIC "${PROJECT_SOURCE_DIR}/include")
+
 add_library(
   irmv_configuration
   src/configuration/application_config.cpp
   src/configuration/config.cpp
+  src/configuration/robot_layers.cpp
   src/configuration/sha256.cpp
 )
 target_compile_features(irmv_configuration PUBLIC cxx_std_17)
@@ -101,7 +106,17 @@ target_include_directories(
     "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
     "$<INSTALL_INTERFACE:include>"
 )
-target_link_libraries(irmv_configuration PRIVATE nlohmann_json::nlohmann_json)
+target_link_libraries(
+  irmv_configuration PRIVATE nlohmann_json::nlohmann_json irmv_ankle_kinematics
+)
+
+add_executable(robot_layers_test tests/unit/robot_layers_test.cpp)
+target_include_directories(robot_layers_test PRIVATE "${PROJECT_SOURCE_DIR}/tests")
+target_link_libraries(robot_layers_test PRIVATE irmv_configuration nlohmann_json::nlohmann_json)
+add_test(NAME robot_layers_test COMMAND robot_layers_test)
+set_tests_properties(
+  robot_layers_test PROPERTIES LABELS core WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+)
 
 add_library(irmv_simulation_clock src/simulation/clock.cpp)
 target_compile_features(irmv_simulation_clock PUBLIC cxx_std_17)
@@ -427,11 +442,20 @@ target_include_directories(
     "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
     "$<INSTALL_INTERFACE:include>"
 )
-target_link_libraries(irmv_hardware PUBLIC irmv_configuration irmv_protocol)
+target_link_libraries(
+  irmv_hardware PUBLIC irmv_configuration irmv_protocol
+  PRIVATE irmv_ankle_kinematics
+)
 if(IRMV_HAS_REAL_BACKEND)
   target_compile_definitions(irmv_hardware PRIVATE IRMV_HAS_REAL_BACKEND=1)
   target_link_libraries(irmv_hardware PRIVATE IRMVControl::runtime_io)
 endif()
+
+add_executable(parallel_ankle_test tests/unit/parallel_ankle_test.cpp)
+target_include_directories(parallel_ankle_test PRIVATE "${PROJECT_SOURCE_DIR}/tests")
+target_link_libraries(parallel_ankle_test PRIVATE irmv_hardware)
+add_test(NAME parallel_ankle_test COMMAND parallel_ankle_test)
+set_tests_properties(parallel_ankle_test PROPERTIES LABELS core)
 
 add_executable(fake_backend_test tests/unit/fake_backend_test.cpp)
 target_compile_features(fake_backend_test PRIVATE cxx_std_17)
@@ -1790,7 +1814,12 @@ if(TARGET application)
     install(FILES tools/irmv_console.py DESTINATION "${CMAKE_INSTALL_BINDIR}")
     install(DIRECTORY tools/simulation DESTINATION "${CMAKE_INSTALL_BINDIR}"
       FILES_MATCHING PATTERN "*.py")
-    install(FILES config/simulation.example.json config/simulation-physical-profile.json DESTINATION "${CMAKE_INSTALL_SYSCONFDIR}/irmv")
+    install(FILES
+      config/simulation.example.json
+      config/simulation.example.robot-instance.json
+      config/simulation.example.robot-model.json
+      config/simulation-physical-profile.json
+      DESTINATION "${CMAKE_INSTALL_SYSCONFDIR}/irmv")
   endif()
   add_test(NAME simulation_launcher_test COMMAND "${Python3_EXECUTABLE}"
     "${PROJECT_SOURCE_DIR}/tests/integration/simulation_launcher_test.py" "${CMAKE_CURRENT_BINARY_DIR}")

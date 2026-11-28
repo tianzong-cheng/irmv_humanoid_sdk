@@ -17,6 +17,7 @@ from pathlib import Path
 from . import protocol as p
 from .coordinator import Bootstrap, Event, SimulationCoordinator
 from .engine import Feedback
+from .layers import resolve as resolve_layers
 from .record import MAX_LINE, read
 
 
@@ -565,6 +566,7 @@ def _evaluate(m, report):
             report["reasons"].append(str(exc))
     bdoc = load(paths["bootstrap"])
     cfg = load(paths["config"])
+    layers = resolve_layers(paths["config"])
     evidence = load(paths["evidence"]) if paths.get("evidence") else {}
     b = Bootstrap(
         **{
@@ -633,7 +635,7 @@ def _evaluate(m, report):
 
     if closure(b.engine_config["model_path"]) != asset["prepared_closure"]:
         raise ValueError("asset closure mismatch")
-    if cfg["simulation"]["asset_sha256"] != asset["prepared_closure"]["digest"]:
+    if normalized["asset_digest"] != asset["prepared_closure"]["digest"]:
         raise ValueError("config asset mismatch")
     if sha256(paths["policy"]) != asset["policy_sha256"]:
         raise ValueError("policy binding mismatch")
@@ -727,8 +729,7 @@ def _evaluate(m, report):
     metrics = report["metrics"]
     context = {}
     metrics["configured_torque_limits_Nm"] = [
-        cfg["runtime"]["safety"]["torque_limits"][j["name"]]
-        for j in cfg["robot"]["joints"]
+        cfg["runtime"]["safety"]["torque_limits"][name] for name in layers.joint_names()
     ]
     metrics["saturation_limit_provenance"] = m["configured_limit_provenance"]
     try:
@@ -760,11 +761,11 @@ def _evaluate(m, report):
         and summary["provenance"].get("engine_factory") != "simulation.main.warp_engine"
     ):
         report["reasons"].append("actual GPU engine factory evidence absent")
-    audit_sdk_exports(paths, cfg, b, m, report, context)
+    audit_sdk_exports(paths, cfg, b, m, report, context, layers.joint_names())
     finite(report)
 
 
-def audit_sdk_exports(paths, cfg, b, m, report, context):
+def audit_sdk_exports(paths, cfg, b, m, report, context, names):
     """Numeric prefixes survive failure; full tracking needs a joined intent grid."""
     metrics = report["metrics"]
     release = metrics["released_control_step"]
@@ -772,7 +773,6 @@ def audit_sdk_exports(paths, cfg, b, m, report, context):
         return  # No released interval exists to measure.
     start = 1 + release * b.control_dt_us
     end = start + m["duration_us"]
-    names = [j["name"] for j in cfg["robot"]["joints"]]
     limits = [cfg["runtime"]["safety"]["torque_limits"][n] for n in names]
     rate = cfg["telemetry"]["recorder"]["sample_hz"]
     sample_dt = (1000000 + rate // 2) // rate

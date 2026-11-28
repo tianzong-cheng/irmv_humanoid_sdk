@@ -68,8 +68,27 @@ class AcceptanceTest(unittest.TestCase):
             root = Path(d)
             b = asdict(bootstrap())
             b = {k: v.hex() if isinstance(v, bytes) else v for k, v in b.items()}
+            (root / "robot-model.json").write_text(
+                json.dumps({"schema_version": 1, "joints": [{"name": "joint"}]})
+            )
+            (root / "robot-instance.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "robot_model": "robot-model.json",
+                    }
+                )
+            )
+            config = {
+                "schema_version": 1,
+                "robot_instance": "robot-instance.json",
+            }
             files = {}
-            for key, doc in [("bootstrap", b), ("config", {}), ("evidence", {})]:
+            for key, doc in [
+                ("bootstrap", b),
+                ("config", config),
+                ("evidence", {}),
+            ]:
                 path = root / (key + ".json")
                 path.write_text(json.dumps(doc))
                 files[key] = dict(path=str(path), sha256=sha256(path))
@@ -482,13 +501,49 @@ class FullEvaluationTest(unittest.TestCase):
             source_urdf_sha256=sha256(urdf),
         )
         self.cfg = dict(
-            simulation=dict(
-                engine_sha256=engine_digest,
-                asset_sha256=asset["prepared_closure"]["digest"],
-            ),
-            robot=dict(joints=[dict(name="joint")]),
+            schema_version=1,
+            deployment="simulation",
+            backend="sim",
+            robot_instance="robot-instance.json",
+            simulation=dict(engine_sha256=engine_digest),
             runtime=dict(control_hz=1, safety=dict(torque_limits=dict(joint=20))),
             telemetry=dict(recorder=dict(sample_hz=1)),
+        )
+        (self.root / "robot-model.json").write_text(
+            json.dumps(
+                dict(
+                    schema_version=1,
+                    model_id="evaluator-fixture",
+                    revision="1",
+                    units=dict(position="rad", velocity="rad_s", torque="Nm"),
+                    joints=[
+                        dict(
+                            name="joint",
+                            position_min=-2,
+                            position_max=2,
+                            velocity_limit=10,
+                            torque_limit=20,
+                        )
+                    ],
+                )
+            )
+        )
+        (self.root / "robot-instance.json").write_text(
+            json.dumps(
+                dict(
+                    schema_version=1,
+                    robot_model="robot-model.json",
+                    backend="sim",
+                    simulation=dict(
+                        model_path="robot.xml",
+                        asset_sha256=asset["prepared_closure"]["digest"],
+                        base_body="base",
+                        imu_site="imu",
+                        weld_name="support",
+                        joint_mapping={"joint": dict(joint="joint", actuator="joint")},
+                    ),
+                )
+            )
         )
         bootstrap = asdict(self.b)
         bootstrap = {
@@ -539,6 +594,7 @@ class FullEvaluationTest(unittest.TestCase):
                 "phase_timeout_us",
             )
         }
+        self.normalized["asset_digest"] = asset["prepared_closure"]["digest"]
         authority = patch(
             "simulation.evaluate.subprocess.check_output",
             return_value=json.dumps(self.normalized),

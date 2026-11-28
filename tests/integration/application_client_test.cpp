@@ -58,6 +58,25 @@ using irmv::protocol::JointCommand;
 using irmv::protocol::Operation;
 using irmv::protocol::RejectReason;
 using irmv::protocol::ResultStatus;
+
+// A copied deployment keeps its relative references, so the instance and model
+// it names travel with it under the same names.
+void CopyConfigLayers(const fs::path &declaring_file, const json &document,
+                      const fs::path &destination) {
+  for (const char *key : {"robot_instance", "robot_model"}) {
+    if (!document.contains(key)) {
+      continue;
+    }
+    const fs::path relative = document[key].get<std::string>();
+    const fs::path source = declaring_file.parent_path() / relative;
+    fs::copy_file(source, destination / relative,
+                  fs::copy_options::overwrite_existing);
+    std::ifstream input(source);
+    json child;
+    input >> child;
+    CopyConfigLayers(source, child, destination);
+  }
+}
 using irmv::protocol::RobotState;
 using irmv::protocol::Sequence;
 using irmv::protocol::TimeUs;
@@ -998,6 +1017,7 @@ int main(int argc, char **argv) {
     input >> document;
     document["dds"]["domain"] = kConfigDomain;
     document["telemetry"]["directory"] = (workspace / "logs").string();
+    CopyConfigLayers(source / "config/sdk.json", document, workspace);
     std::ofstream output(config_path);
     output << document.dump(2);
   } catch (const std::exception &error) {

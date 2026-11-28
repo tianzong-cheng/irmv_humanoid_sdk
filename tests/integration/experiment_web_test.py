@@ -29,6 +29,9 @@ import urllib.request
 from http.cookiejar import CookieJar
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
+from config_layers import write_deployment  # noqa: E402
+
 SOURCE = Path(__file__).resolve().parents[2]
 DOMAIN = 155
 DOMAIN_CONFIG = 9
@@ -47,7 +50,7 @@ def copy_config(
     }
     config["dds"]["domain"] = DOMAIN_CONFIG
     config["dds"]["interface"] = "lo"
-    target.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    write_deployment(source / "config" / "sdk.json", target, config)
     return target
 
 

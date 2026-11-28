@@ -2,59 +2,7 @@
   "schema_version": 1,
   "deployment": "real",
   "backend": "real",
-  "robot": {
-    "units": {
-      "position": "rad",
-      "velocity": "rad_s",
-      "torque": "Nm"
-    },
-    "joints": [
-      {
-        "name": "test_left",
-        "position_min": -2,
-        "position_max": 2,
-        "bus": "can0",
-        "motor_id": 1,
-        "direction": 1,
-        "reduction_ratio": 36.0,
-        "encoder_offset": 0.0,
-        "torque_constant": 0.1
-      },
-      {
-        "name": "test_right",
-        "position_min": -2,
-        "position_max": 2,
-        "bus": "can1",
-        "motor_id": 7,
-        "direction": -1,
-        "reduction_ratio": 10.0,
-        "encoder_offset": 0.25,
-        "torque_constant": 0.13
-      }
-    ],
-    "buses": [
-      {
-        "name": "can0",
-        "device_type": 41,
-        "device_index": 0,
-        "channel": 0,
-        "arbitration_bps": 1000000,
-        "data_bps": 5000000,
-        "iso_mode": true,
-        "resistance_enabled": false
-      },
-      {
-        "name": "can1",
-        "device_type": 41,
-        "device_index": 0,
-        "channel": 1,
-        "arbitration_bps": 1000000,
-        "data_bps": 5000000,
-        "iso_mode": true,
-        "resistance_enabled": false
-      }
-    ]
-  },
+  "robot_instance": "real_two_joint.instance.json",
   "runtime": {
     "control_hz": 500,
     "damping": {

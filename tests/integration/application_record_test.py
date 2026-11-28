@@ -38,6 +38,9 @@ from pathlib import Path
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
+from config_layers import write_deployment  # noqa: E402
+
 DOMAIN = 151
 RECORD_HOLD_S = 2.0
 KEYS = {"damping": b"d", "initialize": b"i", "exit": b"x"}
@@ -115,7 +118,7 @@ def run(
         "directory": str(runs_directory),
     }
     config_path = work / "sdk.json"
-    config_path.write_text(json.dumps(document, indent=2) + "\n")
+    write_deployment(source_root / "config" / "sdk.json", config_path, document)
 
     application_log = work / "application.log"
     runtime_log = work / "runtime.log"

@@ -50,10 +50,13 @@ empty prefix for each package: CMake install does not remove files left by
 another preset. These commands use the standard `bin`, `etc`, `lib` and
 `share` layout.
 
-Provision the deployment's `etc/irmv/deployment-sdk.json` once: a
-[prepared simulation config](docs/simulation.md) for `sim`, or an explicit
-hardware config for `robot`. Use stable asset and model paths. The ordinary
-development build instead defaults to the shipped Fake `etc/irmv/sdk.json`.
+Provision `etc/irmv/deployment-sdk.json` for `sim` or `robot`. It references a
+robot instance, which references a robot model. Keep all three files and the
+referenced assets available; paths to the instance and model resolve relative
+to the file declaring each reference. The development build defaults to the
+shipped Fake `etc/irmv/sdk.json`. The old inline `robot` format is not accepted.
+See [simulation preparation](docs/simulation.md) or
+[hardware configuration](docs/hardware-config.md).
 
 ```sh
 /path/to/sim-sdk/bin/irmv-sdk                 # default deployment
@@ -342,10 +345,10 @@ parameters in one model-level metadata key, `irmv.deployment`, whose document is
 frozen by `schema/onnx-deployment-v1.schema.json`. The model is the single
 source of the trained values - the ordered action joints, the default pose, the
 per-joint kp/kd, the action scale and resolved offset, both clip layers, the six
-observation terms and the normalizer - and `config/sdk.json` stays the single
-source of the deployment's own facts (the joint table, the wiring, the limits,
-the initialization gains, the fallback damping). Neither file silently
-overrides the other, and the runtime never reads a model at all.
+observation terms and the normalizer. The SDK's robot model owns the axis
+layout and physical bounds; the instance owns wiring and calibration; the
+deployment owns runtime limits, initialization gains and fallback damping.
+The runtime reads no ONNX policy.
 
 ```bash
 # Point the application at a model and the experimental overrides that match it.
@@ -556,8 +559,9 @@ machine and run from any working directory:
 <prefix>/bin/read_record                        the recorded-run reader
 <prefix>/bin/verify_policy_sample               the policy reference tool
 <prefix>/bin/irmv_maintenance                   the bench tool, when built
-<prefix>/etc/irmv/sdk.json                      the default Fake configuration
-<prefix>/etc/irmv/sdk.schema.json               its schema
+<prefix>/etc/irmv/sdk.json                      the default Fake deployment
+<prefix>/etc/irmv/robot-{instance,model}-fake.json
+<prefix>/etc/irmv/{sdk,robot-instance,robot-model}.schema.json
 <prefix>/lib/libddscxx.so*, libddsc.so*         the DDS libraries, when they
                                                 are not provided system-wide
 <prefix>/lib/libonnxruntime.so*                 the inference runtime, when the

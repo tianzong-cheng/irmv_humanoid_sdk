@@ -13,6 +13,13 @@ namespace irmv::hardware {
 // The SDK-side boundary to the vendor driver. Everything the upper layers see
 // is the protocol's canonical joint order; the adapter owns the conversion from
 // motor-side quantities and the sparse (bus, motor_id) addressing.
+//
+// The port stays in physical actuator space. `HardwareConfig::joints` is in the
+// active logical slot order, but for a parallel ankle both slots carry the two
+// physical AB actuators - never the pitch/roll values the policy sees. The Real
+// backend owns the AB/PR closure; the port neither solves geometry nor knows
+// which slot is a logical pitch, roll or independent axis. Maintenance and
+// enable addressing therefore also name a physical actuator.
 class DriverPort {
  public:
   virtual ~DriverPort() = default;
@@ -21,12 +28,14 @@ class DriverPort {
   // leaves nothing open.
   virtual void Open(const configuration::HardwareConfig &hardware) = 0;
 
-  // Latest coherent snapshot in canonical joint order. Never blocks on a
-  // device read and never advances a receive stamp by itself.
+  // Latest coherent snapshot in canonical joint order, in physical actuator
+  // quantities. Never blocks on a device read and never advances a receive
+  // stamp by itself.
   virtual protocol::FeedbackSnapshot ReadLatest() = 0;
 
-  // Sends one canonical torque request. Acceptance covers every bus the
-  // request touches; a partial submission is not accepted.
+  // Sends one canonical torque request, in the same physical actuator order.
+  // Acceptance covers every bus the request touches; a partial submission is
+  // not accepted.
   virtual WriteResult SendTorque(const TorqueOutput &output) = 0;
 
   // Explicit motion entry points. Read-only use never calls them; there is no

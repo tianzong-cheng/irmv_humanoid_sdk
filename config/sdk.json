@@ -2,25 +2,7 @@
   "schema_version": 1,
   "deployment": "fake_only",
   "backend": "fake",
-  "robot": {
-    "units": {
-      "position": "rad",
-      "velocity": "rad_s",
-      "torque": "Nm"
-    },
-    "joints": [
-      {
-        "name": "test_left",
-        "position_min": -2,
-        "position_max": 2
-      },
-      {
-        "name": "test_right",
-        "position_min": -2,
-        "position_max": 2
-      }
-    ]
-  },
+  "robot_instance": "robot-instance-fake.json",
   "runtime": {
     "control_hz": 500,
     "damping": {

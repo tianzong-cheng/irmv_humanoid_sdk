@@ -8,8 +8,16 @@
 #   <prefix>/bin/application        the supervising upper layer
 #   <prefix>/lib/                   the shared libraries they need and that are
 #                                   not provided system-wide
-#   <prefix>/etc/irmv/sdk.json      the shipped default Fake configuration
+#   <prefix>/etc/irmv/sdk.json              the shipped default Fake deployment
+#   <prefix>/etc/irmv/robot-instance-fake.json  its Fake robot instance
+#   <prefix>/etc/irmv/robot-model-fake.json     the model it references
 #   <prefix>/etc/irmv/sdk.schema.json
+#   <prefix>/etc/irmv/robot-instance.schema.json
+#   <prefix>/etc/irmv/robot-model.schema.json
+#
+# No production hardware instance is installed: a runnable Real file contains
+# measured calibration and is provisioned by the operator, never shipped as a
+# guessed sample.
 #
 # The test clients of this phase are never installed.
 install(TARGETS robot_runtime RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
@@ -80,11 +88,17 @@ if(TARGET application)
   )
 endif()
 
-# The configuration of the default Fake deployment and the schema that describes
-# it: the schema is part of the configuration contract, not of a test.
+# The default Fake deployment is three sibling documents, because every backend
+# loads the same model/instance/deployment layers. The schemas are part of the
+# configuration contract, not of a test. A Real instance is deliberately not
+# installed: its calibration must be measured, never guessed.
 install(
   FILES "${PROJECT_SOURCE_DIR}/config/sdk.json"
+        "${PROJECT_SOURCE_DIR}/config/robot-instance-fake.json"
+        "${PROJECT_SOURCE_DIR}/config/robot-model-fake.json"
         "${PROJECT_SOURCE_DIR}/config/sdk.schema.json"
+        "${PROJECT_SOURCE_DIR}/config/robot-instance.schema.json"
+        "${PROJECT_SOURCE_DIR}/config/robot-model.schema.json"
   DESTINATION "${CMAKE_INSTALL_SYSCONFDIR}/irmv"
 )
 

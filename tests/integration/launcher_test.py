@@ -16,6 +16,9 @@ import textwrap
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
+from config_layers import write_deployment  # noqa: E402
+
 
 def write(path: Path, body: str) -> None:
     path.write_text(textwrap.dedent(body), "utf-8")
@@ -263,7 +266,7 @@ def main() -> int:
         config = json.loads((source / "config/sdk.json").read_text())
         del config["input"]["bindings"]["velocity_forward"]
         one_way = workspace / "one-way.json"
-        one_way.write_text(json.dumps(config))
+        write_deployment(source / "config/sdk.json", one_way, config)
         single = run_launcher(source, workspace, runtime, app, config=one_way)
         try:
             if (
@@ -289,7 +292,7 @@ def main() -> int:
             config["telemetry"]["directory"] = str(workspace / "real-logs")
             config["dds"]["domain"] = 20 + (os.getpid() % 60)
             real_config = workspace / "real.json"
-            real_config.write_text(json.dumps(config))
+            write_deployment(source / "config/sdk.json", real_config, config)
             environment = dict(os.environ)
             environment["IRMV_LAUNCH_TIMEOUT_S"] = "20"
             master, slave = pty.openpty()

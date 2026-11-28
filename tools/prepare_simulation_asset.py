@@ -2,7 +2,9 @@
 """Explicit URDF -> free-base MuJoCo asset preparation; never edits source assets.
 
 Run in the pinned simulation Python, with --metadata-python pointing at an ONNX
-metadata reader environment. Output must be a new ignored build directory.
+metadata reader environment. Output must be a new ignored build directory; it
+receives the built asset plus the deployment (sdk.json), robot-instance and
+robot-model documents of the three-layer configuration.
 --initial-pose optionally selects a JSON joint-name->angle stance for preparation
 and the application initialization target; it defaults to the policy default_q.
 """
@@ -72,7 +74,15 @@ def load_initial_pose(value):
 
 
 def prepare(
-    urdf, policy, output, template, profile, metadata_python, initial_pose=None
+    urdf,
+    policy,
+    output,
+    template,
+    profile,
+    metadata_python,
+    initial_pose=None,
+    model_id=None,
+    revision="1",
 ):
     import mujoco as mj
 
@@ -101,7 +111,40 @@ def prepare(
             "this profile converter only supports explicit disabled self collision"
         )
     cfg = json.loads(Path(template).read_text())
+    if "robot" in cfg:
+        raise ValueError(
+            "template uses the retired single-file robot object; "
+            "migrate it to the deployment/instance/model layers"
+        )
+    if cfg.get("deployment") != "simulation" or cfg.get("backend") != "sim":
+        raise ValueError("template must describe deployment=simulation and backend=sim")
+    if not isinstance(cfg.get("simulation"), dict):
+        raise ValueError("template must contain a simulation object")
+    retired = {
+        "model_path",
+        "asset_sha256",
+        "base_body",
+        "imu_site",
+        "weld_name",
+        "joint_mapping",
+    }
+    if retired & set(cfg["simulation"]):
+        raise ValueError(
+            "template simulation fields belong to the robot instance: "
+            + ", ".join(sorted(retired & set(cfg["simulation"])))
+        )
+    if cfg.get("ankle_control_space"):
+        raise ValueError("simulation preparation does not support parallel ankles")
     names = contract["action"]["joints"]
+    if "joint_position_limits" in cfg:
+        if not isinstance(cfg["joint_position_limits"], dict):
+            raise ValueError("joint_position_limits must be an object")
+        unknown = set(cfg["joint_position_limits"]) - set(names)
+        if unknown:
+            raise ValueError(
+                "joint_position_limits names unknown controlled joints: "
+                + ", ".join(sorted(unknown))
+            )
     tree = ET.parse(urdf)
     root = tree.getroot()
     movable = {
@@ -111,6 +154,19 @@ def prepare(
         j.get("type") != "revolute" for j in movable.values()
     ):
         raise ValueError("URDF movable joints must exactly match policy")
+    model_id = model_id or root.get("name") or urdf.stem
+    urdf_limits = {}
+    for name in names:
+        limit = movable[name].find("limit")
+        if limit is None:
+            raise ValueError(f"URDF joint {name} has no limit")
+        try:
+            urdf_limits[name] = (
+                float(limit.get("lower")),
+                float(limit.get("upper")),
+            )
+        except (TypeError, ValueError):
+            raise ValueError(f"URDF joint {name} has invalid limits") from None
     q = initial_stance(names, movable, contract["action"]["default_q"], initial_pose)
     output.mkdir(parents=True, exist_ok=False)
     (output / "meshes").mkdir()
@@ -256,16 +312,12 @@ def prepare(
     if lowest is None:
         raise ValueError("no collision geometry for initial support")
     height = -lowest + physical["ground_clearance_m"]
-    cfg["robot"]["joints"] = [
-        dict(
-            name=name,
-            position_min=float(movable[name].find("limit").get("lower")),
-            position_max=float(movable[name].find("limit").get("upper")),
-        )
-        for name in names
-    ]
 
     def align(mapping):
+        # A map that already names every controlled joint is authoritative per
+        # joint. The illustrative two-axis template is broadcast as before.
+        if set(mapping) == set(names):
+            return {name: mapping[name] for name in names}
         first = next(iter(mapping.values()))
         return {name: first for name in names}
 
@@ -274,6 +326,13 @@ def prepare(
         cfg["runtime"]["safety"][field] = align(cfg["runtime"]["safety"][field])
     for field in cfg["runtime"]["continuity"]:
         cfg["runtime"]["continuity"][field] = align(cfg["runtime"]["continuity"][field])
+    if "joint_position_limits" in cfg:
+        limits = cfg["joint_position_limits"]
+        # Optional narrowing is preserved by exact name; it is never broadcast
+        # from an unrelated illustrative entry.
+        cfg["joint_position_limits"] = {
+            name: dict(limits[name]) for name in names if name in limits
+        }
     init = cfg["application"]["initialization"]
     init["target_position"] = dict(zip(names, q))
     init["gains"] = {
@@ -284,16 +343,50 @@ def prepare(
     cfg["dds"]["domain"] = 225
     cfg["telemetry"]["directory"] = str(output / "logs")
     (output / "logs").mkdir()
+    cfg["robot_instance"] = "robot-instance.json"
     cfg["simulation"].update(
         socket_directory=str(output / "run"),
-        model_path=str(path),
         engine_sha256=engine_identity()[0],
-        asset_sha256=closure(path)["digest"],
         physics_dt_us=physical["physics_dt_us"],
         initial_base_position=[0, 0, height],
         initial_base_quaternion=[1, 0, 0, 0],
         initial_joint_position=dict(zip(names, q)),
-        joint_mapping={n: dict(joint=n, actuator=n) for n in names},
+    )
+    # The model carries the mechanical position range from the URDF and the
+    # actuator bounds the deployment may not exceed. The simulation guard is
+    # the deployment runtime limit, kept identical here so preparation never
+    # silently widens or narrows an existing run.
+    joints = []
+    for name in names:
+        lower, upper = urdf_limits[name]
+        joints.append(
+            dict(
+                name=name,
+                position_min=lower,
+                position_max=upper,
+                velocity_limit=cfg["runtime"]["safety"]["joint_velocity_limits"][name],
+                torque_limit=cfg["runtime"]["safety"]["torque_limits"][name],
+            )
+        )
+    model = dict(
+        schema_version=1,
+        model_id=model_id,
+        revision=revision,
+        units=dict(position="rad", velocity="rad_s", torque="Nm"),
+        joints=joints,
+    )
+    instance = dict(
+        schema_version=1,
+        robot_model="robot-model.json",
+        backend="sim",
+        simulation=dict(
+            model_path=path.name,
+            asset_sha256=closure(path)["digest"],
+            base_body="pelvis",
+            imu_site="imu",
+            weld_name="support",
+            joint_mapping={n: dict(joint=n, actuator=n) for n in names},
+        ),
     )
     manifest = dict(
         source_urdf_sha256=sha256(urdf),
@@ -317,7 +410,9 @@ def prepare(
         prepared_closure=closure(path),
     )
     path.with_suffix(".manifest.json").write_text(json.dumps(manifest, indent=2))
-    (output / "sdk.json").write_text(json.dumps(cfg, indent=2))
+    (output / "robot-model.json").write_text(json.dumps(model, indent=2) + "\n")
+    (output / "robot-instance.json").write_text(json.dumps(instance, indent=2) + "\n")
+    (output / "sdk.json").write_text(json.dumps(cfg, indent=2) + "\n")
     return output / "sdk.json"
 
 
@@ -330,6 +425,8 @@ def main():
         "--initial-pose",
         help="optional JSON object (inline or file path) of controlled joint names to initial angles",
     )
+    p.add_argument("--model-id", help="model identity; defaults to the URDF robot name")
+    p.add_argument("--revision", default="1", help="model revision string")
     a = p.parse_args()
     print(
         prepare(
@@ -340,6 +437,8 @@ def main():
             a.profile,
             a.metadata_python,
             load_initial_pose(a.initial_pose),
+            a.model_id,
+            a.revision,
         )
     )
 

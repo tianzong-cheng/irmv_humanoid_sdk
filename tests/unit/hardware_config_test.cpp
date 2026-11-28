@@ -5,45 +5,44 @@
 #include <nlohmann/json.hpp>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "irmv/configuration/config.hpp"
 #include "support/check.hpp"
+#include "support/config_layers.hpp"
 
 namespace {
 
 using irmv::configuration::ConfigError;
 using irmv::configuration::LoadConfig;
+using irmv::test::TemporaryLayers;
 using Json = nlohmann::json;
 
-class TemporaryConfig {
- public:
-  explicit TemporaryConfig(const Json &document) {
-    static unsigned int next_id = 0;
-    path_ = std::filesystem::temp_directory_path() /
-            ("irmv-hardware-config-" + std::to_string(next_id++) + ".json");
-    std::ofstream output(path_);
-    output << document.dump(2);
-  }
-  ~TemporaryConfig() { std::filesystem::remove(path_); }
-  const std::filesystem::path &path() const { return path_; }
+Json Model() {
+  return {
+      {"schema_version", 1},
+      {"model_id", "synthetic-two-joint"},
+      {"revision", "1"},
+      {"units", {{"position", "rad"}, {"velocity", "rad_s"}, {"torque", "Nm"}}},
+      {"joints",
+       {{{"name", "test_left"},
+         {"position_min", -2},
+         {"position_max", 2},
+         {"velocity_limit", 10},
+         {"torque_limit", 20}},
+        {{"name", "test_right"},
+         {"position_min", -2},
+         {"position_max", 2},
+         {"velocity_limit", 10},
+         {"torque_limit", 20}}}}};
+}
 
- private:
-  std::filesystem::path path_;
-};
-
-Json BaseConfig() {
+Json Deployment() {
   return {
       {"schema_version", 1},
       {"deployment", "fake_only"},
       {"backend", "fake"},
-      {"robot",
-       {{"units",
-         {{"position", "rad"}, {"velocity", "rad_s"}, {"torque", "Nm"}}},
-        {"joints",
-         {{{"name", "test_left"}, {"position_min", -2}, {"position_max", 2}},
-          {{"name", "test_right"},
-           {"position_min", -2},
-           {"position_max", 2}}}}}},
+      {"robot_instance", "instance.json"},
       {"runtime",
        {{"control_hz", 500},
         {"damping", {{"kd", {{"test_left", 2}, {"test_right", 2}}}}},
@@ -79,43 +78,59 @@ Json BaseConfig() {
       {"dds", {{"domain", 1}, {"interface", "lo"}}}};
 }
 
-Json RealConfig() {
-  Json document = BaseConfig();
-  document["deployment"] = "real";
-  document["backend"] = "real";
-  document["robot"]["buses"] = {{{"name", "can0"},
-                                 {"device_type", 41},
-                                 {"device_index", 0},
-                                 {"channel", 0},
-                                 {"arbitration_bps", 1000000},
-                                 {"data_bps", 5000000},
-                                 {"iso_mode", true},
-                                 {"resistance_enabled", false}},
-                                {{"name", "can1"},
-                                 {"device_type", 41},
-                                 {"device_index", 0},
-                                 {"channel", 1},
-                                 {"arbitration_bps", 1000000},
-                                 {"data_bps", 5000000},
-                                 {"iso_mode", true},
-                                 {"resistance_enabled", false}}};
-  document["robot"]["joints"][0]["bus"] = "can0";
-  document["robot"]["joints"][0]["motor_id"] = 1;
-  document["robot"]["joints"][0]["direction"] = 1;
-  document["robot"]["joints"][0]["reduction_ratio"] = 36.0;
-  document["robot"]["joints"][0]["encoder_offset"] = 0.0;
-  document["robot"]["joints"][0]["torque_constant"] = 0.1;
-  document["robot"]["joints"][1]["bus"] = "can1";
-  document["robot"]["joints"][1]["motor_id"] = 7;
-  document["robot"]["joints"][1]["direction"] = -1;
-  document["robot"]["joints"][1]["reduction_ratio"] = 10.0;
-  document["robot"]["joints"][1]["encoder_offset"] = 0.25;
-  document["robot"]["joints"][1]["torque_constant"] = 0.13;
-  return document;
+Json FakeInstance() {
+  return {{"schema_version", 1},
+          {"robot_model", "model.json"},
+          {"backend", "fake"}};
 }
 
-bool ThrowsAt(const Json &document, std::string_view field_path) {
-  const TemporaryConfig file(document);
+Json RealInstance() {
+  Json instance = {{"schema_version", 1},
+                   {"robot_model", "model.json"},
+                   {"backend", "real"}};
+  instance["buses"] = {{{"name", "can0"},
+                        {"device_type", 41},
+                        {"device_index", 0},
+                        {"channel", 0},
+                        {"arbitration_bps", 1000000},
+                        {"data_bps", 5000000},
+                        {"iso_mode", true},
+                        {"resistance_enabled", false}},
+                       {{"name", "can1"},
+                        {"device_type", 41},
+                        {"device_index", 0},
+                        {"channel", 1},
+                        {"arbitration_bps", 1000000},
+                        {"data_bps", 5000000},
+                        {"iso_mode", true},
+                        {"resistance_enabled", false}}};
+  instance["actuators"] = {{"test_left",
+                            {{"bus", "can0"},
+                             {"motor_id", 1},
+                             {"direction", 1},
+                             {"reduction_ratio", 36.0},
+                             {"encoder_offset", 0.0},
+                             {"torque_constant", 0.1}}},
+                           {"test_right",
+                            {{"bus", "can1"},
+                             {"motor_id", 7},
+                             {"direction", -1},
+                             {"reduction_ratio", 10.0},
+                             {"encoder_offset", 0.25},
+                             {"torque_constant", 0.13}}}};
+  return instance;
+}
+
+Json RealDeployment() {
+  Json deployment = Deployment();
+  deployment["deployment"] = "real";
+  deployment["backend"] = "real";
+  return deployment;
+}
+
+bool ThrowsAt(const Json &deployment, const Json &instance, const Json &model,
+              std::string_view field_path) {
+  const TemporaryLayers file(deployment, instance, model);
   try {
     static_cast<void>(LoadConfig(file.path()));
   } catch (const ConfigError &error) {
@@ -126,14 +141,24 @@ bool ThrowsAt(const Json &document, std::string_view field_path) {
   return false;
 }
 
+bool Rejected(const Json &deployment, const Json &instance, const Json &model) {
+  const TemporaryLayers file(deployment, instance, model);
+  try {
+    static_cast<void>(LoadConfig(file.path()));
+  } catch (const ConfigError &) {
+    return true;
+  }
+  return false;
+}
+
 }  // namespace
 
 int main() {
-  // The shipped fake document carries no hardware table and keeps working.
+  // The shipped fake layers carry no hardware table and keep working.
   const auto fake = LoadConfig("config/sdk.json");
   CHECK(!fake.hardware.has_value());
 
-  const TemporaryConfig real_file(RealConfig());
+  const TemporaryLayers real_file(RealDeployment(), RealInstance(), Model());
   const auto real = LoadConfig(real_file.path());
   CHECK(real.deployment == "real");
   CHECK(real.backend == "real");
@@ -150,13 +175,15 @@ int main() {
   CHECK(real.hardware->joints[1].direction == -1);
   CHECK(real.hardware->joints[1].encoder_offset == 0.25);
 
-  // Reordering the joint and bus arrays is not a redefinition: the mapping is
-  // still found by joint name, and the referenced bus by its name.
+  // Reordering the model axes and the instance buses is not a redefinition:
+  // the mapping is still found by physical actuator name, and the referenced
+  // bus by its name.
   {
-    Json shuffled = RealConfig();
-    std::swap(shuffled["robot"]["joints"][0], shuffled["robot"]["joints"][1]);
-    std::swap(shuffled["robot"]["buses"][0], shuffled["robot"]["buses"][1]);
-    const TemporaryConfig file(shuffled);
+    Json model = Model();
+    std::swap(model["joints"][0], model["joints"][1]);
+    Json instance = RealInstance();
+    std::swap(instance["buses"][0], instance["buses"][1]);
+    const TemporaryLayers file(RealDeployment(), instance, model);
     const auto config = LoadConfig(file.path());
     CHECK(config.joint_names[0] == "test_right");
     CHECK(config.hardware->joints[0].name == "test_right");
@@ -165,100 +192,177 @@ int main() {
     CHECK(config.hardware->joints[1].bus == "can0");
   }
 
-  // A mapping change is part of the configuration identity.
+  // A calibration change is part of the configuration identity.
   {
-    Json changed = RealConfig();
-    changed["robot"]["joints"][0]["reduction_ratio"] = 35.0;
-    const TemporaryConfig file(changed);
+    Json instance = RealInstance();
+    instance["actuators"]["test_left"]["reduction_ratio"] = 35.0;
+    const TemporaryLayers file(RealDeployment(), instance, Model());
     CHECK(LoadConfig(file.path()).config_id != real.config_id);
   }
 
   // Conditionally required fields and cross-field facts.
   {
-    Json missing = RealConfig();
-    missing["robot"]["joints"][0].erase("bus");
-    CHECK(ThrowsAt(missing, "robot.joints[0].bus"));
+    Json instance = RealInstance();
+    instance["actuators"]["test_left"].erase("bus");
+    CHECK(ThrowsAt(RealDeployment(), instance, Model(),
+                   "robot_instance.actuators.test_left.bus"));
   }
   {
-    Json missing = RealConfig();
-    missing["robot"]["joints"][0].erase("torque_constant");
-    CHECK(ThrowsAt(missing, "robot.joints[0].torque_constant"));
+    Json instance = RealInstance();
+    instance["actuators"]["test_left"].erase("torque_constant");
+    CHECK(ThrowsAt(RealDeployment(), instance, Model(),
+                   "robot_instance.actuators.test_left.torque_constant"));
   }
   {
-    Json missing = RealConfig();
-    missing["robot"].erase("buses");
-    CHECK(ThrowsAt(missing, "robot.buses"));
+    Json instance = RealInstance();
+    instance.erase("buses");
+    CHECK(
+        ThrowsAt(RealDeployment(), instance, Model(), "robot_instance.buses"));
   }
   {
-    Json duplicate = RealConfig();
-    duplicate["robot"]["joints"][1]["motor_id"] = 1;
-    duplicate["robot"]["joints"][1]["bus"] = "can0";
-    CHECK(ThrowsAt(duplicate, "robot.joints[1].motor_id"));
+    Json instance = RealInstance();
+    instance["actuators"]["test_right"]["motor_id"] = 1;
+    instance["actuators"]["test_right"]["bus"] = "can0";
+    CHECK(ThrowsAt(RealDeployment(), instance, Model(),
+                   "robot_instance.actuators.test_right.motor_id"));
   }
   {
-    Json unknown = RealConfig();
-    unknown["robot"]["joints"][0]["bus"] = "can9";
-    CHECK(ThrowsAt(unknown, "robot.joints[0].bus"));
+    Json instance = RealInstance();
+    instance["actuators"]["test_left"]["bus"] = "can9";
+    CHECK(ThrowsAt(RealDeployment(), instance, Model(),
+                   "robot_instance.actuators.test_left.bus"));
   }
   {
-    Json direction = RealConfig();
-    direction["robot"]["joints"][0]["direction"] = 0;
-    CHECK(ThrowsAt(direction, "robot.joints[0].direction"));
+    Json instance = RealInstance();
+    instance["actuators"]["test_left"]["direction"] = 0;
+    CHECK(ThrowsAt(RealDeployment(), instance, Model(),
+                   "robot_instance.actuators.test_left.direction"));
   }
   {
-    Json ratio = RealConfig();
-    ratio["robot"]["joints"][0]["reduction_ratio"] = 0.0;
-    CHECK(ThrowsAt(ratio, "robot.joints[0].reduction_ratio"));
+    Json instance = RealInstance();
+    instance["actuators"]["test_left"]["reduction_ratio"] = 0.0;
+    CHECK(ThrowsAt(RealDeployment(), instance, Model(),
+                   "robot_instance.actuators.test_left.reduction_ratio"));
   }
   {
-    Json ratio = RealConfig();
-    ratio["robot"]["joints"][0]["reduction_ratio"] = -36.0;
-    CHECK(ThrowsAt(ratio, "robot.joints[0].reduction_ratio"));
+    Json instance = RealInstance();
+    instance["actuators"]["test_left"]["reduction_ratio"] = -36.0;
+    CHECK(ThrowsAt(RealDeployment(), instance, Model(),
+                   "robot_instance.actuators.test_left.reduction_ratio"));
   }
   {
-    Json gain = RealConfig();
-    gain["robot"]["joints"][0]["torque_constant"] = 0.0;
-    CHECK(ThrowsAt(gain, "robot.joints[0].torque_constant"));
+    Json instance = RealInstance();
+    instance["actuators"]["test_left"]["torque_constant"] = 0.0;
+    CHECK(ThrowsAt(RealDeployment(), instance, Model(),
+                   "robot_instance.actuators.test_left.torque_constant"));
   }
   {
-    Json non_finite = RealConfig();
-    non_finite["robot"]["joints"][0]["encoder_offset"] =
+    Json instance = RealInstance();
+    instance["actuators"]["test_left"]["encoder_offset"] =
         std::numeric_limits<double>::quiet_NaN();
-    CHECK(ThrowsAt(non_finite, "robot.joints[0].encoder_offset"));
+    CHECK(Rejected(RealDeployment(), instance, Model()));
   }
   {
-    Json channel = RealConfig();
-    channel["robot"]["buses"][0]["channel"] = 2;
-    CHECK(ThrowsAt(channel, "robot.buses[0].channel"));
+    Json instance = RealInstance();
+    instance["buses"][0]["channel"] = 2;
+    CHECK(ThrowsAt(RealDeployment(), instance, Model(),
+                   "robot_instance.buses[0].channel"));
   }
   {
-    Json endpoint = RealConfig();
-    endpoint["robot"]["buses"][1]["channel"] = 0;
-    CHECK(ThrowsAt(endpoint, "robot.buses[1]"));
+    Json instance = RealInstance();
+    instance["buses"][1]["channel"] = 0;
+    CHECK(ThrowsAt(RealDeployment(), instance, Model(),
+                   "robot_instance.buses[1]"));
   }
   {
-    Json pair = BaseConfig();
-    pair["backend"] = "real";
-    CHECK(ThrowsAt(pair, "backend"));
+    // A calibration table is meaningless outside the Real backend.
+    Json instance = RealInstance();
+    CHECK(Rejected(Deployment(), instance, Model()));
   }
   {
-    Json pair = RealConfig();
-    pair["deployment"] = "fake_only";
-    CHECK(ThrowsAt(pair, "backend"));
+    Json instance = RealInstance();
+    instance["backend"] = "fake";
+    CHECK(ThrowsAt(RealDeployment(), instance, Model(),
+                   "robot_instance.backend"));
   }
   {
-    Json imu = RealConfig();
+    Json deployment = Deployment();
+    deployment["backend"] = "real";
+    CHECK(ThrowsAt(deployment, FakeInstance(), Model(), "backend"));
+  }
+  {
+    Json imu = RealDeployment();
     imu["runtime"]["imu_required"] = true;
-    CHECK(ThrowsAt(imu, "robot.imu"));
+    CHECK(ThrowsAt(imu, RealInstance(), Model(), "robot_instance.imu"));
   }
   {
-    Json imu = RealConfig();
+    Json imu = RealDeployment();
     imu["runtime"]["imu_required"] = true;
-    imu["robot"]["imu"] = {{"hardware_id", "yis-0"}, {"baudrate", 921600}};
-    const TemporaryConfig file(imu);
-    const auto config = LoadConfig(file.path());
+    Json instance = RealInstance();
+    instance["imu"] = {{"hardware_id", "yis-0"}, {"baudrate", 921600}};
+    const TemporaryLayers imu_file(imu, instance, Model());
+    const auto config = LoadConfig(imu_file.path());
     CHECK(config.hardware->imu.has_value());
     CHECK(config.hardware->imu->baudrate == 921600);
+  }
+
+  // The model owns the physical bounds; a deployment may only tighten them.
+  {
+    Json deployment = Deployment();
+    deployment["joint_position_limits"] = {
+        {"test_left", {{"min", -1}, {"max", 1}}}};
+    const TemporaryLayers file(deployment, FakeInstance(), Model());
+    const auto config = LoadConfig(file.path());
+    CHECK(config.position_min[0] == -1.0);
+    CHECK(config.position_max[0] == 1.0);
+    CHECK(config.position_min[1] == -2.0);
+    CHECK(config.position_max[1] == 2.0);
+  }
+  {
+    Json deployment = Deployment();
+    deployment["joint_position_limits"] = {
+        {"test_left", {{"min", -2}, {"max", 3}}}};
+    CHECK(ThrowsAt(deployment, FakeInstance(), Model(),
+                   "joint_position_limits.test_left"));
+  }
+  {
+    Json deployment = Deployment();
+    deployment["runtime"]["safety"]["joint_velocity_limits"]["test_left"] = 11;
+    CHECK(ThrowsAt(deployment, FakeInstance(), Model(),
+                   "runtime.safety.joint_velocity_limits.test_left"));
+  }
+  {
+    Json deployment = Deployment();
+    deployment["runtime"]["safety"]["torque_limits"]["test_right"] = 21;
+    CHECK(ThrowsAt(deployment, FakeInstance(), Model(),
+                   "runtime.safety.torque_limits.test_right"));
+  }
+  // A model change is part of the configuration identity even when the
+  // deployment and the instance are untouched.
+  {
+    const TemporaryLayers baseline(Deployment(), FakeInstance(), Model());
+    const auto baseline_id = LoadConfig(baseline.path()).config_id;
+    Json model = Model();
+    model["joints"][0]["torque_limit"] = 26;
+    const TemporaryLayers file(Deployment(), FakeInstance(), model);
+    CHECK(LoadConfig(file.path()).config_id != baseline_id);
+  }
+  {
+    Json model = Model();
+    model["joints"][0]["name"] = "duplicate";
+    model["joints"][1]["name"] = "duplicate";
+    CHECK(ThrowsAt(Deployment(), FakeInstance(), model, "robot_model.joints"));
+  }
+  {
+    Json model = Model();
+    model["joints"][0]["position_min"] = 3;
+    CHECK(ThrowsAt(Deployment(), FakeInstance(), model, "robot_model.joints"));
+  }
+  // The old single-file shape is refused rather than silently ignored.
+  {
+    Json deployment = Deployment();
+    deployment["robot"] = {{"joints", Json::array()}};
+    CHECK(ThrowsAt(deployment, FakeInstance(), Model(), "robot"));
   }
   return 0;
 }

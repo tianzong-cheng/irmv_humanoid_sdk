@@ -44,8 +44,11 @@ manifest is refused by configure rather than silently accepted.
 
 
 For daily use, install the `sim` preset as described in the
-[README](../README.md#launch-an-installed-sdk), provision the prepared
-configuration at `etc/irmv/deployment-sdk.json`, and run `irmv-sdk`.
+[README](../README.md#launch-an-installed-sdk), provision prepared `sdk.json`
+as `etc/irmv/deployment-sdk.json`, and keep its `robot-instance.json` and
+`robot-model.json` references valid. The instance holds the XML binding; the
+model defines the SDK joint layout. Keep the prepared XML next to its manifest
+and mesh directory. Then run `irmv-sdk`.
 Use `--web` for IRMV Studio and `--viewer` for a native window. `--web`
 always prints the URL once Studio is ready and tries to open it in the
 default browser on a desktop. If it doesn't open, use the printed URL.

@@ -7,6 +7,7 @@
 
 #include "irmv/configuration/sha256.hpp"
 #include "parse_helpers.hpp"
+#include "robot_layers.hpp"
 
 namespace irmv::configuration {
 namespace {
@@ -137,8 +138,7 @@ SimulationConfig ReadSimulation(const Json &object,
   for (std::size_t n = 0; n < config.joint_count(); ++n) {
     const auto &name = config.joint_names[n];
     const auto field = path + ".joint_mapping." + name;
-    const auto &entry =
-        ObjectMember(mapping, name.c_str(), path + ".joint_mapping");
+    const auto &entry = ObjectMember(mapping, name, path + ".joint_mapping");
     RejectUnknown(entry, field, {"joint", "actuator"});
     SimulationJointMapping parsed;
     parsed.joint = StringMember(entry, "joint", field);
@@ -168,7 +168,6 @@ Json CanonicalSimulation(const SimulationConfig &sim,
       {"socket_directory", sim.socket_directory.string()},
       {"engine", sim.engine},
       {"engine_sha256", sim.engine_sha256},
-      {"model_path", sim.model_path.string()},
       {"asset_sha256", sim.asset_sha256},
       {"physics_dt_us", sim.physics_dt_us},
       {"host_startup_timeout_us", sim.host_startup_timeout_us},
@@ -190,6 +189,7 @@ Json CanonicalConfig(const RuntimeConfig &config) {
                   {"position_max", config.position_max[index]}};
     if (config.hardware && index < config.hardware->joints.size()) {
       const HardwareJointConfig &mapping = config.hardware->joints[index];
+      joint["actuator"] = mapping.name;
       joint["bus"] = mapping.bus;
       joint["motor_id"] = mapping.motor_id;
       joint["direction"] = mapping.direction;
@@ -328,7 +328,8 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
   if (!simulation_deployment && document.contains("simulation"))
     Fail("simulation", "is only permitted for deployment=simulation");
 
-  const Json &robot = ObjectMember(document, "robot", "");
+  auto layers = detail::ReadRobotLayers(document, path, config.backend);
+  const Json &robot = layers.robot;
   const Json &units = ObjectMember(robot, "units", "robot");
   if (StringMember(units, "position", "robot.units") != "rad") {
     Fail("robot.units.position", "must equal rad");
@@ -340,11 +341,6 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
     Fail("robot.units.torque", "must equal Nm");
   }
   const Json &joints = Member(robot, "joints", "robot");
-  if (!joints.is_array() || joints.empty() ||
-      joints.size() > protocol::kMaxJoints) {
-    Fail("robot.joints", "must contain between 1 and 64 joints");
-  }
-  std::unordered_set<std::string> seen_names;
 
   // A real deployment names its hardware explicitly. The tables are parsed here
   // with the joint order they belong to, so the runtime and the tools consume
@@ -353,20 +349,22 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
   std::unordered_set<std::string> seen_bus_names;
   std::unordered_set<std::string> seen_endpoints;
   const auto buses_member = robot.find("buses");
-  if (real_deployment && buses_member == robot.end()) {
-    Fail("robot.buses", "is required for a real deployment");
-  }
   if (buses_member != robot.end()) {
     if (!buses_member->is_array() || buses_member->empty()) {
-      Fail("robot.buses", "must be a non-empty array");
+      Fail("robot_instance.buses", "must be a non-empty array");
     }
     hardware.emplace();
     for (std::size_t index = 0; index < buses_member->size(); ++index) {
-      const std::string path = "robot.buses[" + std::to_string(index) + "]";
+      const std::string path =
+          "robot_instance.buses[" + std::to_string(index) + "]";
       const Json &bus = (*buses_member)[index];
       if (!bus.is_object()) {
         Fail(path, "must be an object");
       }
+      RejectUnknown(
+          bus, path,
+          {"name", "device_type", "device_index", "channel", "arbitration_bps",
+           "data_bps", "iso_mode", "resistance_enabled"});
       BusConfig parsed;
       parsed.name = StringMember(bus, "name", path);
       if (parsed.name.empty() || parsed.name.size() > protocol::kMaxNameBytes) {
@@ -402,48 +400,23 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
   }
   std::unordered_set<std::string> seen_motor_addresses;
   std::vector<HardwareJointConfig> joint_mappings;
-  bool joint_hardware_present = false;
   joint_mappings.reserve(joints.size());
   config.joint_names.reserve(joints.size());
   for (std::size_t index = 0; index < joints.size(); ++index) {
     const std::string joint_path =
         "robot.joints[" + std::to_string(index) + "]";
     const Json &joint = joints[index];
-    if (!joint.is_object()) {
-      Fail(joint_path, "must be an object");
-    }
-    std::string name = StringMember(joint, "name", joint_path);
-    ValidateJointName(name, joint_path + ".name");
-    if (!seen_names.insert(name).second) {
-      Fail(joint_path + ".name", "must be unique");
-    }
-    config.joint_names.push_back(std::move(name));
+    config.joint_names.push_back(StringMember(joint, "name", joint_path));
     config.position_min[index] =
         FiniteMember(joint, "position_min", joint_path);
     config.position_max[index] =
         FiniteMember(joint, "position_max", joint_path);
-    if (config.position_min[index] >= config.position_max[index]) {
-      Fail(joint_path + ".position_min", "must be less than position_max");
-    }
 
-    const bool require_mapping = real_deployment || buses_member != robot.end();
-    static constexpr const char *kMappingFields[] = {"bus",
-                                                     "motor_id",
-                                                     "direction",
-                                                     "reduction_ratio",
-                                                     "encoder_offset",
-                                                     "torque_constant"};
-    bool has_mapping = false;
-    for (const char *field : kMappingFields) {
-      has_mapping = has_mapping || joint.contains(field);
-    }
-    if (require_mapping && !has_mapping) {
-      Fail(joint_path + ".bus", "is required for a real hardware mapping");
-    }
-    if (has_mapping) {
-      joint_hardware_present = true;
+    if (real_deployment) {
+      const auto joint_path =
+          "robot_instance.actuators." + layers.actuator_names[index];
       HardwareJointConfig mapping;
-      mapping.name = config.joint_names.back();
+      mapping.name = std::move(layers.actuator_names[index]);
       mapping.bus = StringMember(joint, "bus", joint_path);
       if (mapping.bus.empty()) {
         Fail(joint_path + ".bus", "must not be empty");
@@ -481,28 +454,25 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
     }
   }
 
-  if (buses_member != robot.end() || joint_hardware_present) {
-    if (!hardware) {
-      hardware.emplace();
-    }
+  if (hardware) {
     hardware->joints = std::move(joint_mappings);
+    hardware->parallel_ankles = std::move(layers.parallel_ankles);
   }
 
   const auto imu_member = robot.find("imu");
   if (imu_member != robot.end()) {
-    if (!imu_member->is_object()) {
-      Fail("robot.imu", "must be an object");
-    }
-    if (!hardware) {
-      hardware.emplace();
-    }
+    constexpr auto field = "robot_instance.imu";
+    if (!imu_member->is_object()) Fail(field, "must be an object");
+    RejectUnknown(*imu_member, field, {"hardware_id", "baudrate"});
     ImuConfig imu;
-    imu.hardware_id = StringMember(*imu_member, "hardware_id", "robot.imu");
-    if (imu.hardware_id.empty() || imu.hardware_id.size() > 128) {
-      Fail("robot.imu.hardware_id", "must contain 1 to 128 bytes");
+    imu.hardware_id = StringMember(*imu_member, "hardware_id", field);
+    if (imu.hardware_id.empty() || imu.hardware_id.size() > 128 ||
+        imu.hardware_id.find('\0') != std::string::npos) {
+      Fail("robot_instance.imu.hardware_id",
+           "must contain 1 to 128 bytes without NUL bytes");
     }
     imu.baudrate = static_cast<std::uint32_t>(PositiveInteger(
-        Member(*imu_member, "baudrate", "robot.imu"), "robot.imu.baudrate",
+        Member(*imu_member, "baudrate", field), "robot_instance.imu.baudrate",
         std::numeric_limits<std::uint32_t>::max()));
     hardware->imu = std::move(imu);
   }
@@ -534,6 +504,17 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
   ReadJointMap(Member(safety, "torque_limits", "runtime.safety"),
                "runtime.safety.torque_limits", config.joint_names,
                JointValueRule::Positive, config.torque_limits);
+  for (std::size_t i = 0; i < config.joint_count(); ++i) {
+    const auto &name = config.joint_names[i];
+    if (config.joint_velocity_limits[i] > layers.velocity_limit[i]) {
+      Fail("runtime.safety.joint_velocity_limits." + name,
+           "exceeds the model velocity limit");
+    }
+    if (config.torque_limits[i] > layers.torque_limit[i]) {
+      Fail("runtime.safety.torque_limits." + name,
+           "exceeds the model torque limit");
+    }
+  }
   ReadJointMap(Member(safety, "target_velocity_limits", "runtime.safety"),
                "runtime.safety.target_velocity_limits", config.joint_names,
                JointValueRule::Positive, config.target_velocity_limits);
@@ -586,7 +567,7 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
   config.imu_required = BoolMember(runtime, "imu_required", "runtime");
   if (real_deployment && config.imu_required &&
       (!config.hardware || !config.hardware->imu)) {
-    Fail("robot.imu", "is required when runtime.imu_required is true");
+    Fail("robot_instance.imu", "is required when runtime.imu_required is true");
   }
 
   const Json &continuity = ObjectMember(runtime, "continuity", "runtime");
@@ -705,14 +686,10 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
     config.dds.domain = *overrides.dds_domain;
   }
 
-  if (simulation_deployment) {
-    if (config.hardware)
-      Fail("robot.buses", "simulation cannot configure hardware");
-    config.simulation =
-        ReadSimulation(ObjectMember(document, "simulation", ""), config);
-  }
+  if (simulation_deployment)
+    config.simulation = ReadSimulation(layers.simulation, config);
   Json canonical = CanonicalConfig(config);
-  // Absence deliberately retains the frozen Fake/Real canonical bytes.
+  canonical["robot_model"] = std::move(layers.model);
   if (config.simulation)
     canonical["simulation"] =
         CanonicalSimulation(*config.simulation, config.joint_names);

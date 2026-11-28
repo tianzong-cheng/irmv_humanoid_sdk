@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "irmv/hardware/parallel_ankle.hpp"
 #include "irmv/protocol/types.hpp"
 
 namespace irmv::configuration {
@@ -39,9 +40,8 @@ struct BusConfig {
   bool resistance_enabled{false};
 };
 
-// The hardware facts of one joint, aligned with `RuntimeConfig::joint_names`
-// and doubled by `name` so a reordered document still maps by name. Every
-// conversion is applied exactly once, in the driver adapter:
+// The hardware facts of one actuator, ordered by runtime slot but named in
+// physical coordinates. Calibration is applied once in the driver adapter:
 //
 //   q        = direction * (theta - encoder_offset) / reduction_ratio
 //   dq       = direction * omega / reduction_ratio
@@ -64,10 +64,23 @@ struct ImuConfig {
   std::uint32_t baudrate{0};
 };
 
+struct ParallelAnkleConfig {
+  std::array<std::size_t, 2> slots{};
+  bool pitch_roll{false};
+  hardware::ParallelAnkleGeometry geometry;
+  hardware::AnklePair seed{};
+  hardware::AnklePair actuator_min{};
+  hardware::AnklePair actuator_max{};
+  hardware::AnklePair actuator_velocity_limit{};
+  hardware::AnklePair actuator_torque_limit{};
+  protocol::TimeUs max_feedback_skew_us{0};
+};
+
 struct HardwareConfig {
   std::vector<BusConfig> buses;
   std::vector<HardwareJointConfig> joints;
   std::optional<ImuConfig> imu;
+  std::vector<ParallelAnkleConfig> parallel_ankles;
 };
 
 struct TimeoutConfig {

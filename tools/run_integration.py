@@ -782,10 +782,30 @@ def config_document(ctx, settings):
     return config
 
 
+def copy_config_layers(base_path, destination, name):
+    """Copies the robot instance and model a deployment references.
+
+    A generated `config.json` keeps the relative reference the base document
+    used, so the two files it reaches have to travel with it.
+    """
+
+    if not name:
+        return
+    source = base_path.parent / name
+    target = destination / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not target.exists():
+        shutil.copyfile(source, target)
+    instance = json.loads(source.read_text(encoding="utf-8"))
+    copy_config_layers(source, destination, instance.get("robot_model"))
+
+
 def build_runtime_arguments(ctx, run_index):
     settings = ctx.scenario.get("runtime", {})
     config = config_document(ctx, settings)
     config_path = ctx.work_dir / "config.json"
+    base_path = ctx.source / settings.get("config", "config/sdk.json")
+    copy_config_layers(base_path, config_path.parent, config.get("robot_instance"))
     config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
     arguments = ["--config", str(config_path), "--domain", str(ctx.domain)]

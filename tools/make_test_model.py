@@ -337,14 +337,16 @@ def write_fake_deployment(directory: Path, config_path: Path, domain: int) -> No
 
     config = json.loads(config_path.read_text(encoding="utf-8"))
     joints = list(FAKE_JOINTS)
-    config["robot"]["joints"] = [
-        {"name": name, "position_min": -2, "position_max": 2} for name in joints
-    ]
 
     def spread(mapping: dict) -> dict:
         value = next(iter(mapping.values()))
         return {name: value for name in joints}
 
+    config["deployment"] = "fake_only"
+    config["backend"] = "fake"
+    config.pop("simulation", None)
+    config.pop("joint_position_limits", None)
+    config.pop("ankle_control_space", None)
     config["runtime"]["damping"]["kd"] = spread(config["runtime"]["damping"]["kd"])
     for key in ("joint_velocity_limits", "torque_limits", "target_velocity_limits"):
         config["runtime"]["safety"][key] = spread(config["runtime"]["safety"][key])
@@ -362,6 +364,40 @@ def write_fake_deployment(directory: Path, config_path: Path, domain: int) -> No
     config["application"]["policy"]["model_path"] = str(model_path)
     config["application"]["policy"]["inference_timeout_us"] = 100000
     config["dds"]["domain"] = domain
+
+    # The model carries the physical bounds; the deployment's runtime limits
+    # are the same values, so the shipped demonstration stays exactly as
+    # demanding as the robot it describes.
+    model = {
+        "schema_version": 1,
+        "model_id": "irmv-fake-policy-demo",
+        "revision": "1",
+        "units": {"position": "rad", "velocity": "rad_s", "torque": "Nm"},
+        "joints": [
+            {
+                "name": name,
+                "position_min": -2,
+                "position_max": 2,
+                "velocity_limit": config["runtime"]["safety"]["joint_velocity_limits"][
+                    name
+                ],
+                "torque_limit": config["runtime"]["safety"]["torque_limits"][name],
+            }
+            for name in joints
+        ],
+    }
+    instance = {
+        "schema_version": 1,
+        "robot_model": "robot-model.json",
+        "backend": "fake",
+    }
+    config["robot_instance"] = "robot-instance.json"
+    (directory / "robot-model.json").write_text(
+        json.dumps(model, indent=2) + "\n", encoding="utf-8"
+    )
+    (directory / "robot-instance.json").write_text(
+        json.dumps(instance, indent=2) + "\n", encoding="utf-8"
+    )
     (directory / "sdk.json").write_text(
         json.dumps(config, indent=2) + "\n", encoding="utf-8"
     )

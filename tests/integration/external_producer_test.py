@@ -30,6 +30,9 @@ import tempfile
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
+from config_layers import resolve_model, write_deployment  # noqa: E402
+
 DOMAIN = 153
 KEYS = {
     "damping": b"d",
@@ -145,7 +148,7 @@ def run(application, runtime, producer_binary, source_root, work, failures, fail
         "directory": str(runs_directory),
     }
     config_path = work / "sdk.json"
-    config_path.write_text(json.dumps(document, indent=2) + "\n")
+    write_deployment(source_root / "config" / "sdk.json", config_path, document)
 
     application_process = None
     runtime_process = subprocess.Popen(
@@ -698,7 +701,7 @@ def run(application, runtime, producer_binary, source_root, work, failures, fail
             for row in trace_rows
             if "session_id" in row and "epoch" in row and "producer_id" in row
         }
-        names = {joint["name"] for joint in document["robot"]["joints"]}
+        names = {joint["name"] for joint in resolve_model(config_path)["joints"]}
         for event in events:
             if (
                 event.get("schema") != "irmv.policy_session"

@@ -10,6 +10,7 @@
 
 #include "irmv/configuration/config.hpp"
 #include "support/check.hpp"
+#include "support/config_layers.hpp"
 
 namespace {
 
@@ -19,25 +20,9 @@ using irmv::configuration::ConfigOverrides;
 using irmv::configuration::InputAction;
 using irmv::configuration::LoadApplicationConfig;
 using irmv::configuration::LoadConfig;
+using irmv::test::TemporaryLayers;
 
-class TemporaryConfig {
- public:
-  explicit TemporaryConfig(std::string_view contents) {
-    static unsigned int next_id = 0;
-    path_ =
-        std::filesystem::temp_directory_path() /
-        ("irmv-application-config-test-" + std::to_string(next_id++) + ".json");
-    std::ofstream output(path_);
-    output << contents;
-  }
-
-  ~TemporaryConfig() { std::filesystem::remove(path_); }
-
-  const std::filesystem::path& path() const { return path_; }
-
- private:
-  std::filesystem::path path_;
-};
+using TemporaryConfig = TemporaryLayers;
 
 std::string ReplaceOnce(std::string value, std::string_view from,
                         std::string_view to) {
@@ -56,13 +41,7 @@ constexpr std::string_view kConfigTemplate = R"({
   "schema_version": 1,
   "deployment": "fake_only",
   "backend": "fake",
-  "robot": {
-    "units": {"position": "rad", "velocity": "rad_s", "torque": "Nm"},
-    "joints": [
-      {"name": "test_left", "position_min": -2, "position_max": 2},
-      {"name": "test_right", "position_min": -2, "position_max": 2}
-    ]
-  },
+  "robot_instance": "instance.json",
   "runtime": {
     "control_hz": 500,
     "damping": {"kd": {"test_right": 2, "test_left": 2}},
@@ -93,7 +72,7 @@ constexpr std::string_view kConfigTemplate = R"({
 
 // Both joint maps are deliberately keyed out of canonical order and carry a
 // different value per joint, so a reader that expands by key order instead of
-// robot.joints order is caught.
+// model joint order is caught.
 constexpr std::string_view kApplicationBody = R"({
     "initialization": {
       "target_position": {"test_right": 0.25, "test_left": -0.5},
@@ -298,7 +277,7 @@ int main() {
   CHECK(config.dds().domain == 1);
   CHECK(config.dds().interface == "lo");
 
-  // Joint arrays follow the canonical robot.joints order, not the map order of
+  // Joint arrays follow the canonical model joint order, not the map order of
   // the file.
   CHECK(config.joint_count() == 2);
   CHECK(config.joint_names()[0] == "test_left");
@@ -487,8 +466,8 @@ int main() {
   const std::string& external_producer = "application.external_producer";
   const std::string& bindings = "input.bindings";
 
-  // Every joint map must cover exactly robot.joints: missing and unknown joints
-  // report the exact field path.
+  // Every joint map must cover exactly the model axes: missing and unknown
+  // joints report the exact field path.
   CHECK(ThrowsAt(
       ValidApplicationAfter("\"target_position\": {\"test_right\": 0.25, "
                             "\"test_left\": -0.5}",
@@ -831,41 +810,29 @@ int main() {
   "socket_directory": "/tmp/irmv-simulation",
   "engine": "mujoco_warp",
   "engine_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  "model_path": "robot.xml",
-  "asset_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "physics_dt_us": 1000,
   "host_startup_timeout_us": 120000000,
   "host_phase_timeout_us": 30000000,
-  "base_body": "base",
-  "imu_site": "imu",
-  "weld_name": "support",
-  "initial_base_position": [
-    0,
-    0,
-    1
-  ],
-  "initial_base_quaternion": [
-    1,
-    0,
-    0,
-    0
-  ],
-  "initial_joint_position": {
-    "test_left": 0,
-    "test_right": 0
-  },
-  "joint_mapping": {
-    "test_left": {
-      "joint": "left_hinge",
-      "actuator": "left_motor"
-    },
-    "test_right": {
-      "joint": "right_hinge",
-      "actuator": "right_motor"
-    }
-  }
+  "initial_base_position": [0, 0, 1],
+  "initial_base_quaternion": [1, 0, 0, 0],
+  "initial_joint_position": {"test_left": 0, "test_right": 0}
 })SIM");
-  const TemporaryConfig sim_file(sim_document.dump());
+  const nlohmann::json sim_instance = {
+      {"schema_version", 1},
+      {"robot_model", "model.json"},
+      {"backend", "sim"},
+      {"simulation",
+       {{"model_path", "robot.xml"},
+        {"asset_sha256",
+         "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+        {"base_body", "base"},
+        {"imu_site", "imu"},
+        {"weld_name", "support"},
+        {"joint_mapping",
+         {{"test_left", {{"joint", "left_hinge"}, {"actuator", "left_motor"}}},
+          {"test_right",
+           {{"joint", "right_hinge"}, {"actuator", "right_motor"}}}}}}}};
+  const TemporaryConfig sim_file(sim_document, sim_instance);
   const auto sim_config = LoadApplicationConfig(sim_file.path());
   CHECK(sim_config.application_config_id == config.application_config_id);
   ValidateSimulationPolicy(sim_config, "local", 20000);
@@ -889,7 +856,15 @@ int main() {
   }
   ValidateSimulationPolicy(config, "external", 19999);
   sim_document["application"]["supervision"]["heartbeat_period_us"] = 21001;
-  CHECK(ThrowsAt(sim_document.dump(),
-                 "application.supervision.heartbeat_period_us"));
+  {
+    const TemporaryConfig changed(sim_document, sim_instance);
+    try {
+      static_cast<void>(LoadApplicationConfig(changed.path()));
+      CHECK(false);
+    } catch (const ConfigError& error) {
+      CHECK(error.field_path() ==
+            "application.supervision.heartbeat_period_us");
+    }
+  }
   return 0;
 }

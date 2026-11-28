@@ -19,6 +19,13 @@ import threading
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
+from config_layers import (  # noqa: E402
+    resolve_model,
+    write_deployment,
+    write_robot,
+)
+
 # 20..209, derived from the process id so parallel test runs stay apart.
 DOMAIN = 20 + (os.getpid() % 60)
 # The configuration on disk carries a different domain; --domain must override
@@ -145,25 +152,28 @@ def build_workspace(source_dir):
     config = json.loads((source_dir / "config/sdk.json").read_text("utf-8"))
     config["telemetry"]["directory"] = str(workspace / "logs")
     config["dds"]["domain"] = CONFIG_DOMAIN
-    (workspace / "config.json").write_text(json.dumps(config), "utf-8")
+    write_deployment(source_dir / "config/sdk.json", workspace / "config.json", config)
     real = json.loads(json.dumps(config))
     real["deployment"] = "real"
     real["backend"] = "real"
-    real["robot"]["buses"] = [
-        {
-            "name": "can0",
-            "device_type": 41,
-            "device_index": 0,
-            "channel": 0,
-            "arbitration_bps": 1000000,
-            "data_bps": 5000000,
-            "iso_mode": True,
-            "resistance_enabled": False,
-        },
-    ]
-    for index, joint in enumerate(real["robot"]["joints"]):
-        joint.update(
+    model = resolve_model(source_dir / "config/sdk.json")
+    instance = {
+        "schema_version": 1,
+        "backend": "real",
+        "buses": [
             {
+                "name": "can0",
+                "device_type": 41,
+                "device_index": 0,
+                "channel": 0,
+                "arbitration_bps": 1000000,
+                "data_bps": 5000000,
+                "iso_mode": True,
+                "resistance_enabled": False,
+            },
+        ],
+        "actuators": {
+            joint["name"]: {
                 "bus": "can0",
                 "motor_id": index + 1,
                 "direction": 1,
@@ -171,8 +181,10 @@ def build_workspace(source_dir):
                 "encoder_offset": 0.0,
                 "torque_constant": 1.0,
             }
-        )
-    (workspace / "real.json").write_text(json.dumps(real), "utf-8")
+            for index, joint in enumerate(model["joints"])
+        },
+    }
+    write_robot(workspace / "real.json", real, model, instance)
     (workspace / "malformed.json").write_text(
         '{"schema_version": 1, "backend": "fake"', "utf-8"
     )

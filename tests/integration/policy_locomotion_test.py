@@ -27,6 +27,9 @@ import tempfile
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
+from config_layers import resolve_model  # noqa: E402
+
 DOMAIN = 152
 KEYS = {
     "damping": b"d",
@@ -98,7 +101,7 @@ def main() -> int:
             "queue_capacity": 256,
             "directory": str(work / "runs"),
         }
-        overridden_joint = document["robot"]["joints"][0]["name"]
+        overridden_joint = resolve_model(work / "sdk.json")["joints"][0]["name"]
         document["application"]["policy_overrides"] = [
             {"model_sha256": model_sha256, "joints": {overridden_joint: {"kp": 60.0}}}
         ]

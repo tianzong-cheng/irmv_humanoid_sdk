@@ -95,13 +95,18 @@ def lifecycle(build, config, scope="trained_policy"):
     import time
 
     from sim_launch import Experiment
+    from simulation.layers import resolve as resolve_layers
     from simulation.mujoco_warp_engine import MujocoWarpEngine
 
     config = Path(config).resolve()
     cfg = json.loads(config.read_text())
-    asset = json.loads(
-        Path(cfg["simulation"]["model_path"]).with_suffix(".manifest.json").read_text()
-    )
+    layers = resolve_layers(config)
+    model_file = Path(layers.simulation["model_path"])
+    if not model_file.is_absolute():
+        model_file = layers.instance_path.parent / model_file
+    joints = layers.joint_position_bounds()
+    names = [joint["name"] for joint in joints]
+    asset = json.loads(model_file.with_suffix(".manifest.json").read_text())
     assert asset.get("policy_scope", "trained_policy") == scope, (
         "fixture cannot upgrade trained policy evidence"
     )
@@ -132,7 +137,6 @@ def lifecycle(build, config, scope="trained_policy"):
                 and owner.runner.coordinator.states[-1]["execution_state"] == 3
             ):
                 targets = cfg["application"]["initialization"]["target_position"]
-                names = [j["name"] for j in cfg["robot"]["joints"]]
                 self.tracking_diagnostic.append(
                     dict(
                         physics_step=value.physics_step,
@@ -174,7 +178,6 @@ def lifecycle(build, config, scope="trained_policy"):
             seen.update(s["execution_state"] for s in c.states)
             output = (owner.directory / "application.log").read_text()
             f = c.feedback
-            names = [j["name"] for j in cfg["robot"]["joints"]]
             init = cfg["application"]["initialization"]
             runnable = all(
                 joint["position_min"] <= q <= joint["position_max"]
@@ -189,7 +192,7 @@ def lifecycle(build, config, scope="trained_policy"):
                 * math.pi
                 / (2 * init["trajectory"]["duration_us"] / 1e6)
                 <= 0.8 * cfg["runtime"]["safety"]["target_velocity_limits"][name]
-                for name, joint, q, dq in zip(names, cfg["robot"]["joints"], f.q, f.dq)
+                for name, joint, q, dq in zip(names, joints, f.q, f.dq)
             )
             if runnable:
                 if admissible_since is None:
@@ -224,7 +227,7 @@ def lifecycle(build, config, scope="trained_policy"):
                             continuity_velocity_limit=cfg["runtime"]["continuity"][
                                 "velocity_delta"
                             ],
-                            position_limits=cfg["robot"]["joints"],
+                            position_limits=joints,
                         )
                         print(
                             "initialization admission",

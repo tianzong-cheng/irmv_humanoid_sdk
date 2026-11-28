@@ -20,6 +20,7 @@ from simulation.evaluate import (  # noqa: E402
     scenario_intent,
     sha256,
 )
+from simulation.layers import resolve as resolve_layers  # noqa: E402
 
 
 def write_json(path, value):
@@ -67,6 +68,20 @@ def run_scenario(build, spec, scenario, directory):
         write_json(directory / "report.json", report)
         return report
     cfg = json.loads(Path(spec["config"]).read_text())
+    layers = resolve_layers(spec["config"])
+    joints = layers.joint_position_bounds()
+    model_file = Path(layers.simulation["model_path"])
+    if not model_file.is_absolute():
+        model_file = layers.instance_path.parent / model_file
+    model_file = model_file.resolve()
+    model_snapshot = directory / "robot-model.json"
+    instance_snapshot = directory / "robot-instance.json"
+    model_snapshot.write_bytes(layers.model_path.read_bytes())
+    instance = layers.instance
+    instance["robot_model"] = model_snapshot.name
+    instance["simulation"]["model_path"] = str(model_file)
+    write_json(instance_snapshot, instance)
+    cfg["robot_instance"] = instance_snapshot.name
     cfg["dds"]["domain"] = 227  # Reserved for this test; fresh cases run sequentially.
     # Separate run artifacts; normalization digests the actual final config.
     cfg["simulation"]["socket_directory"] = str(directory / "run")
@@ -127,7 +142,7 @@ def run_scenario(build, spec, scenario, directory):
                             cfg["application"]["initialization"]["target_position"][
                                 j["name"]
                             ]
-                            for j in cfg["robot"]["joints"]
+                            for j in joints
                         ]
                         failure_observation = dict(
                             observed_control_step=c.step,
@@ -155,7 +170,7 @@ def run_scenario(build, spec, scenario, directory):
                         if ("behavior=" + behavior) in output and key not in sent:
                             if action == "initialize":
                                 f = c.feedback
-                                names = [j["name"] for j in cfg["robot"]["joints"]]
+                                names = [j["name"] for j in joints]
                                 init = cfg["application"]["initialization"]
                                 admissible = all(
                                     j["position_min"] <= q <= j["position_max"]
@@ -175,9 +190,7 @@ def run_scenario(build, spec, scenario, directory):
                                     <= cfg["runtime"]["safety"][
                                         "target_velocity_limits"
                                     ][n]
-                                    for n, j, q, dq in zip(
-                                        names, cfg["robot"]["joints"], f.q, f.dq
-                                    )
+                                    for n, j, q, dq in zip(names, joints, f.q, f.dq)
                                 )
                                 if not admissible:
                                     continue
@@ -290,6 +303,8 @@ def run_scenario(build, spec, scenario, directory):
     )
     files = dict(
         config=config,
+        robot_instance=instance_snapshot,
+        robot_model=model_snapshot,
         normalizer=build / "simulation_normalize",
         bootstrap=directory / "run/bootstrap.json",
         sidecar=directory / "run/simulation.jsonl",
@@ -299,9 +314,7 @@ def run_scenario(build, spec, scenario, directory):
         training_env=Path(spec["training_env"]),
         source_urdf=Path(spec["source_urdf"]),
         deployment=Path(spec["deployment"]),
-        asset_manifest=Path(cfg["simulation"]["model_path"]).with_suffix(
-            ".manifest.json"
-        ),
+        asset_manifest=model_file.with_suffix(".manifest.json"),
     )
     for role in ("runtime", "application"):
         candidates = []

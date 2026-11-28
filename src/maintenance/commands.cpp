@@ -298,6 +298,13 @@ int LoadTest(const configuration::RuntimeConfig &config,
       out << "motor-load-test: unknown joint " << name << "\n";
       return kExitUsage;
     }
+    for (const auto &pair : hardware.parallel_ankles) {
+      if (index == pair.slots[0] || index == pair.slots[1]) {
+        out << "motor-load-test: " << name
+            << " is a coupled actuator; use the runtime's paired control\n";
+        return kExitUsage;
+      }
+    }
     const auto &mapping = hardware.joints[index];
     const configuration::BusConfig *bus = FindBus(hardware, mapping.bus);
     if (bus == nullptr) {

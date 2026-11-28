@@ -74,6 +74,100 @@ RuntimeConfig TwoJointConfig() {
   return config;
 }
 
+// The same mechanism shape as parallel_ankle_test: a neutral pose with a known
+// non-diagonal Jacobian, so a transposed mapping is visible.
+irmv::hardware::ParallelAnkleGeometry TestGeometry() {
+  irmv::hardware::ParallelAnkleGeometry geometry;
+  geometry.rods = {{{{0.03, -0.02, 0.15},
+                     {0.01, 0, 0},
+                     {0, 0, 0.01},
+                     {0.04, -0.02, 0},
+                     0.15,
+                     1},
+                    {{0.03, 0.02, 0.15},
+                     {0.01, 0, 0},
+                     {0, 0, 0.01},
+                     {0.04, 0.02, 0},
+                     0.15,
+                     1}}};
+  geometry.minimum = {-0.4, -0.3};
+  geometry.maximum = {0.4, 0.3};
+  return geometry;
+}
+
+irmv::configuration::ParallelAnkleConfig TestPair(bool pitch_roll) {
+  irmv::configuration::ParallelAnkleConfig pair;
+  pair.slots = {0, 1};
+  pair.pitch_roll = pitch_roll;
+  pair.geometry = TestGeometry();
+  pair.seed = {0.0, 0.0};
+  pair.actuator_min = {-0.6, -0.6};
+  pair.actuator_max = {0.6, 0.6};
+  pair.actuator_velocity_limit = {10.0, 10.0};
+  pair.actuator_torque_limit = {5.0, 5.0};
+  pair.max_feedback_skew_us = 100;
+  return pair;
+}
+
+RuntimeConfig PairConfig(bool pitch_roll) {
+  RuntimeConfig config = TwoJointConfig();
+  config.timeouts.feedback_us = 20'000;
+  config.hardware->parallel_ankles.push_back(TestPair(pitch_roll));
+  return config;
+}
+
+RuntimeConfig ThreeJointPairConfig(bool pitch_roll) {
+  RuntimeConfig config = PairConfig(pitch_roll);
+  config.joint_names.push_back("test_extra");
+  HardwareJointConfig joint;
+  joint.name = "test_extra";
+  joint.bus = "can0";
+  joint.motor_id = 9;
+  joint.direction = 1;
+  joint.reduction_ratio = 1.0;
+  joint.encoder_offset = 0.0;
+  joint.torque_constant = 1.0;
+  config.hardware->joints.push_back(joint);
+  return config;
+}
+
+void SetObserved(irmv::protocol::FeedbackSnapshot *snapshot, std::size_t index,
+                 double q, double dq, double tau,
+                 irmv::protocol::TimeUs rx_stamp_us, double freq_hz = 1000.0) {
+  irmv::protocol::JointFeedback &joint = snapshot->joints[index];
+  joint.valid = true;
+  joint.connected = true;
+  joint.q = q;
+  joint.dq = dq;
+  joint.tau_est = tau;
+  joint.rx_stamp_us = rx_stamp_us;
+  joint.freq_hz = freq_hz;
+  joint.error_code = 0;
+}
+
+// Expected conversions, written independently of the backend internals.
+irmv::hardware::AnklePair ExpectedDqPr(const irmv::hardware::AnkleJacobian &j,
+                                       const irmv::hardware::AnklePair &dq_ab) {
+  const double det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+  return {(j[1][1] * dq_ab[0] - j[0][1] * dq_ab[1]) / det,
+          (j[0][0] * dq_ab[1] - j[1][0] * dq_ab[0]) / det};
+}
+
+irmv::hardware::AnklePair ExpectedTauPr(
+    const irmv::hardware::AnkleJacobian &j,
+    const irmv::hardware::AnklePair &tau_ab) {
+  return {j[0][0] * tau_ab[0] + j[1][0] * tau_ab[1],
+          j[0][1] * tau_ab[0] + j[1][1] * tau_ab[1]};
+}
+
+irmv::hardware::AnklePair ExpectedTauAb(
+    const irmv::hardware::AnkleJacobian &j,
+    const irmv::hardware::AnklePair &tau_pr) {
+  const double det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+  return {(j[1][1] * tau_pr[0] - j[1][0] * tau_pr[1]) / det,
+          (j[0][0] * tau_pr[1] - j[0][1] * tau_pr[0]) / det};
+}
+
 bool InitializeThrows(RealBackend &backend, std::string_view expected) {
   try {
     backend.Initialize();
@@ -266,5 +360,463 @@ int main() {
     RealBackend backend(without_hardware, std::move(port));
     CHECK(InitializeThrows(backend, "hardware table"));
   }
+  // Parallel ankle, AB mode: actuator feedback passes through unchanged but the
+  // pair must close inside the mechanism workspace, and torque stays in AB.
+  {
+    const RuntimeConfig pair_config = PairConfig(false);
+    const auto pose =
+        irmv::hardware::SolveAnkleInverse(TestGeometry(), {0.06, -0.03});
+    CHECK(pose);
+    auto port = std::make_unique<ScriptedDriverPort>();
+    ScriptedDriverPort *script = port.get();
+    script->snapshot.count = 2;
+    SetObserved(&script->snapshot, 0, pose->ab[0], 0.2, 0.3, 900, 800);
+    SetObserved(&script->snapshot, 1, pose->ab[1], -0.1, 0.4, 950, 1000);
+    RealBackend backend(pair_config, std::move(port));
+    backend.Initialize();
+    script->sends.clear();
+    script->send_calls = 0;
+
+    const auto feedback = backend.Read(1000);
+    CHECK(feedback.count == 2);
+    CHECK(feedback.joints[0].valid);
+    CHECK(feedback.joints[1].valid);
+    CHECK(feedback.joints[0].connected);
+    CHECK(feedback.joints[1].connected);
+    CHECK(std::abs(feedback.joints[0].q - pose->ab[0]) < 1e-12);
+    CHECK(std::abs(feedback.joints[1].q - pose->ab[1]) < 1e-12);
+    CHECK(feedback.joints[0].dq == 0.2);
+    CHECK(feedback.joints[1].dq == -0.1);
+    CHECK(feedback.joints[0].tau_est == 0.3);
+    CHECK(feedback.joints[1].tau_est == 0.4);
+    CHECK(feedback.joints[0].rx_stamp_us == 900);
+    CHECK(feedback.joints[1].rx_stamp_us == 950);
+    CHECK(feedback.joints[0].freq_hz == 800);
+    CHECK(feedback.joints[1].freq_hz == 800);
+
+    const WriteResult direct =
+        backend.Write(1000, TorqueOutput{2, {1.5, -2.5}});
+    CHECK(direct.accepted);
+    CHECK(script->sends.size() == 1);
+    CHECK(script->sends[0].output.torque[0] == 1.5);
+    CHECK(script->sends[0].output.torque[1] == -2.5);
+
+    // AB keeps its coordinate but direct Backend calls still respect the
+    // physical pair cap with one common factor.
+    const WriteResult capped = backend.Write(1000, TorqueOutput{2, {6.0, 1.0}});
+    CHECK(capped.accepted);
+    CHECK(script->sends.size() == 2);
+    CHECK(std::abs(script->sends[1].output.torque[0] - 5.0) < 1e-12);
+    CHECK(std::abs(script->sends[1].output.torque[1] - 5.0 / 6.0) < 1e-12);
+    backend.Close();
+
+    // An AB pair that cannot close is not a usable observation, so a non-zero
+    // request is refused while exact zero still reaches the port.
+    RuntimeConfig wide = pair_config;
+    wide.hardware->parallel_ankles[0].actuator_min = {-2.0, -2.0};
+    wide.hardware->parallel_ankles[0].actuator_max = {2.0, 2.0};
+    auto broken_port = std::make_unique<ScriptedDriverPort>();
+    ScriptedDriverPort *broken = broken_port.get();
+    broken->snapshot.count = 2;
+    SetObserved(&broken->snapshot, 0, 1.0, 0.0, 0.0, 900);
+    SetObserved(&broken->snapshot, 1, -1.0, 0.0, 0.0, 900);
+    RealBackend broken_backend(wide, std::move(broken_port));
+    broken_backend.Initialize();
+    broken->sends.clear();
+    broken->send_calls = 0;
+    const auto closed = broken_backend.Read(1000);
+    CHECK(!closed.joints[0].valid);
+    CHECK(!closed.joints[1].valid);
+    const int broken_sends = broken->send_calls;
+    const WriteResult refused =
+        broken_backend.Write(1000, TorqueOutput{2, {1.0, 1.0}});
+    CHECK(!refused.accepted);
+    CHECK(refused.error_code == irmv::hardware::kAnkleFeedbackUnavailableError);
+    CHECK(broken->send_calls == broken_sends);
+    const WriteResult zero =
+        broken_backend.Write(1000, TorqueOutput{2, {0.0, 0.0}});
+    CHECK(zero.accepted);
+    CHECK(broken->send_calls == broken_sends + 1);
+    CHECK(broken->sends.back().output.torque[0] == 0.0);
+    CHECK(broken->sends.back().output.torque[1] == 0.0);
+  }
+
+  // Parallel ankle, PR mode: feedback is forward-solved, velocity goes through
+  // J^-1 and torque through J^T; the pair timestamp and frequency are the
+  // conservative ones.
+  {
+    const RuntimeConfig pair_config = PairConfig(true);
+    const auto pose =
+        irmv::hardware::SolveAnkleInverse(TestGeometry(), {0.06, -0.03});
+    CHECK(pose);
+    auto port = std::make_unique<ScriptedDriverPort>();
+    ScriptedDriverPort *script = port.get();
+    script->snapshot.count = 2;
+    SetObserved(&script->snapshot, 0, pose->ab[0], 0.5, 0.1, 900, 800);
+    SetObserved(&script->snapshot, 1, pose->ab[1], -0.25, 0.2, 950, 1000);
+    RealBackend backend(pair_config, std::move(port));
+    backend.Initialize();
+    script->sends.clear();
+    script->send_calls = 0;
+
+    const auto feedback = backend.Read(1000);
+    CHECK(feedback.joints[0].valid);
+    CHECK(feedback.joints[1].valid);
+    CHECK(std::abs(feedback.joints[0].q - 0.06) < 1e-8);
+    CHECK(std::abs(feedback.joints[1].q + 0.03) < 1e-8);
+    const auto expected_dq = ExpectedDqPr(pose->jacobian, {0.5, -0.25});
+    const auto expected_tau = ExpectedTauPr(pose->jacobian, {0.1, 0.2});
+    CHECK(std::abs(feedback.joints[0].dq - expected_dq[0]) < 1e-8);
+    CHECK(std::abs(feedback.joints[1].dq - expected_dq[1]) < 1e-8);
+    CHECK(std::abs(feedback.joints[0].tau_est - expected_tau[0]) < 1e-8);
+    CHECK(std::abs(feedback.joints[1].tau_est - expected_tau[1]) < 1e-8);
+    CHECK(feedback.joints[0].rx_stamp_us == 900);
+    CHECK(feedback.joints[1].rx_stamp_us == 950);
+    CHECK(feedback.joints[0].freq_hz == 800);
+    CHECK(feedback.joints[1].freq_hz == 800);
+    CHECK(feedback.joints[0].error_code == 0);
+    CHECK(feedback.joints[1].error_code == 0);
+
+    const WriteResult written =
+        backend.Write(1000, TorqueOutput{2, {1.0, 0.5}});
+    CHECK(written.accepted);
+    const auto expected_ab = ExpectedTauAb(pose->jacobian, {1.0, 0.5});
+    CHECK(script->sends.size() == 1);
+    CHECK(std::abs(script->sends[0].output.torque[0] - expected_ab[0]) < 1e-8);
+    CHECK(std::abs(script->sends[0].output.torque[1] - expected_ab[1]) < 1e-8);
+    // The transposed solve really reproduces the requested PR torque.
+    const auto round_trip = ExpectedTauPr(
+        pose->jacobian,
+        {script->sends[0].output.torque[0], script->sends[0].output.torque[1]});
+    CHECK(std::abs(round_trip[0] - 1.0) < 1e-8);
+    CHECK(std::abs(round_trip[1] - 0.5) < 1e-8);
+  }
+
+  // Asymmetric actuator torque limits scale the pair by one common factor,
+  // keeping the requested PR direction instead of clipping one actuator.
+  {
+    RuntimeConfig pair_config = PairConfig(true);
+    pair_config.hardware->parallel_ankles[0].actuator_torque_limit = {0.1,
+                                                                      0.05};
+    const auto pose =
+        irmv::hardware::SolveAnkleInverse(TestGeometry(), {0.06, -0.03});
+    CHECK(pose);
+    auto port = std::make_unique<ScriptedDriverPort>();
+    ScriptedDriverPort *script = port.get();
+    script->snapshot.count = 2;
+    SetObserved(&script->snapshot, 0, pose->ab[0], 0.0, 0.0, 900);
+    SetObserved(&script->snapshot, 1, pose->ab[1], 0.0, 0.0, 900);
+    RealBackend backend(pair_config, std::move(port));
+    backend.Initialize();
+    script->sends.clear();
+    script->send_calls = 0;
+    backend.Read(1000);
+
+    const auto unscaled = ExpectedTauAb(pose->jacobian, {1.0, 0.0});
+    double scale = 1.0;
+    const double limits[2] = {0.1, 0.05};
+    for (int index = 0; index < 2; ++index) {
+      const double magnitude = std::abs(unscaled[index]);
+      if (magnitude > limits[index]) {
+        scale = std::min(scale, limits[index] / magnitude);
+      }
+    }
+    CHECK(scale < 1.0);
+    const WriteResult written =
+        backend.Write(1000, TorqueOutput{2, {1.0, 0.0}});
+    CHECK(written.accepted);
+    CHECK(script->sends.size() == 1);
+    CHECK(std::abs(script->sends[0].output.torque[0] - unscaled[0] * scale) <
+          1e-10);
+    CHECK(std::abs(script->sends[0].output.torque[1] - unscaled[1] * scale) <
+          1e-10);
+    CHECK(std::abs(script->sends[0].output.torque[0]) <= 0.1);
+    CHECK(std::abs(script->sends[0].output.torque[1]) <= 0.05);
+  }
+
+  // Every way a pair can stop being usable rejects both slots: driver error,
+  // stale, reordered, missing, out of physical bounds and all-default absence.
+  {
+    const RuntimeConfig pair_config = PairConfig(true);
+    const auto pose =
+        irmv::hardware::SolveAnkleInverse(TestGeometry(), {0.06, -0.03});
+    CHECK(pose);
+    auto port = std::make_unique<ScriptedDriverPort>();
+    ScriptedDriverPort *script = port.get();
+    RealBackend backend(pair_config, std::move(port));
+    backend.Initialize();
+    script->sends.clear();
+    script->send_calls = 0;
+
+    auto observed = [&] {
+      irmv::protocol::FeedbackSnapshot snapshot;
+      snapshot.count = 2;
+      SetObserved(&snapshot, 0, pose->ab[0], 0.5, 0.1, 900, 800);
+      SetObserved(&snapshot, 1, pose->ab[1], -0.25, 0.2, 950, 1000);
+      return snapshot;
+    };
+
+    irmv::protocol::FeedbackSnapshot snapshot = observed();
+    snapshot.joints[0].error_code = 0x80010000u;
+    script->snapshot = snapshot;
+    auto feedback = backend.Read(1000);
+    CHECK(!feedback.joints[0].valid);
+    CHECK(!feedback.joints[1].valid);
+    CHECK(feedback.joints[0].error_code == 0x80010000u);
+    CHECK(feedback.joints[1].error_code == 0);
+    CHECK(feedback.joints[0].q == 0.0);
+    CHECK(feedback.joints[1].q == 0.0);
+
+    // Stale against the deployment feedback timeout.
+    script->snapshot = observed();
+    feedback = backend.Read(50'000);
+    CHECK(!feedback.joints[0].valid);
+    CHECK(!feedback.joints[1].valid);
+    CHECK(feedback.joints[0].q == 0.0);
+
+    // Reordered by more than the configured pair skew.
+    script->snapshot = observed();
+    script->snapshot.joints[0].rx_stamp_us = 900;
+    script->snapshot.joints[1].rx_stamp_us = 1200;
+    feedback = backend.Read(1200);
+    CHECK(!feedback.joints[0].valid);
+    CHECK(!feedback.joints[1].valid);
+
+    // One actuator missing.
+    script->snapshot = observed();
+    script->snapshot.joints[1].valid = false;
+    feedback = backend.Read(1000);
+    CHECK(!feedback.joints[0].valid);
+    CHECK(!feedback.joints[1].valid);
+    CHECK(feedback.joints[0].q == 0.0);
+
+    // Outside the physical actuator bound even though the closure might solve.
+    script->snapshot = observed();
+    script->snapshot.joints[0].q = 0.7;
+    feedback = backend.Read(1000);
+    CHECK(!feedback.joints[0].valid);
+    CHECK(!feedback.joints[1].valid);
+
+    // Velocity beyond the configured actuator limit.
+    script->snapshot = observed();
+    script->snapshot.joints[1].dq = 20.0;
+    feedback = backend.Read(1000);
+    CHECK(!feedback.joints[0].valid);
+    CHECK(!feedback.joints[1].valid);
+
+    // Non-finite evidence is never converted into a valid pose.
+    script->snapshot = observed();
+    script->snapshot.joints[0].dq = std::numeric_limits<double>::quiet_NaN();
+    feedback = backend.Read(1000);
+    CHECK(!feedback.joints[0].valid);
+    CHECK(!feedback.joints[1].valid);
+
+    // One actuator observed and one never observed must not collapse into the
+    // all-default absence shape: the observed slot keeps its evidence.
+    script->snapshot = irmv::protocol::FeedbackSnapshot{};
+    script->snapshot.count = 2;
+    SetObserved(&script->snapshot, 0, pose->ab[0], 0.0, 0.0, 900);
+    feedback = backend.Read(1000);
+    CHECK(!feedback.joints[0].valid);
+    CHECK(feedback.joints[0].connected);
+    CHECK(feedback.joints[0].rx_stamp_us == 900);
+    CHECK(feedback.joints[1].rx_stamp_us == 0);
+    CHECK(!feedback.joints[1].valid);
+
+    // Never observed at all: the documented all-default shape survives.
+    script->snapshot = irmv::protocol::FeedbackSnapshot{};
+    script->snapshot.count = 2;
+    feedback = backend.Read(1000);
+    CHECK(!feedback.joints[0].valid);
+    CHECK(!feedback.joints[0].connected);
+    CHECK(feedback.joints[0].rx_stamp_us == 0);
+    CHECK(feedback.joints[0].q == 0.0);
+    CHECK(feedback.joints[0].dq == 0.0);
+    CHECK(feedback.joints[0].tau_est == 0.0);
+    CHECK(feedback.joints[0].freq_hz == 0.0);
+    CHECK(feedback.joints[0].error_code == 0);
+    CHECK(!feedback.joints[1].valid);
+    CHECK(feedback.joints[1].q == 0.0);
+  }
+
+  // Write gating: exact zero works before any read and after a failed sample;
+  // non-zero needs the current read's pair, and never reuses an older one.
+  {
+    const RuntimeConfig pair_config = PairConfig(true);
+    const auto pose =
+        irmv::hardware::SolveAnkleInverse(TestGeometry(), {0.06, -0.03});
+    CHECK(pose);
+    auto port = std::make_unique<ScriptedDriverPort>();
+    ScriptedDriverPort *script = port.get();
+    RealBackend backend(pair_config, std::move(port));
+    backend.Initialize();
+    script->sends.clear();
+    script->send_calls = 0;
+
+    const WriteResult zero_before =
+        backend.Write(1000, TorqueOutput{2, {0.0, 0.0}});
+    CHECK(zero_before.accepted);
+    CHECK(script->sends.size() == 1);
+    const WriteResult nonzero_before =
+        backend.Write(1000, TorqueOutput{2, {1.0, 1.0}});
+    CHECK(!nonzero_before.accepted);
+    CHECK(nonzero_before.error_code ==
+          irmv::hardware::kAnkleFeedbackUnavailableError);
+    CHECK(script->sends.size() == 1);
+
+    script->snapshot = irmv::protocol::FeedbackSnapshot{};
+    script->snapshot.count = 2;
+    SetObserved(&script->snapshot, 0, pose->ab[0], 0.0, 0.0, 900);
+    SetObserved(&script->snapshot, 1, pose->ab[1], 0.0, 0.0, 950);
+    backend.Read(1000);
+    CHECK(backend.Write(1000, TorqueOutput{2, {1.0, 0.0}}).accepted);
+    const int sent_after_valid = script->send_calls;
+
+    // A failed read clears the transform: the next non-zero write is refused
+    // even though a valid read happened just before it.
+    script->snapshot.joints[1].rx_stamp_us = 0;
+    backend.Read(1500);
+    const WriteResult after_failure =
+        backend.Write(1500, TorqueOutput{2, {1.0, 0.0}});
+    CHECK(!after_failure.accepted);
+    CHECK(after_failure.error_code ==
+          irmv::hardware::kAnkleFeedbackUnavailableError);
+    CHECK(script->send_calls == sent_after_valid);
+    const WriteResult zero_fallback =
+        backend.Write(1500, TorqueOutput{2, {0.0, 0.0}});
+    CHECK(zero_fallback.accepted);
+    CHECK(script->send_calls == sent_after_valid + 1);
+    CHECK(script->sends.back().output.torque[0] == 0.0);
+    CHECK(script->sends.back().output.torque[1] == 0.0);
+
+    // Age is rechecked at write time: the current read may not be arbitrarily
+    // old by the time the command is submitted.
+    script->snapshot.joints[0].rx_stamp_us = 2000;
+    script->snapshot.joints[1].rx_stamp_us = 2050;
+    const auto refreshed = backend.Read(2050);
+    CHECK(refreshed.joints[0].valid && refreshed.joints[1].valid);
+    const auto deadline = 2000 + pair_config.timeouts.feedback_us;
+    CHECK(backend.Write(deadline, TorqueOutput{2, {1.0, 0.0}}).accepted);
+    const WriteResult too_late =
+        backend.Write(deadline + 1, TorqueOutput{2, {1.0, 0.0}});
+    CHECK(!too_late.accepted);
+    CHECK(too_late.error_code ==
+          irmv::hardware::kAnkleFeedbackUnavailableError);
+  }
+
+  // A mapping failure is explicit and is reported before any frame is sent.
+  {
+    RuntimeConfig pair_config = PairConfig(true);
+    pair_config.hardware->parallel_ankles[0].actuator_torque_limit[0] =
+        std::numeric_limits<double>::quiet_NaN();
+    const auto pose =
+        irmv::hardware::SolveAnkleInverse(TestGeometry(), {0.06, -0.03});
+    CHECK(pose);
+    auto port = std::make_unique<ScriptedDriverPort>();
+    ScriptedDriverPort *script = port.get();
+    script->snapshot.count = 2;
+    SetObserved(&script->snapshot, 0, pose->ab[0], 0.0, 0.0, 900);
+    SetObserved(&script->snapshot, 1, pose->ab[1], 0.0, 0.0, 950);
+    RealBackend backend(pair_config, std::move(port));
+    backend.Initialize();
+    script->sends.clear();
+    script->send_calls = 0;
+    backend.Read(1000);
+    const WriteResult refused =
+        backend.Write(1000, TorqueOutput{2, {1.0, 0.0}});
+    CHECK(!refused.accepted);
+    CHECK(refused.error_code == irmv::hardware::kAnkleMappingError);
+    CHECK(script->send_calls == 0);
+  }
+
+  // Read receives the instant the read started. A frame that arrived while the
+  // snapshot was being copied is newer than that instant but still legitimate;
+  // Write later compares it against the submission instant.
+  {
+    const RuntimeConfig pair_config = PairConfig(true);
+    const auto pose =
+        irmv::hardware::SolveAnkleInverse(TestGeometry(), {0.06, -0.03});
+    CHECK(pose);
+    auto port = std::make_unique<ScriptedDriverPort>();
+    ScriptedDriverPort *script = port.get();
+    script->snapshot.count = 2;
+    SetObserved(&script->snapshot, 0, pose->ab[0], 0.0, 0.0, 950);
+    SetObserved(&script->snapshot, 1, pose->ab[1], 0.0, 0.0, 1050);
+    RealBackend backend(pair_config, std::move(port));
+    backend.Initialize();
+    script->sends.clear();
+    script->send_calls = 0;
+    const auto feedback = backend.Read(1000);
+    CHECK(feedback.joints[0].valid);
+    CHECK(feedback.joints[1].valid);
+    CHECK(feedback.joints[0].rx_stamp_us == 950);
+    CHECK(feedback.joints[1].rx_stamp_us == 1050);
+    // The newest stamp is still ahead of this submission instant: refuse.
+    const WriteResult early = backend.Write(1000, TorqueOutput{2, {1.0, 0.0}});
+    CHECK(!early.accepted);
+    CHECK(early.error_code == irmv::hardware::kAnkleFeedbackUnavailableError);
+    CHECK(script->send_calls == 0);
+    CHECK(backend.Write(1100, TorqueOutput{2, {1.0, 0.0}}).accepted);
+    CHECK(script->send_calls == 1);
+  }
+
+  // An invalid routing table is refused before the port is opened or enabled.
+  {
+    RuntimeConfig bad = PairConfig(false);
+    bad.hardware->parallel_ankles[0].slots = {0, 2};
+    auto port = std::make_unique<ScriptedDriverPort>();
+    ScriptedDriverPort *script = port.get();
+    RealBackend backend(bad, std::move(port));
+    CHECK(InitializeThrows(backend, "slot"));
+    CHECK(script->open_calls == 0);
+    CHECK(script->enable_calls == 0);
+    CHECK(script->close_calls == 0);
+  }
+  {
+    RuntimeConfig overlap = PairConfig(false);
+    overlap.hardware->parallel_ankles.push_back(
+        overlap.hardware->parallel_ankles[0]);
+    auto port = std::make_unique<ScriptedDriverPort>();
+    ScriptedDriverPort *script = port.get();
+    RealBackend backend(overlap, std::move(port));
+    CHECK(InitializeThrows(backend, "more than one"));
+    CHECK(script->open_calls == 0);
+  }
+
+  // A joint outside the pair is untouched by AB/PR routing in both directions.
+  {
+    const RuntimeConfig pair_config = ThreeJointPairConfig(true);
+    const auto pose =
+        irmv::hardware::SolveAnkleInverse(TestGeometry(), {0.06, -0.03});
+    CHECK(pose);
+    auto port = std::make_unique<ScriptedDriverPort>();
+    ScriptedDriverPort *script = port.get();
+    script->snapshot.count = 3;
+    SetObserved(&script->snapshot, 0, pose->ab[0], 0.5, 0.1, 900, 800);
+    SetObserved(&script->snapshot, 1, pose->ab[1], -0.25, 0.2, 950, 1000);
+    SetObserved(&script->snapshot, 2, 0.25, -0.4, 0.7, 925, 900);
+    RealBackend backend(pair_config, std::move(port));
+    backend.Initialize();
+    script->sends.clear();
+    script->send_calls = 0;
+
+    const auto feedback = backend.Read(1000);
+    CHECK(std::abs(feedback.joints[0].q - 0.06) < 1e-8);
+    CHECK(feedback.joints[2].valid);
+    CHECK(feedback.joints[2].q == 0.25);
+    CHECK(feedback.joints[2].dq == -0.4);
+    CHECK(feedback.joints[2].tau_est == 0.7);
+    CHECK(feedback.joints[2].rx_stamp_us == 925);
+
+    const WriteResult written =
+        backend.Write(1000, TorqueOutput{3, {1.0, 0.5, 7.0}});
+    CHECK(written.accepted);
+    CHECK(script->sends.size() == 1);
+    CHECK(script->sends[0].output.torque[2] == 7.0);
+    const auto expected_ab = ExpectedTauAb(pose->jacobian, {1.0, 0.5});
+    CHECK(std::abs(script->sends[0].output.torque[0] - expected_ab[0]) < 1e-8);
+    CHECK(std::abs(script->sends[0].output.torque[1] - expected_ab[1]) < 1e-8);
+  }
+
   return 0;
 }

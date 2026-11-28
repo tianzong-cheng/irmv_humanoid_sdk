@@ -17,56 +17,23 @@ assert (
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tests/support/simulation"))
 from fake_engine import FakeEngine  # noqa: E402
+from launch_fixture import prepare  # noqa: E402
 from simulation.main import Runner, load_bootstrap  # noqa: E402
 
 
 def run(build, delay=0, worker_delay=False, stop_pending=False, rejected_handoff=False):
     with tempfile.TemporaryDirectory(prefix="irmv-t7-") as directory:
         d = Path(directory)
-        cfg = json.loads((ROOT / "config/sdk.json").read_text())
-        cfg.update(deployment="simulation", backend="sim")
+        config = prepare(
+            ROOT,
+            build,
+            d,
+            offset=[0.25, 0.25] if rejected_handoff else None,
+        )
+        cfg = json.loads(config.read_text())
         cfg["dds"]["domain"] = 223
-        cfg["telemetry"]["directory"] = str(d)
-        cfg["simulation"] = dict(
-            socket_directory=str(d),
-            engine="mujoco_warp",
-            engine_sha256="a" * 64,
-            model_path=str(ROOT / "tests/support/simulation/free_base.xml"),
-            asset_sha256="b" * 64,
-            physics_dt_us=1000,
-            base_body="base",
-            imu_site="imu",
-            weld_name="support",
-            initial_base_position=[0, 0, 1],
-            initial_base_quaternion=[1, 0, 0, 0],
-            initial_joint_position=dict(test_left=0, test_right=0),
-            joint_mapping=dict(
-                test_left=dict(joint="left", actuator="left"),
-                test_right=dict(joint="right", actuator="right"),
-            ),
-        )
-        fixture = json.loads(
-            (ROOT / "tests/support/deployment/valid_two_axis.json")
-            .read_text()
-            .replace('"left"', '"test_left"')
-            .replace('"right"', '"test_right"')
-        )
-        fixture["action"]["default_q"] = [0.0, 0.0]
-        fixture["action"]["offset"] = [0.25, 0.25] if rejected_handoff else [0.0, 0.0]
-        fixture["action"]["scale"] = [0.0, 0.0]
-        fixture["action"]["kp"] = [1.0, 1.0]
-        fixture["action"]["kd"] = [1.0, 1.0]
-        fixture_path = d / "deployment.json"
-        fixture_path.write_text(json.dumps(fixture))
-        subprocess.run(
-            [
-                sys.executable,
-                str(ROOT / "tools/make_test_model.py"),
-                str(d / "models"),
-                str(fixture_path),
-            ],
-            check=True,
-        )
+        cfg["simulation"]["socket_directory"] = str(d)
+        fixture = json.loads((d / "deployment.json").read_text())
         if worker_delay or stop_pending:
             import importlib.util
 
@@ -93,10 +60,6 @@ def run(build, delay=0, worker_delay=False, stop_pending=False, rejected_handoff
             / "models"
             / ("delayed.onnx" if worker_delay or stop_pending else "valid.onnx")
         )
-        cfg["application"]["initialization"]["trajectory"].update(
-            duration_us=20000, stable_window_us=10000
-        )
-        config = d / "sdk.json"
         config.write_text(json.dumps(cfg))
         # Test-only loader mode returns actual C++ normalized digests. No Python canonical hashing.
         digest = subprocess.check_output(

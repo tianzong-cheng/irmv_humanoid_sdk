@@ -3,12 +3,13 @@
   "$id": "https://irmv.example/schema/runtime-sdk-v1.json",
   "title": "IRMV runtime configuration (fake, real and simulation backends)",
   "type": "object",
-  "$comment": "Conforming validation MUST evaluate the irmv-joint-name format as a nonempty string whose UTF-8 encoding is at most 64 bytes; validators that ignore format annotations do not implement this contract. LoadConfig additionally enforces; a real deployment requires explicit robot.buses and per-joint hardware fields, and the loader requires robot.imu when runtime.imu_required is true cross-field joint-name completeness, unique names, position_min < position_max, boot deadline ordering, minimum frequency versus control_hz, and state-window coverage. LoadApplicationConfig enforces joint-map completeness for the application sections, position limits, gain sign rules, trajectory and supervision ordering, and the input binding reservation; the $comments below state the units and the rules the schema cannot express.",
+  "$comment": "Deployment layer of the three-layer configuration. robot_instance names the robot-instance document, which in turn names the robot-model document; relative paths resolve against the directory of the declaring file. LoadConfig resolves all three layers once and rejects the legacy single-file robot object. Cross-file rules that a single JSON Schema cannot express are enforced by LoadConfig: the instance backend matches this backend and deployment, the active logical layout comes from the model and ankle_control_space, joint_position_limits narrow but never widen the model position bounds, runtime joint_velocity_limits and torque_limits narrow the model limits, every active logical name is complete and unique, and only Real may select a parallel ankle pair. Conforming validation MUST evaluate the irmv-joint-name format as a nonempty string whose UTF-8 encoding is at most 64 bytes; validators that ignore format annotations do not implement this contract. LoadApplicationConfig enforces joint-map completeness for the application sections, position limits, gain sign rules, trajectory and supervision ordering, and the input binding reservation; the $comments below state the units and the rules the schema cannot express.",
+  "not": {"required": ["robot"]},
   "required": [
     "schema_version",
     "deployment",
     "backend",
-    "robot",
+    "robot_instance",
     "runtime",
     "application",
     "input",
@@ -33,112 +34,52 @@
         "sim"
       ]
     },
-    "robot": {
+    "robot_instance": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^[^\\u0000]+$",
+      "$comment": "Path of the robot-instance document. Relative paths resolve against the directory of this deployment file. The loader hashes the resolved instance, model and deployment data, not the reference path."
+    },
+    "joint_position_limits": {
       "type": "object",
-      "required": [
-        "units",
-        "joints"
-      ],
-      "properties": {
-        "units": {
-          "type": "object",
-          "required": [
-            "position",
-            "velocity",
-            "torque"
-          ],
-          "properties": {
-            "position": {
-              "const": "rad"
-            },
-            "velocity": {
-              "const": "rad_s"
-            },
-            "torque": {
-              "const": "Nm"
-            }
-          }
-        },
-        "joints": {
-          "type": "array",
-          "minItems": 1,
-          "maxItems": 64,
-          "items": {
-            "type": "object",
-            "required": [
-              "name",
-              "position_min",
-              "position_max"
-            ],
-            "properties": {
-              "name": {
-                "$ref": "#/$defs/jointName"
-              },
-              "position_min": {
-                "type": "number"
-              },
-              "position_max": {
-                "type": "number"
-              },
-              "bus": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 64
-              },
-              "motor_id": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 31
-              },
-              "direction": {
-                "enum": [
-                  -1,
-                  1
-                ]
-              },
-              "reduction_ratio": {
-                "$ref": "#/$defs/positiveNumber"
-              },
-              "encoder_offset": {
-                "type": "number"
-              },
-              "torque_constant": {
-                "$ref": "#/$defs/positiveNumber"
-              }
-            },
-            "allOf": [
-              {
-                "if": {
-                  "required": [
-                    "bus"
-                  ]
-                },
-                "then": {
-                  "required": [
-                    "bus",
-                    "motor_id",
-                    "direction",
-                    "reduction_ratio",
-                    "encoder_offset",
-                    "torque_constant"
-                  ]
-                }
-              }
-            ]
-          }
-        },
-        "buses": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "$ref": "#/$defs/busConfig"
+      "maxProperties": 64,
+      "propertyNames": {
+        "$ref": "#/$defs/jointName"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "min",
+          "max"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "min": {
+            "type": "number",
+            "$comment": "rad; inclusive lower bound."
           },
-          "$comment": "Required for deployment=real. Bus names are configuration-local labels; (device_type,device_index,channel) must be unique, and the loader enforces it."
-        },
-        "imu": {
-          "$ref": "#/$defs/imuConfig"
+          "max": {
+            "type": "number",
+            "$comment": "rad; inclusive upper bound."
+          }
         }
-      }
+      },
+      "$comment": "Optional runtime narrowing of the active logical joints' position bounds. Names are the active logical slot names; LoadConfig requires min < max, requires each range to be contained in the model bound of that joint, and rejects a name that is not active in the resolved layout."
+    },
+    "ankle_control_space": {
+      "type": "object",
+      "maxProperties": 32,
+      "propertyNames": {
+        "$ref": "#/$defs/jointName"
+      },
+      "additionalProperties": {
+        "enum": [
+          "ab",
+          "pr"
+        ]
+      },
+      "$comment": "Pair name (from the model's parallel_ankles) to the deployment's control coordinate: ab is the calibrated actuator output space, pr is pitch/roll. Optional and empty only when the model has no parallel ankle pair; a pair without an entry is an error, never an implicit default. LoadConfig refuses a pair name the model does not declare, refuses any entry when the instance backend is not real, and requires both logical axes of the chosen space to resolve to distinct names."
     },
     "runtime": {
       "type": "object",
@@ -586,16 +527,10 @@
         "socket_directory",
         "engine",
         "engine_sha256",
-        "model_path",
-        "asset_sha256",
         "physics_dt_us",
-        "base_body",
-        "imu_site",
-        "weld_name",
         "initial_base_position",
         "initial_base_quaternion",
-        "initial_joint_position",
-        "joint_mapping"
+        "initial_joint_position"
       ],
       "properties": {
         "socket_directory": {
@@ -609,15 +544,6 @@
           "const": "mujoco_warp"
         },
         "engine_sha256": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "model_path": {
-          "type": "string",
-          "minLength": 1,
-          "pattern": "^[^\\u0000]+$"
-        },
-        "asset_sha256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
         },
@@ -635,21 +561,6 @@
           "minimum": 1,
           "maximum": 3600000000,
           "default": 30000000
-        },
-        "base_body": {
-          "type": "string",
-          "minLength": 1,
-          "pattern": "^[^\\u0000]+$"
-        },
-        "imu_site": {
-          "type": "string",
-          "minLength": 1,
-          "pattern": "^[^\\u0000]+$"
-        },
-        "weld_name": {
-          "type": "string",
-          "minLength": 1,
-          "pattern": "^[^\\u0000]+$"
         },
         "initial_base_position": {
           "type": "array",
@@ -676,38 +587,10 @@
           "additionalProperties": {
             "type": "number"
           }
-        },
-        "joint_mapping": {
-          "type": "object",
-          "minProperties": 1,
-          "maxProperties": 64,
-          "propertyNames": {
-            "$ref": "#/$defs/jointName"
-          },
-          "additionalProperties": {
-            "type": "object",
-            "required": [
-              "joint",
-              "actuator"
-            ],
-            "properties": {
-              "joint": {
-                "type": "string",
-                "minLength": 1,
-                "pattern": "^[^\\u0000]+$"
-              },
-              "actuator": {
-                "type": "string",
-                "minLength": 1,
-                "pattern": "^[^\\u0000]+$"
-              }
-            },
-            "additionalProperties": false
-          }
         }
       },
       "additionalProperties": false,
-      "$comment": "LoadConfig additionally requires exact SDK joint-map completeness and unique engine joint/actuator names, finite poses, unit wxyz quaternion (squared norm tolerance 1e-6), initial joints within limits, integral control microseconds, and physics_dt_us dividing control period. engine_sha256 identifies the engine environment; asset_sha256 identifies the referenced model/assets. LoadApplicationConfig requires periodic supervision to be integral control periods; ValidateSimulationPolicy validates selected local source and ONNX-owned policy period after model loading."
+      "$comment": "Runtime launch half of the simulation configuration. The MuJoCo model path, its asset digest, body/site/weld names and engine joint/actuator mapping belong to the robot-instance document, because they describe the physical asset, not this run. LoadConfig additionally requires finite poses, a unit wxyz quaternion (squared norm tolerance 1e-6), initial joints within limits, integral control microseconds, and physics_dt_us dividing the control period. engine_sha256 identifies the engine environment. LoadApplicationConfig requires periodic supervision to be integral control periods; ValidateSimulationPolicy validates the selected local source and ONNX-owned policy period after model loading."
     }
   },
   "$defs": {
@@ -751,7 +634,7 @@
       "additionalProperties": {
         "type": "number"
       },
-      "$comment": "rad; LoadApplicationConfig requires the keys to cover robot.joints exactly and every value to lie within that joint's [position_min, position_max]."
+      "$comment": "rad; the deployment's active logical slots, in their runtime order. LoadApplicationConfig requires the keys to cover them exactly and every value to lie within that joint's resolved [position_min, position_max]."
     },
     "policyOverrideSet": {
       "type": "object",
@@ -786,7 +669,7 @@
             },
             "$comment": "At least one of kp and kd; a joint with neither is refused because it would record nothing."
           },
-          "$comment": "Keyed by robot.joints[].name, the same names the model's deployment contract resolves its own joints against. LoadApplicationConfig requires every key to name a configured joint."
+          "$comment": "Keyed by active logical joint name, the same names the model's deployment contract resolves its own joints against. LoadApplicationConfig requires every key to name a configured joint."
         }
       },
       "$comment": "The experimental gain differences of one model, matched by the model's complete SHA-256 and then per joint name. A model that is not listed runs with the values its own contract carries."
@@ -813,7 +696,7 @@
           }
         }
       },
-      "$comment": "LoadApplicationConfig requires the keys to cover robot.joints exactly."
+      "$comment": "LoadApplicationConfig requires the keys to cover the deployment's active logical joints exactly."
     },
     "keyByte": {
       "type": "string",
@@ -821,101 +704,9 @@
       "maxLength": 1,
       "pattern": "^[^ ]$",
       "$comment": "One character, never the reserved space byte. maxLength counts code points; LoadApplicationConfig additionally requires exactly one UTF-8 byte."
-    },
-    "busConfig": {
-      "type": "object",
-      "required": [
-        "name",
-        "device_type",
-        "device_index",
-        "channel",
-        "arbitration_bps",
-        "data_bps",
-        "iso_mode",
-        "resistance_enabled"
-      ],
-      "properties": {
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
-        },
-        "device_type": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 4294967295,
-          "$comment": "Vendor device type constant; only the type the build was verified against is accepted at runtime."
-        },
-        "device_index": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 4294967295
-        },
-        "channel": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 1
-        },
-        "arbitration_bps": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 4294967295
-        },
-        "data_bps": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 4294967295
-        },
-        "iso_mode": {
-          "type": "boolean"
-        },
-        "resistance_enabled": {
-          "type": "boolean"
-        }
-      }
-    },
-    "imuConfig": {
-      "type": "object",
-      "required": [
-        "hardware_id",
-        "baudrate"
-      ],
-      "properties": {
-        "hardware_id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "baudrate": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 4294967295
-        }
-      }
     }
   },
   "allOf": [
-    {
-      "if": {
-        "properties": {
-          "deployment": {
-            "const": "real"
-          }
-        },
-        "required": [
-          "deployment"
-        ]
-      },
-      "then": {
-        "properties": {
-          "robot": {
-            "required": [
-              "buses"
-            ]
-          }
-        }
-      }
-    },
     {
       "if": {
         "properties": {
@@ -979,22 +770,6 @@
         "properties": {
           "backend": {
             "const": "sim"
-          },
-          "robot": {
-            "not": {
-              "anyOf": [
-                {
-                  "required": [
-                    "buses"
-                  ]
-                },
-                {
-                  "required": [
-                    "imu"
-                  ]
-                }
-              ]
-            }
           }
         },
         "required": [
