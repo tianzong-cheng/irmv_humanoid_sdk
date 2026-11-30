@@ -169,7 +169,7 @@ class ViewerWindow:
         self.context = None
         self.dragging = None
         self.last_cursor = None
-        self.text = ("Waiting for coherent GPU pose", "READ ONLY")
+        self.text = ("Waiting for coherent GPU pose\nApplication: Unknown", "READ ONLY")
         if not glfw.init():
             raise RuntimeError("GLFW initialization failed")
         try:
@@ -225,7 +225,8 @@ class ViewerWindow:
         self.mj.mj_forward(self.model, self.data)
         held = "RELEASED" if pose["released"] else "BASE HELD"
         self.text = (
-            f"Simulation {pose['physics_step'] * physics_dt_us / 1e6:.3f}s",
+            f"Simulation {pose['physics_step'] * physics_dt_us / 1e6:.3f}s\n"
+            f"Application: {pose['application_mode']}",
             held,
         )
 

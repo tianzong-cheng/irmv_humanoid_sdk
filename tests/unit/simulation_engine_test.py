@@ -188,7 +188,7 @@ class ValidationTest(unittest.TestCase):
             urdf.write_text(f"""<robot name="support-regression">
               <link name="pelvis">{inertia}<visual><geometry><mesh filename="decoy.stl"/></geometry></visual></link>
               <link name="foot">{inertia}<collision><origin xyz="0 0 -.1"/><geometry><box size=".22 .08 .02"/></geometry></collision></link>
-              <joint name="test_left" type="revolute"><parent link="pelvis"/><child link="foot"/><origin xyz=".1 0 -.6"/><axis xyz="0 1 0"/><limit lower="-1" upper="1" effort="10" velocity="10"/></joint>
+              <joint name="left_knee_joint" type="revolute"><parent link="pelvis"/><child link="foot"/><origin xyz=".1 0 -.6"/><axis xyz="0 1 0"/><limit lower="-1" upper="1" effort="10" velocity="10"/></joint>
               <link name="leg">{inertia}<collision><origin rpy=".6 0 0"/><geometry><cylinder radius=".06" length=".18"/></geometry></collision></link>
               <joint name="test_right" type="revolute"><parent link="pelvis"/><child link="leg"/><origin xyz="-.1 0 -.4"/><axis xyz="0 1 0"/><limit lower="-1" upper="1" effort="10" velocity="10"/></joint>
             </robot>""")
@@ -199,7 +199,7 @@ class ValidationTest(unittest.TestCase):
                     asset_revision=hashlib.sha256(urdf.read_bytes()).hexdigest()
                 ),
                 action=dict(
-                    joints=["test_left", "test_right"],
+                    joints=["left_knee_joint", "test_right"],
                     default_q=[0.25, -0.3],
                     kp=[100, 100],
                     kd=[6, 6],
@@ -224,7 +224,12 @@ class ValidationTest(unittest.TestCase):
                     )
                 )
             )
-            run_template = ROOT / "config/fake/run.json"
+            run_template = p / "run.json"
+            run_template.write_text(
+                (ROOT / "config/fake/run.json")
+                .read_text()
+                .replace('"test_left"', '"left_knee_joint"')
+            )
             # Only ONNX metadata extraction is substituted. URDF import,
             # mesh conversion, compiled kinematics and preparation are real.
             with patch(
@@ -246,12 +251,12 @@ class ValidationTest(unittest.TestCase):
                     run_template,
                     profile,
                     sys.executable,
-                    dict(test_left=0.6, test_right=0.5),
+                    dict(left_knee_joint=0.6, test_right=0.5),
                 )
                 for index, case in enumerate(
                     [
-                        dict(test_left=True, test_right=0),
-                        dict(test_left=1.5, test_right=0),
+                        dict(left_knee_joint=True, test_right=0),
+                        dict(left_knee_joint=1.5, test_right=0),
                     ]
                 ):
                     target = p / f"rejected-{index}"
@@ -268,12 +273,14 @@ class ValidationTest(unittest.TestCase):
                     self.assertFalse(target.exists())
             layers = resolve_layers(config)
             simulation = layers.simulation
+            self.assertEqual(
+                simulation["initial_joint_position"],
+                dict(left_knee_joint=0.0, test_right=-0.3),
+            )
             model_file = layers.simulation_model_path()
             model = mujoco.MjModel.from_xml_path(str(model_file))
             data = mujoco.MjData(model)
-            for name, value in zip(
-                contract["action"]["joints"], contract["action"]["default_q"]
-            ):
+            for name, value in simulation["initial_joint_position"].items():
                 joint = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, name)
                 data.qpos[model.jnt_qposadr[joint]] = value
             mujoco.mj_forward(model, data)  # Kinematics only, no CPU stepping.
@@ -343,9 +350,7 @@ class ValidationTest(unittest.TestCase):
             posed_manifest = json.loads(
                 posed_model_file.with_suffix(".manifest.json").read_text()
             )
-            pose = dict(test_left=0.6, test_right=0.5)
-            # An exact named init target/gains in the run is preserved without
-            # an explicit pose; --initial-pose still drives the target.
+            pose = dict(left_knee_joint=0.6, test_right=0.5)
             template_cfg = json.loads(run_template.read_text())
             default_cfg = json.loads(config.read_text())
             self.assertEqual(
@@ -357,7 +362,8 @@ class ValidationTest(unittest.TestCase):
                 template_cfg["application"]["initialization"]["gains"],
             )
             self.assertEqual(
-                posed_cfg["application"]["initialization"]["target_position"], pose
+                posed_cfg["application"]["initialization"]["target_position"],
+                template_cfg["application"]["initialization"]["target_position"],
             )
             self.assertEqual(posed_simulation["initial_joint_position"], pose)
             self.assertEqual(

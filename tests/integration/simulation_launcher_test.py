@@ -382,6 +382,9 @@ class OwnershipTest(unittest.TestCase):
             def publish(self, *args):
                 pass
 
+            def update_application_mode(self, _mode):
+                pass
+
             def close(self):
                 self.closed = True
 
@@ -420,6 +423,9 @@ class OwnershipTest(unittest.TestCase):
                 pass
 
             def publish(self, *args):
+                pass
+
+            def update_application_mode(self, _mode):
                 pass
 
             def close(self):

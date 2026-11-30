@@ -41,6 +41,9 @@ def peer(build, config, relay_fd=None):
         def publish(self, *_pose):
             pass
 
+        def update_application_mode(self, _mode):
+            pass
+
         def status(self):
             while self.output is not None:
                 try:

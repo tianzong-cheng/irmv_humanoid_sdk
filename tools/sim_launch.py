@@ -94,6 +94,7 @@ class Experiment:
         self.viewer_factory = viewer_factory
         self.viewer = None
         self.application_output = None
+        self.application_output_tail = ""
         self.key_bindings = {}
 
     def notify_shutdown(self, signum=None, frame=None):
@@ -112,7 +113,6 @@ class Experiment:
 
     def _open_application_console(self):
         path = self.directory / "application.log"
-        self.application_output = path.open("r", encoding="utf-8", errors="replace")
         notice("Run log", str(path))
         bindings = self.key_bindings
         keys = [
@@ -142,16 +142,35 @@ class Experiment:
             return
         # Follow the child-owned regular file, never put a logging pipe in the
         # SDK path. Bound each host iteration; application keeps owning stdin.
-        text = self.application_output.read(8192)
-        if text:
+        chunk = self.application_output.read(8192)
+        if not chunk:
+            return
+        text, newline, self.application_output_tail = (
+            self.application_output_tail + chunk
+        ).rpartition("\n")
+        if not newline:
+            return
+        lines = (text + newline).splitlines(keepends=True)
+        if self.viewer is not None:
+            prefix = "[application] behavior="
+            for line in reversed(lines):
+                if line.startswith(prefix):
+                    mode = line[len(prefix) :].split(" ", 1)[0]
+                    self.viewer.update_application_mode(mode)
+                    break
+        if (
+            self.application_stdin is None
+            and "console_output_error" not in self.evidence
+        ):
             try:
-                for line in text.splitlines(keepends=True):
+                for line in lines:
                     sys.stdout.write(application_line(line, sys.stdout))
                 sys.stdout.flush()
             except (BrokenPipeError, BlockingIOError) as exc:
                 self.evidence["console_output_error"] = str(exc)
-                self.application_output.close()
-                self.application_output = None
+                if self.viewer is None:
+                    self.application_output.close()
+                    self.application_output = None
 
     def preflight(self):
         if self.config.is_file():
@@ -298,8 +317,13 @@ class Experiment:
                     start_new_session=True,
                 )
             )
-            if name == "application" and self.application_stdin is None:
-                self._open_application_console()
+            if name == "application":
+                if self.application_stdin is None or self.viewer is not None:
+                    self.application_output = (self.directory / "application.log").open(
+                        "r", encoding="utf-8", errors="replace"
+                    )
+                if self.application_stdin is None:
+                    self._open_application_console()
         return self
 
     def wait(self):
@@ -323,6 +347,11 @@ class Experiment:
             self.thread.join(0.01)
             self._mirror_application_output()
             if self.viewer is not None:
+                if (
+                    self.runner.coordinator.runtime_only
+                    and self.children[1].poll() == 0
+                ):
+                    self.viewer.update_application_mode("Exited")
                 status = self.viewer.status()
                 previous = self.evidence.get("viewer", {}).get("state")
                 self.evidence["viewer"] = status

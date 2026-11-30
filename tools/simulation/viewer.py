@@ -14,6 +14,19 @@ from pathlib import Path
 
 MAX_PACKET = 16384
 MAX_QPOS = 71
+APPLICATION_MODES = frozenset(
+    (
+        "Unknown",
+        "Starting",
+        "Standby",
+        "Damping",
+        "Initializing",
+        "Ready",
+        "Locomotion",
+        "Fault",
+        "Exited",
+    )
+)
 
 
 def encode(kind, run_id, asset_digest, **payload):
@@ -49,6 +62,8 @@ def decode(data, run_id, asset_digest, nq=None):
             or (nq is not None and len(q) != nq)
             or any(type(x) not in (float, int) or not math.isfinite(x) for x in q)
             or type(value.get("released")) is not bool
+            or not isinstance(value.get("application_mode"), str)
+            or value["application_mode"] not in APPLICATION_MODES
         ):
             raise ValueError("invalid viewer pose")
     elif value.get("kind") not in ("initialize", "ready", "closed", "error"):
@@ -69,8 +84,9 @@ def receive_latest(channel, run_id, asset_digest, nq, last_step):
         pose = decode(raw, run_id, asset_digest, nq)
         if pose["kind"] != "pose":
             raise ValueError("unexpected viewer control packet")
-        if pose["physics_step"] > last_step and (
-            newest is None or pose["physics_step"] > newest["physics_step"]
+        # Equal-step packets can refresh the mode with physics frozen.
+        if pose["physics_step"] >= last_step and (
+            newest is None or pose["physics_step"] >= newest["physics_step"]
         ):
             newest = pose
 
@@ -112,6 +128,8 @@ class ViewerPublisher:
         # independent sender serialises the newest one at its own 30 Hz pace.
         # No JSON and no renderer wait can therefore delay a completed step.
         self.pending = None
+        self.latest = None
+        self.application_mode = "Unknown"
         self.slot_lock = threading.Lock()
         self.sender = None
         self.stopping = threading.Event()
@@ -193,8 +211,9 @@ class ViewerPublisher:
                 while not self.stopping.is_set() and self.state == "ready":
                     with self.slot_lock:
                         newest, self.pending = self.pending, None
+                        mode = self.application_mode
                     if newest is not None:
-                        # A newer completed pose always supersedes an unsent one.
+                        # A newer display state supersedes any unsent state.
                         if sample is not None or packet is not None:
                             self.superseded += 1
                         sample, packet = newest, None
@@ -215,6 +234,7 @@ class ViewerPublisher:
                             qpos=list(sample[1]),
                             physics_step=sample[0],
                             released=sample[2],
+                            application_mode=mode,
                         )
                         decode(packet, self.run_id, self.asset)
                         sample = None
@@ -243,12 +263,20 @@ class ViewerPublisher:
         with self.slot_lock:
             if self.pending is not None:
                 self.dropped += 1
-            self.pending = (
+            self.pending = self.latest = (
                 physics_step,
                 qpos if type(qpos) is tuple else tuple(qpos),
                 released,
             )
         self.last_step = physics_step
+
+    def update_application_mode(self, mode):
+        if mode not in APPLICATION_MODES or self.state != "ready":
+            return
+        with self.slot_lock:
+            if mode != self.application_mode:
+                self.application_mode = mode
+                self.pending = self.latest
 
     def status(self):
         if self.socket is not None and self.socket.fileno() >= 0:

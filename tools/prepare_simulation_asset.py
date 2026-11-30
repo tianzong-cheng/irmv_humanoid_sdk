@@ -10,8 +10,8 @@ instance.json, model.json and simulation.json.
 the physical profile in physics). Preparation never guesses missing physical
 limits: they come from positive URDF limit velocity/effort or an explicit
 --model reference.
---initial-pose optionally selects a JSON joint-name->angle stance for preparation;
-it defaults to the policy default_q.
+--initial-pose optionally overrides the spawn stance. By default both legs
+start at zero and other joints use the policy default_q.
 """
 
 import argparse
@@ -53,11 +53,27 @@ PHYSICS_FIELDS = (
 def initial_stance(names, movable, default_q, initial_pose):
     """Return the prepared stance in policy-joint order.
 
-    The default remains the policy's training default_q. An explicit stance
-    must name exactly the controlled joints with finite, in-limit angles.
+    Both legs start at zero unless an explicit stance supplies every angle.
+    All spawn angles must be finite and within URDF limits.
     """
     if initial_pose is None:
-        return list(default_q)
+        leg_joints = {
+            "hip_pitch",
+            "hip_roll",
+            "hip_yaw",
+            "knee",
+            "ankle_pitch",
+            "ankle_roll",
+        }
+        initial_pose = {
+            name: (
+                0.0
+                if name.startswith(("left_", "right_"))
+                and name.split("_", 1)[1].removesuffix("_joint") in leg_joints
+                else value
+            )
+            for name, value in zip(names, default_q)
+        }
     if not isinstance(initial_pose, dict):
         raise ValueError("initial pose must be a joint-name to angle object")
     missing = set(names) - set(initial_pose)
@@ -462,8 +478,8 @@ def prepare(
             name: dict(limits[name]) for name in names if name in limits
         }
     init = cfg["application"]["initialization"]
-    if initial_pose is not None or "target_position" not in init:
-        init["target_position"] = dict(zip(names, q))
+    if "target_position" not in init:
+        init["target_position"] = dict(zip(names, contract["action"]["default_q"]))
     else:
         init["target_position"] = _named(
             init["target_position"], names, "application.initialization.target_position"
@@ -589,7 +605,7 @@ def main():
     )
     p.add_argument(
         "--initial-pose",
-        help="optional JSON object (inline or file path) of controlled joint names to initial angles",
+        help="JSON object (inline or file) overriding spawn joint angles only",
     )
     p.add_argument("--model-id", help="model identity; defaults to the URDF robot name")
     p.add_argument("--revision", default="1", help="model revision string")

@@ -86,7 +86,13 @@ class ViewerTest(unittest.TestCase):
 
     def test_foreign_and_malformed_pose_never_admitted(self):
         good = encode(
-            "pose", "run", "asset", qpos=[0.2, -0.4], physics_step=4, released=True
+            "pose",
+            "run",
+            "asset",
+            qpos=[0.2, -0.4],
+            physics_step=4,
+            released=True,
+            application_mode="Locomotion",
         )
         self.assertEqual(decode(good, "run", "asset", 2)["qpos"], [0.2, -0.4])
         for run, asset, nq in [
@@ -103,6 +109,8 @@ class ViewerTest(unittest.TestCase):
             dict(physics_step=-1),
             dict(physics_step=True),
             dict(released=1),
+            dict(application_mode=[]),
+            dict(application_mode="Tracking"),
         ]:
             with self.assertRaises(ValueError):
                 decode(json.dumps(dict(value, **change)).encode(), "run", "asset", 2)
@@ -118,7 +126,13 @@ class ViewerTest(unittest.TestCase):
         child.setblocking(False)
         parent.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 2048)
         stale = encode(
-            "pose", "run", "asset", qpos=[0, 0], physics_step=0, released=False
+            "pose",
+            "run",
+            "asset",
+            qpos=[0, 0],
+            physics_step=0,
+            released=False,
+            application_mode="Unknown",
         )
         while True:
             try:
@@ -150,6 +164,44 @@ class ViewerTest(unittest.TestCase):
             publisher.close()
             child.close()
 
+    def test_application_mode_changes_without_another_physics_step(self):
+        import contextlib
+        import io
+
+        from sim_launch import Experiment
+
+        owner = Experiment("config", "runtime", "application")
+        publisher = owner.viewer = ViewerPublisher({}, "run", "asset", 1000)
+        parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        parent.setblocking(False)
+        child.setblocking(False)
+        publisher.socket = parent
+        publisher.state = "ready"
+
+        def receive(last_step):
+            self.assertTrue(select.select([child], [], [], 1)[0])
+            return receive_latest(child, "run", "asset", 2, last_step)
+
+        try:
+            publisher.publish((0.2, -0.4), 4, False)
+            publisher._start_sender()
+            self.assertEqual(receive(-1)["application_mode"], "Unknown")
+            with contextlib.redirect_stdout(io.StringIO()):
+                owner.application_output = io.StringIO(
+                    "x" * (8192 - len("[application] behavior=Re") - 1)
+                    + "\n[application] behavior=Ready runtime=Tracking\n"
+                )
+                owner._mirror_application_output()
+                owner._mirror_application_output()
+            current = receive(4)
+            self.assertEqual(current["application_mode"], "Ready")
+            self.assertEqual(current["physics_step"], 4)
+            self.assertEqual(current["qpos"], [0.2, -0.4])
+            self.assertFalse(current["released"])
+        finally:
+            publisher.close()
+            child.close()
+
     def test_owner_eof_retires_display_without_waiting_for_physics(self):
         parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         child.setblocking(False)
@@ -174,6 +226,7 @@ class ViewerTest(unittest.TestCase):
                         qpos=[step, 0],
                         physics_step=step,
                         released=False,
+                        application_mode="Standby",
                     )
                 )
             self.assertEqual(

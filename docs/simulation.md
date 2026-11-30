@@ -16,13 +16,14 @@ are MuJoCo 3.9.0, MuJoCo Warp 3.9.0 and Warp 1.15.0. Asset preparation attests
 resolved mesh/include bytes, conversion choices, source URDF, policy and initial
 stance. The binding refuses changed bytes and ambiguous file resolution. The
 initial configuration must equal the converter's admitted flat-floor stance;
-an arbitrary finite base-pose override is not admission. An explicit preparation
-stance may be supplied with `--initial-pose` as a JSON object (inline or a file
-path) mapping every controlled joint name to a finite angle within its URDF
-limits. It drives both the compiled support-height computation and the
-application initialization target; without it the policy `default_q` remains
-the stance. Re-prepare old assets explicitly to obtain an initial-geometry
-declaration. No automatic pose lift, blend, reset, warmup support or
+an arbitrary finite base-pose override is not admission. By default, the hip,
+knee and ankle angles start at zero; other joints use the policy `default_q`.
+`--initial-pose` overrides only the spawn pose: pass a JSON object (inline or
+as a file) mapping every controlled joint name to a finite angle within its
+URDF limits. Preparation computes the base height from that pose. The
+application initialization target stays as configured, falling back to policy
+`default_q` if omitted. Re-prepare existing assets to use the new default
+spawn pose. No automatic pose lift, blend, reset, warmup support or
 post-release refixing is provided.
 Live launch requires asset-manifest `collision_support_version=1`; older
 declarations must be regenerated with `prepare_simulation_asset.py`, not patched
@@ -449,7 +450,8 @@ interpreter teardown. The actual native probe then closed with exit0.
 
 ### Simulation time versus wall time
 
-The overlay shows completed **logical simulation time**, not wall time. Current
+The overlay shows completed **logical simulation time**, not wall time, along
+with base release status and the latest mode reported by `application`. Current
 warm local RTX3070 measurements with MuJoCo/MuJoCo Warp3.9.0, Warp1.15.0 and the
 matched CycloneDDS 11.0.1 pair, held base, Standby and zero torque:
 
