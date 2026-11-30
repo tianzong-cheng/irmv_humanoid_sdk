@@ -4,6 +4,8 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "parse_helpers.hpp"
+
 namespace irmv::configuration::detail {
 namespace {
 
