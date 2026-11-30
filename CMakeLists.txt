@@ -1575,6 +1575,26 @@ set_tests_properties(
   WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
 )
 
+# The launcher component has to be installable on its own and self-contained:
+# a robot prefix leaves the simulation package out, and the entry still answers
+# `--help` there. Only the file set is installed, so the check needs no built
+# binary and no device. Without the application target the component is empty,
+# because the launcher supervises that process.
+if(TARGET application)
+  add_test(
+    NAME installed_launcher_test
+    COMMAND
+      "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/tests/integration/installed_launcher_test.py"
+      "${CMAKE_CURRENT_BINARY_DIR}"
+      "${CMAKE_INSTALL_BINDIR}"
+  )
+  set_tests_properties(
+    installed_launcher_test PROPERTIES LABELS integration TIMEOUT 120
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+  )
+endif()
+
 
 add_executable(confirmation_test tests/integration/confirmation_test.cpp)
 target_compile_features(confirmation_test PRIVATE cxx_std_17)
@@ -1811,7 +1831,6 @@ if(TARGET application)
     install(TARGETS simulation_normalize RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
     install(PROGRAMS tools/sim_launch.py tools/prepare_simulation_asset.py
       DESTINATION "${CMAKE_INSTALL_BINDIR}")
-    install(FILES tools/irmv_console.py DESTINATION "${CMAKE_INSTALL_BINDIR}")
     install(DIRECTORY tools/simulation DESTINATION "${CMAKE_INSTALL_BINDIR}"
       FILES_MATCHING PATTERN "*.py")
     install(FILES

@@ -85,14 +85,24 @@ if(TARGET application)
     "${CMAKE_CURRENT_BINARY_DIR}/irmv_sdk.py"
     @ONLY
   )
+  # irmv-sdk imports irmv_console at module scope, so the console module is part
+  # of the launcher, not of the optional simulation package: a robot prefix
+  # that leaves the simulation out still has to answer `irmv-sdk --help`.
   install(
     PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/irmv_sdk.py"
     DESTINATION "${CMAKE_INSTALL_BINDIR}"
     RENAME irmv-sdk
+    COMPONENT irmv-launcher
   )
   install(
     PROGRAMS "${PROJECT_SOURCE_DIR}/tools/sdk_launch.py"
     DESTINATION "${CMAKE_INSTALL_BINDIR}"
+    COMPONENT irmv-launcher
+  )
+  install(
+    FILES "${PROJECT_SOURCE_DIR}/tools/irmv_console.py"
+    DESTINATION "${CMAKE_INSTALL_BINDIR}"
+    COMPONENT irmv-launcher
   )
 endif()
 
