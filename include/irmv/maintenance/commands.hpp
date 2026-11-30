@@ -43,8 +43,20 @@ class DriverPortMaintenancePort final : public MaintenancePort {
 //   irmv_maintenance --config PATH <subcommand> [options]
 //
 // Every command parses the whole configuration and its own arguments before a
-// device is opened. Write commands default to a dry run and require --execute.
+// device is opened. Write commands default to a dry run; an executed write
+// needs both --execute and --isolated-bench, and only an isolated
+// single-actuator/single-bus, non-coupled configuration is accepted. The flag
+// is an operator attestation of physical isolation: software cannot see other
+// drives that share the bus.
 int Run(const std::vector<std::string> &arguments, hardware::DriverPort &port,
         MaintenancePort &maintenance, std::ostream &out);
+
+// The same dispatch over an already parsed configuration, without reading
+// `--config`. Tests and embedding callers use it to reach the same arming and
+// feedback checks as the CLI without a second configuration file.
+int RunWithConfig(const configuration::RuntimeConfig &config,
+                  const std::vector<std::string> &arguments,
+                  hardware::DriverPort &port, MaintenancePort &maintenance,
+                  std::ostream &out);
 
 }  // namespace irmv::maintenance

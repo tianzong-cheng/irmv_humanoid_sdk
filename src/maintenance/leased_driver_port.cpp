@@ -7,6 +7,9 @@ void LeasedDriverPort::Open(const configuration::HardwareConfig &hardware) {
   try {
     inner_.Open(hardware);
   } catch (...) {
+    // The port contract says a failed open leaves nothing open; close anyway
+    // while the lease is still held so no cleanup can escape the lock.
+    inner_.Close();
     lease_.Release();
     throw;
   }

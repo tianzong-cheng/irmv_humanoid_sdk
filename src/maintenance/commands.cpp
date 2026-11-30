@@ -3,7 +3,6 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -16,7 +15,6 @@
 #include <string>
 #include <string_view>
 #include <thread>
-#include <unordered_map>
 #include <vector>
 
 namespace irmv::maintenance {
@@ -28,7 +26,6 @@ constexpr int kExitOk = 0;
 constexpr int kExitFailure = 1;
 constexpr int kExitUsage = 2;
 
-constexpr std::uint8_t kDisableCommand = 0x00;
 constexpr std::uint8_t kResetZeroCommand = 0xFF;
 
 std::atomic<bool> g_stop{false};
@@ -46,6 +43,7 @@ struct Arguments {
   std::filesystem::path config_path;
   std::string command;
   bool execute{false};
+  bool isolated_bench{false};
   std::vector<std::string> joints;
   double torque_nm{0.0};
   bool torque_given{false};
@@ -94,8 +92,8 @@ bool ParseInteger(const std::string &text, long long *value) {
   }
 }
 
-bool Parse(std::vector<std::string> arguments, Arguments *parsed,
-           std::string *error) {
+bool Parse(std::vector<std::string> arguments, bool require_config,
+           Arguments *parsed, std::string *error) {
   for (std::size_t index = 0; index < arguments.size(); ++index) {
     const std::string &argument = arguments[index];
     std::string value;
@@ -107,6 +105,8 @@ bool Parse(std::vector<std::string> arguments, Arguments *parsed,
       parsed->config_path = value;
     } else if (argument == "--execute") {
       parsed->execute = true;
+    } else if (argument == "--isolated-bench") {
+      parsed->isolated_bench = true;
     } else if (argument == "--joint") {
       if (!ReadValue(arguments, &index, &value)) {
         *error = "--joint requires a name";
@@ -167,7 +167,7 @@ bool Parse(std::vector<std::string> arguments, Arguments *parsed,
       return false;
     }
   }
-  if (parsed->config_path.empty()) {
+  if (require_config && parsed->config_path.empty()) {
     *error = "--config is required";
     return false;
   }
@@ -213,6 +213,52 @@ const configuration::BusConfig *FindBus(
   return nullptr;
 }
 
+// An executed maintenance write is authorized only for one physically isolated
+// actuator. The flag is the operator's attestation that no other drive shares
+// the bus; the software can check the configuration shape, not the wiring.
+bool CheckIsolatedBench(const configuration::HardwareConfig &hardware,
+                        const Arguments &arguments, std::string *reason) {
+  if (!arguments.isolated_bench) {
+    *reason =
+        "an executed write requires --isolated-bench to attest that exactly "
+        "one actuator is physically isolated; nothing was opened or written";
+    return false;
+  }
+  if (!hardware.parallel_ankles.empty()) {
+    *reason =
+        "executed writes are refused for a coupled mechanism; use the "
+        "runtime's paired control";
+    return false;
+  }
+  if (hardware.joints.size() != 1) {
+    *reason =
+        "executed writes require a configuration with exactly one "
+        "actuator; this configuration names " +
+        std::to_string(hardware.joints.size());
+    return false;
+  }
+  if (hardware.buses.size() != 1) {
+    *reason =
+        "executed writes require a configuration with exactly one bus; "
+        "this configuration names " +
+        std::to_string(hardware.buses.size());
+    return false;
+  }
+  if (arguments.joints.size() != 1) {
+    *reason = "executed writes require exactly one --joint";
+    return false;
+  }
+  if (arguments.joints.front() != hardware.joints.front().name) {
+    *reason = "the selected joint is not the single configured actuator";
+    return false;
+  }
+  if (hardware.joints.front().bus != hardware.buses.front().name) {
+    *reason = "the single actuator does not name the single configured bus";
+    return false;
+  }
+  return true;
+}
+
 void PrintUsage(std::ostream &out) {
   out << "usage: irmv_maintenance --config PATH <subcommand> [options]\n"
          "subcommands:\n"
@@ -224,13 +270,53 @@ void PrintUsage(std::ostream &out) {
          "  motor-zero-reset-single  the same for exactly one joint\n"
          "options:\n"
          "  --execute              perform writes (default: dry run)\n"
+         "  --isolated-bench       operator attestation required by every "
+         "executed write;\n"
+         "                         the configuration must name exactly one "
+         "actuator on\n"
+         "                         exactly one bus, with no coupled mechanism\n"
          "  --joint NAME           target joint (repeatable, required)\n"
          "  --torque-nm N          load torque, within runtime.torque_limits\n"
          "  --duration-ms N        load duration or heartbeat window\n"
          "  --rate-hz N            load/read rate (default 500)\n"
          "  --verify-position-tolerance-rad N\n"
          "  --verify-velocity-tolerance-rad-s N\n"
-         "  --verify-timeout-ms N\n";
+         "  --verify-timeout-ms N\n"
+         "The flag attests physical isolation. Software cannot tell whether "
+         "another\n"
+         "drive shares the bus; check the bench before every executed run.\n";
+}
+
+bool IsFiniteFeedback(const protocol::JointFeedback &joint) {
+  return std::isfinite(joint.q) && std::isfinite(joint.dq) &&
+         std::isfinite(joint.tau_est);
+}
+
+bool IsCausalFresh(const protocol::JointFeedback &joint, std::uint64_t now_us,
+                   std::uint64_t age_limit_us) {
+  return joint.rx_stamp_us != 0 && joint.rx_stamp_us <= now_us &&
+         now_us - joint.rx_stamp_us <= age_limit_us;
+}
+
+bool IsUsableFeedback(const protocol::JointFeedback &joint,
+                      std::uint64_t now_us, std::uint64_t age_limit_us) {
+  return joint.valid && joint.connected && joint.error_code == 0 &&
+         IsFiniteFeedback(joint) && IsCausalFresh(joint, now_us, age_limit_us);
+}
+
+// Position and velocity bounds come from the deployment configuration; the
+// maintenance tool does not invent a hardware threshold of its own.
+std::string LimitViolation(const configuration::RuntimeConfig &config,
+                           std::size_t index,
+                           const protocol::JointFeedback &joint) {
+  if (joint.q < config.position_min[index] ||
+      joint.q > config.position_max[index]) {
+    return "configured position limit exceeded";
+  }
+  if (!(std::abs(joint.dq) <= config.joint_velocity_limits[index])) {
+    return "configured velocity limit exceeded";
+  }
+  return {};
 }
 
 int Heartbeat(const configuration::RuntimeConfig &config,
@@ -280,7 +366,8 @@ int Heartbeat(const configuration::RuntimeConfig &config,
 
 int LoadTest(const configuration::RuntimeConfig &config,
              const Arguments &arguments, bool channel_one_only,
-             hardware::DriverPort &port, std::ostream &out) {
+             hardware::DriverPort &port, MaintenancePort &maintenance,
+             std::ostream &out) {
   const auto &hardware = *config.hardware;
   if (arguments.joints.empty()) {
     out << "motor-load-test: --joint is required; no joint is driven by "
@@ -290,6 +377,13 @@ int LoadTest(const configuration::RuntimeConfig &config,
   if (!arguments.torque_given || !arguments.duration_given) {
     out << "motor-load-test: --torque-nm and --duration-ms are required\n";
     return kExitUsage;
+  }
+  if (arguments.execute) {
+    std::string reason;
+    if (!CheckIsolatedBench(hardware, arguments, &reason)) {
+      out << "motor-load-test: " << reason << "\n";
+      return kExitUsage;
+    }
   }
   std::vector<std::size_t> indices;
   for (const std::string &name : arguments.joints) {
@@ -337,6 +431,10 @@ int LoadTest(const configuration::RuntimeConfig &config,
       << arguments.joints.size() << " joint(s) at " << arguments.torque_nm
       << " Nm for " << arguments.duration_ms << " ms at " << arguments.rate_hz
       << " Hz\n";
+  if (arguments.execute) {
+    out << "  isolated-bench attestation accepted; the configuration names one "
+           "actuator on one bus\n";
+  }
   for (std::size_t index = 0; index < hardware.joints.size(); ++index) {
     out << "  " << hardware.joints[index].name
         << " torque=" << output.torque[index] << "\n";
@@ -349,47 +447,178 @@ int LoadTest(const configuration::RuntimeConfig &config,
     out << "motor-load-test: cannot install stop handlers\n";
     return kExitFailure;
   }
+  const std::size_t target = indices.front();
+  const configuration::HardwareJointConfig &mapping = hardware.joints[target];
   port.Open(hardware);
-  for (const std::size_t index : indices) {
-    const configuration::HardwareJointConfig &mapping = hardware.joints[index];
-    const hardware::WriteResult enabled =
-        port.EnableMotor(mapping.bus, mapping.motor_id);
-    if (!enabled.accepted) {
-      out << "motor-load-test: enable refused for " << mapping.name << " (0x"
-          << std::hex << enabled.error_code << std::dec << ")\n";
+
+  // Torque is sent only after the selected actuator has usable feedback: a
+  // sample that is causal, fresh under the deployment timeout, connected,
+  // valid, finite and driver-error-free. The wait bound is the deployment's
+  // own feedback timeout, not a new hardware guess.
+  {
+    const auto age_limit = config.timeouts.feedback_us;
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::microseconds(static_cast<long long>(
+                              std::max<std::uint64_t>(age_limit, 1)));
+    bool ready = false;
+    std::string problem;
+    while (!g_stop.load() && std::chrono::steady_clock::now() < deadline) {
+      const protocol::FeedbackSnapshot snapshot = port.ReadLatest();
+      const std::uint64_t now_us = MonotonicUs();
+      problem.clear();
+      if (target >= snapshot.count) {
+        problem = "no sample for the selected actuator";
+      } else if (!IsUsableFeedback(snapshot.joints[target], now_us,
+                                   age_limit)) {
+        problem =
+            "feedback is not causal, fresh, connected, valid and "
+            "driver-error-free";
+      } else {
+        problem = LimitViolation(config, target, snapshot.joints[target]);
+      }
+      if (problem.empty()) {
+        ready = true;
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    if (!ready) {
+      if (g_stop.load()) {
+        out << "motor-load-test: stopped before enabling; no torque was "
+               "written\n";
+      } else {
+        out << "motor-load-test: " << problem
+            << " before the load test; no enable or torque was written\n";
+      }
       port.Close();
       return kExitFailure;
     }
   }
-  const auto period = std::chrono::microseconds(
-      1'000'000 / std::max<std::uint32_t>(arguments.rate_hz, 1));
-  auto deadline = std::chrono::steady_clock::now();
-  const auto end = deadline + std::chrono::milliseconds(arguments.duration_ms);
+
   bool failure = false;
-  std::uint64_t sends = 0;
-  while (!g_stop.load() && std::chrono::steady_clock::now() < end) {
-    const hardware::WriteResult result = port.SendTorque(output);
-    if (!result.accepted) {
-      out << "motor-load-test: send refused (0x" << std::hex
-          << result.error_code << std::dec << ")\n";
-      failure = true;
-      break;
+  bool enable_attempted = false;
+  auto FinishLoad = [&]() {
+    bool clean = true;
+    hardware::TorqueOutput zero;
+    zero.count = count;
+    try {
+      const hardware::WriteResult stopped = port.SendTorque(zero);
+      if (stopped.accepted) {
+        out << "motor-load-test: closing zero frame accepted\n";
+      } else {
+        clean = false;
+        out << "motor-load-test: closing zero frame refused (0x" << std::hex
+            << stopped.error_code << std::dec
+            << "); the motor may still be applying the last torque; remove "
+               "power from the bench\n";
+      }
+    } catch (const std::exception &exception) {
+      clean = false;
+      out << "motor-load-test: closing zero frame threw: " << exception.what()
+          << "; the physical state is unconfirmed; remove power from the "
+             "bench\n";
+    } catch (...) {
+      clean = false;
+      out << "motor-load-test: closing zero frame threw an unknown exception; "
+             "the physical state is unconfirmed; remove power from the bench\n";
     }
-    ++sends;
-    deadline += period;
-    std::this_thread::sleep_until(deadline);
+    // The disable is attempted even when the zero send failed or threw.
+    try {
+      const hardware::WriteResult disabled =
+          maintenance.Disable(mapping.bus, mapping.motor_id);
+      if (disabled.accepted) {
+        out << "motor-load-test: disable accepted\n";
+      } else {
+        clean = false;
+        out << "motor-load-test: disable refused (0x" << std::hex
+            << disabled.error_code << std::dec
+            << "); the motor may still be enabled\n";
+      }
+    } catch (const std::exception &exception) {
+      clean = false;
+      out << "motor-load-test: disable threw: " << exception.what()
+          << "; the motor may still be enabled\n";
+    } catch (...) {
+      clean = false;
+      out << "motor-load-test: disable threw an unknown exception; the motor "
+             "may still be enabled\n";
+    }
+    return clean;
+  };
+
+  try {
+    enable_attempted = true;
+    const hardware::WriteResult enable =
+        port.EnableMotor(mapping.bus, mapping.motor_id);
+    if (!enable.accepted) {
+      out << "motor-load-test: enable refused for " << mapping.name << " (0x"
+          << std::hex << enable.error_code << std::dec
+          << "); no torque was written\n";
+      port.Close();
+      return kExitFailure;
+    }
+    const auto period = std::chrono::microseconds(
+        1'000'000 / std::max<std::uint32_t>(arguments.rate_hz, 1));
+    auto deadline = std::chrono::steady_clock::now();
+    const auto end =
+        deadline + std::chrono::milliseconds(arguments.duration_ms);
+    std::uint64_t sends = 0;
+    std::string stop_reason;
+    while (!g_stop.load() && std::chrono::steady_clock::now() < end) {
+      const protocol::FeedbackSnapshot snapshot = port.ReadLatest();
+      if (g_stop.load()) {
+        break;
+      }
+      const std::uint64_t now_us = MonotonicUs();
+      if (target >= snapshot.count ||
+          !IsUsableFeedback(snapshot.joints[target], now_us,
+                            config.timeouts.feedback_us)) {
+        stop_reason =
+            "feedback was lost, stale or faulted during the load "
+            "test";
+        failure = true;
+        break;
+      }
+      stop_reason = LimitViolation(config, target, snapshot.joints[target]);
+      if (!stop_reason.empty()) {
+        failure = true;
+        break;
+      }
+      const hardware::WriteResult result = port.SendTorque(output);
+      if (!result.accepted) {
+        out << "motor-load-test: send refused (0x" << std::hex
+            << result.error_code << std::dec
+            << "); a partial submission is not accepted by the port contract, "
+               "but the physical state is unconfirmed\n";
+        failure = true;
+        break;
+      }
+      ++sends;
+      deadline += period;
+      std::this_thread::sleep_until(deadline);
+    }
+    if (g_stop.load()) {
+      out << "motor-load-test: stopped by signal after " << sends
+          << " torque frame(s)\n";
+    } else if (!stop_reason.empty()) {
+      out << "motor-load-test: " << stop_reason << " after " << sends
+          << " torque frame(s)\n";
+    }
+    out << "motor-load-test: " << sends << " load frame(s) accepted\n";
+    if (!FinishLoad()) {
+      failure = true;
+    }
+  } catch (...) {
+    // The lease is still held here: clean up the write path before the
+    // dispatch layer closes the port and releases the lease.
+    out << "motor-load-test: exception while driving; attempting zero then "
+           "disable under the held device lease\n";
+    if (enable_attempted) {
+      FinishLoad();
+    }
+    throw;
   }
 
-  hardware::TorqueOutput zero;
-  zero.count = count;
-  const hardware::WriteResult stopped = port.SendTorque(zero);
-  if (!stopped.accepted) {
-    out << "motor-load-test: the closing zero frame was refused (0x" << std::hex
-        << stopped.error_code << std::dec << ")\n";
-    failure = true;
-  }
-  out << "motor-load-test: " << sends << " frame(s) accepted; closing zero "
-      << (stopped.accepted ? "accepted" : "refused") << "\n";
   port.Close();
   return failure ? kExitFailure : kExitOk;
 }
@@ -415,6 +644,13 @@ int ZeroReset(const configuration::RuntimeConfig &config,
            "required positive values\n";
     return kExitUsage;
   }
+  if (arguments.execute) {
+    std::string reason;
+    if (!CheckIsolatedBench(hardware, arguments, &reason)) {
+      out << "motor-zero-reset: " << reason << "\n";
+      return kExitUsage;
+    }
+  }
   for (const std::string &name : arguments.joints) {
     if (FindJoint(hardware, name) == nullptr) {
       out << "motor-zero-reset: unknown joint " << name << "\n";
@@ -428,6 +664,10 @@ int ZeroReset(const configuration::RuntimeConfig &config,
   out << " after disable; position tolerance " << arguments.position_tolerance
       << " rad, velocity tolerance " << arguments.velocity_tolerance
       << " rad/s, timeout " << arguments.verify_timeout_ms << " ms\n";
+  if (arguments.execute) {
+    out << "  isolated-bench attestation accepted; the configuration names one "
+           "actuator on one bus\n";
+  }
   out << "  firmware persistence is not acknowledged by this protocol; a "
          "successful fresh readback is not a reboot verification\n";
   if (!arguments.execute) {
@@ -439,131 +679,294 @@ int ZeroReset(const configuration::RuntimeConfig &config,
     return kExitFailure;
   }
   port.Open(hardware);
-  // A pre-reset observation is required for every target: a silent motor is
-  // not a calibrated one. Opening an asynchronous driver does not guarantee
-  // that the first heartbeat has arrived, so this waits within the caller's
-  // verification deadline instead of reading the all-default sample once and
-  // declaring the calibration impossible.
+
+  const std::string &name = arguments.joints.front();
+  const std::size_t index = JointIndex(hardware, name);
+  const configuration::HardwareJointConfig &mapping = hardware.joints[index];
+
+  const auto poll_period = std::chrono::milliseconds(2);
+  const auto wait_limit =
+      std::chrono::milliseconds(arguments.verify_timeout_ms);
+
+  // Pre-reset observation: the motor must be reporting usable, stationary
+  // feedback. A silent or moving motor is not calibrated evidence, and a
+  // dry-run already returned before a device was opened.
   {
-    const auto deadline =
-        std::chrono::steady_clock::now() +
-        std::chrono::milliseconds(arguments.verify_timeout_ms);
-    std::string missing;
+    const auto deadline = std::chrono::steady_clock::now() + wait_limit;
     bool ready = false;
+    std::string problem;
     while (!g_stop.load() && std::chrono::steady_clock::now() < deadline) {
       const protocol::FeedbackSnapshot snapshot = port.ReadLatest();
       const std::uint64_t now_us = MonotonicUs();
-      missing.clear();
-      for (const std::string &name : arguments.joints) {
-        const std::size_t index = JointIndex(hardware, name);
-        const protocol::JointFeedback &joint = snapshot.joints[index];
-        const bool fresh =
-            joint.valid && joint.rx_stamp_us != 0 &&
-            joint.rx_stamp_us <= now_us &&
-            now_us - joint.rx_stamp_us <= config.timeouts.feedback_us;
-        if (!fresh) {
-          missing = name;
-          break;
-        }
+      problem.clear();
+      if (index >= snapshot.count) {
+        problem = "no sample for the selected actuator";
+      } else if (!IsUsableFeedback(snapshot.joints[index], now_us,
+                                   config.timeouts.feedback_us)) {
+        problem = "usable causal fresh connected fault-free feedback";
+      } else if (!(std::abs(snapshot.joints[index].dq) <=
+                   arguments.velocity_tolerance)) {
+        problem = "stationary feedback before reset";
       }
-      if (missing.empty()) {
+      if (problem.empty()) {
         ready = true;
         break;
       }
-      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      std::this_thread::sleep_for(poll_period);
     }
     if (!ready) {
-      if (missing.empty()) {
-        missing = arguments.joints.front();
+      if (g_stop.load()) {
+        out << "motor-zero-reset: stopped before any write; nothing was "
+               "written\n";
+      } else {
+        out << "motor-zero-reset: no " << problem
+            << " before reset; nothing was written\n";
       }
-      out << "motor-zero-reset: no fresh pre-reset feedback for " << missing
-          << "; nothing was written\n";
       port.Close();
       return kExitFailure;
     }
   }
 
-  // Each reset owns its own baseline. A heartbeat that arrived while the motor
-  // was being disabled is not a read-back of the reset.
-  std::vector<std::uint64_t> reset_time(arguments.joints.size(), 0);
-  std::vector<protocol::Sequence> baseline_seq(arguments.joints.size(), 0);
-  for (std::size_t target = 0; target < arguments.joints.size(); ++target) {
-    const std::string &name = arguments.joints[target];
-    const configuration::HardwareJointConfig *mapping =
-        FindJoint(hardware, name);
+  bool disable_attempted = false;
+  bool disable_accepted = false;
+  bool reset_attempted = false;
+  bool reset_accepted = false;
+  try {
+    protocol::FeedbackSnapshot snapshot = port.ReadLatest();
+    const std::uint64_t baseline_seq = snapshot.snapshot_seq;
+    disable_attempted = true;
     const hardware::WriteResult disabled =
-        maintenance.Disable(mapping->bus, mapping->motor_id);
+        maintenance.Disable(mapping.bus, mapping.motor_id);
     if (!disabled.accepted) {
       out << "motor-zero-reset: disable refused for " << name << " (0x"
-          << std::hex << disabled.error_code << std::dec << ")\n";
+          << std::hex << disabled.error_code << std::dec
+          << "); no zero write was attempted; the calibration is unchanged by "
+             "this tool\n";
       port.Close();
       return kExitFailure;
     }
-    baseline_seq[target] = port.ReadLatest().snapshot_seq;
+    disable_accepted = true;
+    // A sample received while the disable was in flight is not evidence of the
+    // post-disable state; the boundary is taken after the call returns.
+    const std::uint64_t disable_return_us = MonotonicUs();
+
+    // The disable changes the drive state, so the pre-disable sample is not
+    // evidence for the reset. Wait for a new stationary sample, still under
+    // the accepted disable, before the zero write.
+    bool new_sample = false;
+    std::string problem;
+    {
+      const auto deadline = std::chrono::steady_clock::now() + wait_limit;
+      while (!g_stop.load() && std::chrono::steady_clock::now() < deadline) {
+        const protocol::FeedbackSnapshot latest = port.ReadLatest();
+        const std::uint64_t now_us = MonotonicUs();
+        problem.clear();
+        if (index >= latest.count) {
+          problem = "new sample after disable";
+        } else if (!IsUsableFeedback(latest.joints[index], now_us,
+                                     config.timeouts.feedback_us)) {
+          problem =
+              "new usable causal fresh connected fault-free feedback "
+              "after disable";
+        } else if (latest.snapshot_seq <= baseline_seq ||
+                   latest.joints[index].rx_stamp_us <= disable_return_us) {
+          problem = "a new feedback sample after disable";
+        } else if (!(std::abs(latest.joints[index].dq) <=
+                     arguments.velocity_tolerance)) {
+          problem = "stationary feedback after disable";
+        }
+        if (problem.empty()) {
+          snapshot = latest;
+          new_sample = true;
+          break;
+        }
+        std::this_thread::sleep_for(poll_period);
+      }
+    }
+    if (!new_sample) {
+      if (g_stop.load()) {
+        out << "motor-zero-reset: stopped after the disable was accepted and "
+               "before the zero write; no zero write was sent; the calibration "
+               "is unchanged by this tool, and the motor may be disabled\n";
+      } else {
+        out << "motor-zero-reset: disable accepted but no " << problem
+            << "; no zero write was sent; the calibration is unchanged by "
+               "this tool, and the motor may be disabled\n";
+      }
+      port.Close();
+      return kExitFailure;
+    }
+    if (g_stop.load()) {
+      out << "motor-zero-reset: stopped before the zero write; no zero write "
+             "was sent; the calibration is unchanged by this tool, and the "
+             "motor may be disabled\n";
+      port.Close();
+      return kExitFailure;
+    }
+
+    reset_attempted = true;
     const hardware::WriteResult reset =
-        maintenance.ResetZero(mapping->bus, mapping->motor_id);
-    reset_time[target] = MonotonicUs();
+        maintenance.ResetZero(mapping.bus, mapping.motor_id);
     if (!reset.accepted) {
       out << "motor-zero-reset: reset refused for " << name << " (0x"
-          << std::hex << reset.error_code << std::dec << ")\n";
+          << std::hex << reset.error_code << std::dec
+          << "); no zero write was accepted; the calibration is unchanged by "
+             "this tool; the disable was accepted, but the host result is not "
+             "physical proof that the motor is disabled\n";
       port.Close();
       return kExitFailure;
     }
-  }
+    reset_accepted = true;
+    // The reset boundary is taken only after the submit call returns, for both
+    // the receive stamp and the coherent snapshot sequence. A frame received
+    // while the reset was in flight is not evidence of the new zero.
+    const std::uint64_t reset_return_us = MonotonicUs();
+    const std::uint64_t post_reset_seq = port.ReadLatest().snapshot_seq;
 
-  const auto deadline = std::chrono::steady_clock::now() +
-                        std::chrono::milliseconds(arguments.verify_timeout_ms);
-  std::vector<bool> verified(arguments.joints.size(), false);
-  while (std::chrono::steady_clock::now() < deadline) {
-    const protocol::FeedbackSnapshot snapshot = port.ReadLatest();
-    bool all = true;
-    for (std::size_t target = 0; target < arguments.joints.size(); ++target) {
-      if (verified[target]) {
-        continue;
+    bool verified = false;
+    bool cancelled = false;
+    std::string verify_problem;
+    const auto expected = -static_cast<double>(mapping.direction) *
+                          mapping.encoder_offset / mapping.reduction_ratio;
+    const auto deadline = std::chrono::steady_clock::now() + wait_limit;
+    while (std::chrono::steady_clock::now() < deadline) {
+      if (g_stop.load()) {
+        cancelled = true;
+        break;
       }
-      const std::string &name = arguments.joints[target];
-      const std::size_t index = JointIndex(hardware, name);
-      const protocol::JointFeedback &joint = snapshot.joints[index];
-      const configuration::HardwareJointConfig *mapping =
-          FindJoint(hardware, name);
-      // After the reset the raw rotor angle is zero; the configured offset
-      // implies this joint-side reading.
-      const double expected = -static_cast<double>(mapping->direction) *
-                              mapping->encoder_offset /
-                              mapping->reduction_ratio;
-      const bool after_reset = joint.rx_stamp_us >= reset_time[target] &&
-                               snapshot.snapshot_seq > baseline_seq[target];
-      if (after_reset && joint.valid && joint.error_code == 0 &&
-          std::abs(joint.q - expected) <= arguments.position_tolerance &&
-          std::abs(joint.dq) <= arguments.velocity_tolerance) {
-        verified[target] = true;
-      } else {
-        all = false;
+      const protocol::FeedbackSnapshot latest = port.ReadLatest();
+      if (g_stop.load()) {
+        cancelled = true;
+        break;
       }
+      const std::uint64_t now_us = MonotonicUs();
+      verify_problem.clear();
+      if (index >= latest.count) {
+        verify_problem = "no sample after the zero write";
+      } else if (!IsUsableFeedback(latest.joints[index], now_us,
+                                   config.timeouts.feedback_us)) {
+        verify_problem =
+            "causal fresh connected fault-free feedback after the zero "
+            "write";
+      } else if (latest.snapshot_seq <= post_reset_seq ||
+                 latest.joints[index].rx_stamp_us <= reset_return_us) {
+        verify_problem = "a feedback sample newer than the zero write";
+      } else if (std::abs(latest.joints[index].q - expected) >
+                 arguments.position_tolerance) {
+        verify_problem = "position within the explicit tolerance";
+      } else if (std::abs(latest.joints[index].dq) >
+                 arguments.velocity_tolerance) {
+        verify_problem = "velocity within the explicit tolerance";
+      }
+      if (verify_problem.empty()) {
+        verified = true;
+        break;
+      }
+      std::this_thread::sleep_for(poll_period);
     }
-    if (all) {
-      break;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(2));
-  }
 
-  bool success = true;
-  for (std::size_t target = 0; target < arguments.joints.size(); ++target) {
-    out << "motor-zero-reset: " << arguments.joints[target]
-        << (verified[target] ? " fresh readback passed"
-                             : " fresh readback failed")
+    out << "motor-zero-reset: " << name
+        << (verified ? " fresh readback passed" : " fresh readback failed")
         << "\n";
-    success = success && verified[target];
+    if (!verified) {
+      out << "motor-zero-reset: the zero write was accepted by the host";
+      if (cancelled) {
+        out << " and the run was cancelled before verification";
+      }
+      out << "; the calibration may have changed; do not assume the previous "
+             "zero";
+      if (!verify_problem.empty()) {
+        out << " (last verification problem: " << verify_problem << ")";
+      }
+      out << "\n";
+    }
+    port.Close();
+    return verified ? kExitOk : kExitFailure;
+  } catch (...) {
+    // The port and lease stay open here so cleanup can use them.
+    out << "motor-zero-reset: exception while writing; best-effort cleanup "
+           "under the held device lease\n";
+    if (disable_attempted) {
+      try {
+        const hardware::WriteResult again =
+            maintenance.Disable(mapping.bus, mapping.motor_id);
+        if (again.accepted) {
+          out << "motor-zero-reset: cleanup disable accepted\n";
+        } else {
+          out << "motor-zero-reset: cleanup disable refused (0x" << std::hex
+              << again.error_code << std::dec
+              << "); the motor may still be enabled\n";
+        }
+      } catch (const std::exception &exception) {
+        out << "motor-zero-reset: cleanup disable threw: " << exception.what()
+            << "; the motor may still be enabled\n";
+      } catch (...) {
+        out << "motor-zero-reset: cleanup disable threw an unknown exception; "
+               "the motor may still be enabled\n";
+      }
+    }
+    if (reset_accepted) {
+      out << "motor-zero-reset: the zero write was accepted before the "
+             "exception; the calibration may have changed\n";
+    } else if (reset_attempted) {
+      out << "motor-zero-reset: the zero write submission was attempted but "
+             "not confirmed; the calibration may have changed\n";
+    } else {
+      out << "motor-zero-reset: no zero write was attempted; the calibration "
+             "is unchanged by this tool\n";
+    }
+    throw;
   }
-  port.Close();
-  return success ? kExitOk : kExitFailure;
+}
+
+int Execute(const configuration::RuntimeConfig &config, const Arguments &parsed,
+            hardware::DriverPort &port, MaintenancePort &maintenance,
+            std::ostream &out) {
+  g_stop.store(false);
+  if (!config.hardware) {
+    out << "irmv_maintenance: the configuration carries no hardware table\n";
+    return kExitFailure;
+  }
+
+  try {
+    if (parsed.command == "heartbeat-decode") {
+      return Heartbeat(config, parsed, port, out);
+    }
+    if (parsed.command == "motor-load-test") {
+      return LoadTest(config, parsed, false, port, maintenance, out);
+    }
+    if (parsed.command == "motor-load-test-can1") {
+      return LoadTest(config, parsed, true, port, maintenance, out);
+    }
+    if (parsed.command == "motor-zero-reset") {
+      return ZeroReset(config, parsed, false, port, maintenance, out);
+    }
+    if (parsed.command == "motor-zero-reset-single") {
+      return ZeroReset(config, parsed, true, port, maintenance, out);
+    }
+  } catch (const std::exception &exception) {
+    // Close while the lease is still held, so port cleanup happens before the
+    // lease is released.
+    port.Close();
+    out << "irmv_maintenance: " << exception.what() << "\n";
+    return kExitFailure;
+  } catch (...) {
+    port.Close();
+    out << "irmv_maintenance: unknown exception\n";
+    return kExitFailure;
+  }
+
+  out << "irmv_maintenance: unknown subcommand " << parsed.command << "\n";
+  PrintUsage(out);
+  return kExitUsage;
 }
 
 }  // namespace
 
 hardware::WriteResult DriverPortMaintenancePort::Disable(
     const std::string &bus_name, std::uint32_t motor_id) {
-  return port_.SendMotorCommand(bus_name, motor_id, kDisableCommand);
+  return port_.SendMotorCommand(bus_name, motor_id,
+                                hardware::kDisableMotorCommand);
 }
 
 hardware::WriteResult DriverPortMaintenancePort::ResetZero(
@@ -571,12 +974,25 @@ hardware::WriteResult DriverPortMaintenancePort::ResetZero(
   return port_.SendMotorCommand(bus_name, motor_id, kResetZeroCommand);
 }
 
-int Run(const std::vector<std::string> &arguments, hardware::DriverPort &port,
-        MaintenancePort &maintenance, std::ostream &out) {
-  g_stop.store(false);
+int RunWithConfig(const configuration::RuntimeConfig &config,
+                  const std::vector<std::string> &arguments,
+                  hardware::DriverPort &port, MaintenancePort &maintenance,
+                  std::ostream &out) {
   Arguments parsed;
   std::string error;
-  if (!Parse(arguments, &parsed, &error)) {
+  if (!Parse(arguments, false, &parsed, &error)) {
+    out << "irmv_maintenance: " << error << "\n";
+    PrintUsage(out);
+    return kExitUsage;
+  }
+  return Execute(config, parsed, port, maintenance, out);
+}
+
+int Run(const std::vector<std::string> &arguments, hardware::DriverPort &port,
+        MaintenancePort &maintenance, std::ostream &out) {
+  Arguments parsed;
+  std::string error;
+  if (!Parse(arguments, true, &parsed, &error)) {
     out << "irmv_maintenance: " << error << "\n";
     PrintUsage(out);
     return kExitUsage;
@@ -590,35 +1006,7 @@ int Run(const std::vector<std::string> &arguments, hardware::DriverPort &port,
         << "\n";
     return kExitFailure;
   }
-  if (!config.hardware) {
-    out << "irmv_maintenance: the configuration carries no hardware table\n";
-    return kExitFailure;
-  }
-
-  try {
-    if (parsed.command == "heartbeat-decode") {
-      return Heartbeat(config, parsed, port, out);
-    }
-    if (parsed.command == "motor-load-test") {
-      return LoadTest(config, parsed, false, port, out);
-    }
-    if (parsed.command == "motor-load-test-can1") {
-      return LoadTest(config, parsed, true, port, out);
-    }
-    if (parsed.command == "motor-zero-reset") {
-      return ZeroReset(config, parsed, false, port, maintenance, out);
-    }
-    if (parsed.command == "motor-zero-reset-single") {
-      return ZeroReset(config, parsed, true, port, maintenance, out);
-    }
-  } catch (const std::exception &exception) {
-    out << "irmv_maintenance: " << exception.what() << "\n";
-    return kExitFailure;
-  }
-
-  out << "irmv_maintenance: unknown subcommand " << parsed.command << "\n";
-  PrintUsage(out);
-  return kExitUsage;
+  return Execute(config, parsed, port, maintenance, out);
 }
 
 }  // namespace irmv::maintenance
