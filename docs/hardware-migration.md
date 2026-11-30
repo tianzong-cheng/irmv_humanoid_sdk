@@ -30,9 +30,11 @@ they are not copied into the build.
 
 ## The twelve axes (candidate wiring, to be confirmed on the bench)
 
-The legacy `DataManager` built two driver instances, one per bus. These are its
-candidate mappings; they are **not** a validated hardware table. Every row must
-be confirmed against the physical robot before a real configuration is written.
+This table captures the historical migration candidates from a two-bus
+deployment. The current legacy checkout differs in ankle IDs, ankle torque
+constants, left ankle roll direction and the adapter interface. Compare both sources in
+[`config/irmv_lower/`](../config/irmv_lower/); neither source replaces physical
+verification on the target machine.
 
 | Joint | Bus | `(bus, motor_id)` | Legacy direction | Reduction | Offset | Kt | Limits |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -50,14 +52,18 @@ be confirmed against the physical robot before a real configuration is written.
 | right_ankle_roll | can1 | can1, 19 | -1 | unverified | 0 | 2.2 | unverified |
 
 Bus options: vendor device type 41 (`USBCANFD_200U`), device index 0,
-arbitration 1 Mbit/s, data 5 Mbit/s, ISO CAN-FD on, termination off. These match
-the legacy constructors; they still need confirmation on the actual adapter.
+arbitration 1 Mbit/s, data 5 Mbit/s, ISO CAN-FD on, termination off. These
+are historical adapter candidates. The current legacy source uses Linux
+SocketCAN and does not establish vendor device index, ISO mode or termination.
+Verify the actual target adapter.
 
 Legacy motor strings (`MG6012E-i36`, `M10015E-i10`) are observations, not a
-source of numeric ratios: the legacy code passed `1/22.64` as a driver-level
-gear and `1` as the per-motor configuration gear, so it never encoded the model
-ratio per joint. The adapter now applies one motor/joint ratio from the
-configuration and never a second internal ratio.
+source of numeric ratios: the legacy code used `1/22.64` as the driver's default
+output gear and passed `+1` or `-1` as each motor's `MotorConfiguration.gear`
+(four axes `+1`, eight axes `-1`; the sign was the old direction convention, and
+there was no separate direction field). It never encoded the model ratio per
+joint. The adapter now applies one motor/joint ratio from the configuration and
+never a second internal ratio.
 
 ## Protocol and units
 
@@ -73,17 +79,20 @@ The heartbeat frame `0x7NN` (11 bytes minimum) is decoded as:
 
 The control frame is `0x400`, 64 bytes; byte 0 is the mode, and motor `N` at
 bytes `1 + (N-1)*2`. The torque encoding is the legacy current scale
-`tau / Kt / 3.3 * 0.002 * 65536 * 20`, clamped to `int16`. The repository does
-not contain a per-joint `Kt`; the legacy value 2.2 is the only one seen and it
-must be confirmed per motor model. Enable is `0x300` with `data[0]=0x01`;
-single-motor disable/reset are `id=motor_id` with `data[0]=0x00`/`0xFF`.
+`tau / Kt / 3.3 * 0.002 * 65536 * 20`, clamped to `int16`. Verify `Kt` per
+installed motor; values in legacy source are not calibration evidence.
+The pinned `RuntimeIo` submits enable as `id=motor_id` with `data[0]=0x01`.
+The SDK also uses `id=motor_id` for disable/reset (`0x00`/`0xFF`). Earlier
+migration notes listed `0x300` for enable. The pinned behaviour is not changed
+on the strength of that note: reconcile the discrepancy against the actual
+firmware specification and on-bus evidence before allowing Real writes.
 
-`RuntimeIo::Open` opens devices and starts reception only. Enable is a separate,
-per-motor command, and the initial zero torque frame is an explicit send. A
-read-only tool therefore transmits nothing. The vendor send call is synchronous
+`RuntimeIo::Open` opens devices and starts reception only. The explicit Real
+arming sequence and rollback are described in
+[Hardware configuration](hardware-config.md#device-ownership). The read-only
+maintenance diagnostic transmits nothing. The vendor send call is synchronous
 and has no documented worst-case bound; the bench item must measure it before a
-control-period claim is accepted. The old `motor_load_test_can1` used `0xF` and
-aliased 0x710..0x713 onto 1..3; that variant is not a reference.
+control-period claim is accepted.
 
 ## Missing facts and gates
 

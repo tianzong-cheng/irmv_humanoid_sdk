@@ -18,6 +18,10 @@ evidence in `.superpowers/phase4/<run>/`.
 
 ## Software verification
 
+The software results below are historical, for the baseline identified above.
+They do not verify the current install bundle, arming gate or maintenance
+restrictions, and none are hardware acceptance.
+
 | Check | Result | Evidence |
 | --- | --- | --- |
 | Configuration accepts a real pair and rejects partial/duplicate/non-finite mappings | PASS | `hardware_config_test` |
@@ -42,15 +46,34 @@ Each row needs: prerequisites, the exact SDK/driver/YIS/vendor SHAs, the
 configuration and model digest, steps, expected FSM/output, physical
 observation, log and raw evidence path, and PASS/FAIL/NOT RUN.
 
+### Before permitting Real writes
+
+`--arm-real` only permits the host to submit drive commands; it does not verify
+the physical setup. Obtain a signed per-unit configuration and verify the
+independent hardware e-stop, loss-of-command behaviour and mechanical support
+before the first energized test. Inspect the actual firmware/frame contract
+and reconcile both sources in [`config/irmv_lower/`](../config/irmv_lower/).
+Do not enable Real using the review files or a synthetic fixture.
+
+For stop evidence, record the SDK state/output, bus capture and independently
+observed drive response. Exercise hardware stop with the host unavailable;
+test the software stop and process shutdown separately, including no
+supervisor, a latched fault and a refused write. An exit request that leaves
+the runtime commanding damping is not a stopped machine. Verify startup
+rollback after partial enable and a refused zero submission; an unconfirmed
+rollback is not a safe physical state.
+
+### Recorded checks
+
 | # | Item | Status | Required evidence |
 | --- | --- | --- | --- |
 | 1 | Read-only identity: every axis name/bus/id/direction/unit/offset, 32-bit errors, frequency, IMU pose/units | NOT RUN | per-axis table signed by the operator |
 | 2 | Mechanical limits, hardware e-stop, firmware link-loss behaviour | NOT RUN | physical check and firmware documentation |
-| 3 | Offline zero calibration, one joint and the full set; unspecified motors unchanged; reboot pose check | NOT RUN | before/after fresh feedback, config offsets, reboot observation |
+| 3 | Isolated single-actuator calibration, including reboot pose check; coupled mechanisms use a separate verified procedure | NOT RUN | before/after fresh feedback, config offsets, reboot observation |
 | 4 | Boot, ZeroTorque, Damping on one axis then the full set; damping sign; output-side torque scaling and clamp | NOT RUN | tick log, measured torque/pose, worst send time |
 | 5 | Stop sending, unplug/replug, driver error, IMU loss/recovery; Fault output on the first failing tick | NOT RUN | injected or recorded device events, output sequence |
 | 6 | Standby→Damping→Initializing→Ready→Locomotion→Damping→Standby, local and external producer | NOT RUN | state log, gain continuity, physical observation |
-| 7 | E-stop/stop preemption, application exit keeps damping, supervisor timeout, Reset only to Standby/ZeroTorque, runtime restart does not resume motion | NOT RUN | logs from both processes |
+| 7 | Software stop, application exit, supervisor timeout, Reset only to Standby/ZeroTorque, runtime restart does not resume motion | NOT RUN | logs from both processes, observed damping vs. zero output, bus capture |
 | 8 | Recorder at the bench control rate for at least 10 minutes; seq/gaps and digests | NOT RUN | run index, reader output, config/model/gain digests |
 | 9 | At least 30 minutes of state switching; RSS/threads/fds, control overruns, slow log consumer | NOT RUN | `/proc` samples, run logs |
 

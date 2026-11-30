@@ -212,10 +212,15 @@ a second time.
 
 ## Device ownership
 
-Opening a device is not enabling it. `RuntimeIo::Open` only opens channels and
-starts reception; the runtime explicitly enables each configured motor and then
-sends an all-zero torque frame. `heartbeat-decode` never sends a frame at all,
-and the load test enables only its explicitly selected motors.
+Opening a device is not enabling it. `RuntimeIo::Open` opens channels and
+starts reception only. A Real run requires an operator's `--arm-real`; without
+it the runtime refuses startup before opening devices. On an authorized start,
+runtime services and signal handlers are set up before device initialization.
+The backend submits zero torque before enabling individual motors, then submits
+zero again. On a partial startup failure it attempts zero torque and per-motor
+disable under the device lease. These are host send results, not proof of
+drive state. `heartbeat-decode` never sends a frame; see the separate
+[isolated single-actuator bench workflow](maintenance.md) for writes.
 
 The vendor send is synchronous. Its worst-case wait is not documented by the
 vendor, so the control-period claim is a bench qualification item, not an

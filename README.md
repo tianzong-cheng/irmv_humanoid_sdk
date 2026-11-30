@@ -67,7 +67,10 @@ The `sim` package includes Studio but starts it only with `--web`; the
 `robot` package excludes Studio and simulation tooling by default. Viewer
 flags and unavailable features are rejected before starting the SDK. In
 simulation, `x` leaves the application while Ctrl-C requests whole-experiment
-shutdown. Starting a robot deployment does not automatically start motion.
+shutdown. The Real runtime requires an explicit `--arm-real`, also accepted by
+the installed launcher. It permits drive writes; it is not hardware approval.
+Use only a bench-approved deployment configuration and complete the
+[physical release gates](docs/bench-acceptance.md#before-permitting-real-writes).
 For live Studio, enable `telemetry.recorder.enabled` in the deployment config.
 Studio uses the configured recorder directory and prints its local URL.
 
@@ -131,27 +134,26 @@ deliverable API.
 Two different things, deliberately kept apart:
 
 * A **behaviour** is left when a deadline or an operator request takes the
-  machine out of the state it was in - a command timeout falls back from
-  `Tracking` to `Damping` keeping the session, a supervisor timeout revokes the
-  session and damping without authorization, a fault latches. The runtime keeps
-  running in every one of those cases.
+  machine out of the state it was in: a command timeout falls back from
+  `Tracking` to `Damping` and keeps the session; a supervisor timeout revokes
+  the session and can leave `Damping` active; a fault latches.
+  The runtime keeps running in every one of those cases.
 * A **shutdown** is the process ending. `SIGINT`/`SIGTERM` asks for it, and the
   runtime exits with code 0 only once it is in `ZeroTorque` *and* the torque
   write of the tick was accepted. From `Boot`, `Tracking` or damping without a
   session it requests the protocol stop it can request, reports why it is still
   running, and keeps controlling until the confirmation arrives; under a
   latched fault it refuses to leave at all (a Reset is required, an exit
-  request never clears a fault and never reports a clean stop). A hard kill is
-  always possible and always reported as such: it is not a clean shutdown.
+  request never clears a fault and never reports a clean stop). A forced process
+  termination is not a clean shutdown or evidence of stopped actuators.
 
 ### Backends
 
-The default build selects the fake backend; `deployment: fake_only` and
-`backend: fake` remain the shipped demo. A second pair, `deployment: real` and
-`backend: real`, is accepted only when the file also carries the hardware table
-described in `docs/hardware-config.md`, and only in a build configured with
-`-DIRMV_ENABLE_REAL_BACKEND=ON`; otherwise the runtime refuses to start before
-touching a device or DDS.
+The shipped demo selects `backend: fake` in its instance. A Real run requires
+the [hardware model and instance](docs/hardware-config.md),
+a build with `-DIRMV_ENABLE_REAL_BACKEND=ON`, and `--arm-real` at startup.
+The 12-axis data in [`config/irmv_lower/`](config/irmv_lower/) is for review,
+not a deployable Real configuration.
 
 ```bash
 cmake -S . -B build-real -DCMAKE_BUILD_TYPE=Debug \
@@ -161,22 +163,22 @@ cmake -S . -B build-real -DCMAKE_BUILD_TYPE=Debug \
 cmake --build build-real -j2
 ```
 
-The real build links the pinned driver submodules, takes an exclusive device
-lock before opening a device, and reports the complete 32-bit device error and
-the host send result. Opening a device sends no frame; enabling is explicit and
-per motor. The vendor send is synchronous and its worst-case wait must be
-measured on the bench before claiming a control-period bound. `Applied` still
-means the host send path accepted the output, never that a motor applied it. There is **no physical-execution
-evidence** yet: see `docs/hardware-migration.md`, `docs/maintenance.md` and
-`docs/bench-acceptance.md`.
+The Real build links the pinned drivers and takes an exclusive device lock
+before opening. Opening sends no frame; arming can enable motors and submit
+torque frames. The vendor send is synchronous and its worst-case wait must be
+measured on the bench before claiming a control-period bound. `Applied` means
+the host accepted the submission, not that a motor applied it. See the
+[firmware and hardware evidence gaps](docs/hardware-migration.md#missing-facts-and-gates)
+and the [bench acceptance record](docs/bench-acceptance.md).
 
 A runtime-only build (`-DIRMV_BUILD_APPLICATION=OFF`) builds `robot_runtime`
 without ONNX Runtime or the upper process. The maintenance program is built with
-`-DIRMV_BUILD_MAINTENANCE=ON` (requires the real backend). `tools/sdk_launch.py`
-starts the two processes and, unless `--stop-all` is given, leaves a runtime
-that outlives the application running. Before starting the application it
-prints the configured key bindings (`input.bindings`), so the operator sees the
-actual map even when a key is rebound.
+`-DIRMV_BUILD_MAINTENANCE=ON` (requires the real backend); writes are restricted
+to an [isolated single-actuator bench](docs/maintenance.md). `tools/sdk_launch.py`
+starts both processes, prints the configured key bindings before starting the
+application, and leaves a surviving runtime running by default. Its `--stop-all`
+sends `SIGTERM` after the application exits; that is a stop request, not an
+independent safety path or a guarantee the runtime can leave its current state.
 
 ## Run the application: the supervising upper process
 
@@ -304,13 +306,14 @@ and releasing the device is a separate, explicit operation.
 
 ### `ZeroTorque` is not a power cut
 
-`ZeroTorque` is a request for zero output torque: it is never a power-off, never
-a brake and never a physical guarantee. `space` is a **software** emergency stop
-that depends on this host and on the DDS link to the runtime; it is not a
-hardware emergency-stop circuit. `Applied` in a `Result` means the host send path
-accepted the request, never that a motor acknowledged or executed it. A lost
-host, a broken link or a killed process leaves the machine to the runtime's own
-watchdogs, which run independently of this process.
+`ZeroTorque` requests zero output torque: it is not power-off, a brake or
+proof of physical stop. The demo `space` binding latches a **software** stop
+and requests `Damping` when the lower state permits it. A lower fault keeps
+its own output rule, which can still command damping. The software stop needs
+the host and DDS link; a lost host or a blocked control loop cannot run the
+runtime watchdogs. Real deployment requires an independent hardware emergency
+stop, verified drive command-loss behaviour and a plan to support the robot
+when torque is removed. Host `Applied` is not motor acknowledgement.
 
 ### The initialization bound the operator has to respect
 
