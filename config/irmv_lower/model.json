@@ -1,0 +1,200 @@
+{
+  "schema_version": 1,
+  "model_id": "irmv-v3-lower",
+  "revision": "v3-sdk-2026-11-30",
+  "units": {
+    "position": "rad",
+    "velocity": "rad_s",
+    "torque": "Nm"
+  },
+  "joints": [
+    {
+      "name": "left_hip_pitch",
+      "position_min": -3.14,
+      "position_max": 3.14,
+      "velocity_limit": 15.707963267949,
+      "torque_limit": 50.0
+    },
+    {
+      "name": "left_hip_roll",
+      "position_min": -1.0,
+      "position_max": 3.14,
+      "velocity_limit": 15.707963267949,
+      "torque_limit": 50.0
+    },
+    {
+      "name": "left_hip_yaw",
+      "position_min": -1.15,
+      "position_max": 1.15,
+      "velocity_limit": 15.707963267949,
+      "torque_limit": 50.0
+    },
+    {
+      "name": "left_knee",
+      "position_min": -1.0,
+      "position_max": 3.14,
+      "velocity_limit": 15.707963267949,
+      "torque_limit": 50.0
+    },
+    {
+      "name": "left_ankle_pitch",
+      "position_min": -0.77,
+      "position_max": 0.77,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25.0
+    },
+    {
+      "name": "left_ankle_roll",
+      "position_min": -0.22,
+      "position_max": 0.22,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25.0
+    },
+    {
+      "name": "right_hip_pitch",
+      "position_min": -3.14,
+      "position_max": 3.14,
+      "velocity_limit": 15.707963267949,
+      "torque_limit": 50.0
+    },
+    {
+      "name": "right_hip_roll",
+      "position_min": -3.14,
+      "position_max": 1.0,
+      "velocity_limit": 15.707963267949,
+      "torque_limit": 50.0
+    },
+    {
+      "name": "right_hip_yaw",
+      "position_min": -1.15,
+      "position_max": 1.15,
+      "velocity_limit": 15.707963267949,
+      "torque_limit": 50.0
+    },
+    {
+      "name": "right_knee",
+      "position_min": -1.0,
+      "position_max": 3.14,
+      "velocity_limit": 15.707963267949,
+      "torque_limit": 50.0
+    },
+    {
+      "name": "right_ankle_pitch",
+      "position_min": -0.77,
+      "position_max": 0.77,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25.0
+    },
+    {
+      "name": "right_ankle_roll",
+      "position_min": -0.22,
+      "position_max": 0.22,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25.0
+    }
+  ],
+  "buses": [
+    {
+      "name": "can0",
+      "device_type": 41,
+      "arbitration_bps": 1000000,
+      "data_bps": 5000000,
+      "iso_mode": true,
+      "resistance_enabled": false
+    },
+    {
+      "name": "can1",
+      "device_type": 41,
+      "arbitration_bps": 1000000,
+      "data_bps": 5000000,
+      "iso_mode": true,
+      "resistance_enabled": false
+    }
+  ],
+  "actuators": {
+    "left_hip_pitch": {
+      "bus": "can0",
+      "motor_id": 1,
+      "direction": 1,
+      "reduction_ratio": 1.0,
+      "torque_constant": 2.2
+    },
+    "left_hip_roll": {
+      "bus": "can0",
+      "motor_id": 2,
+      "direction": 1,
+      "reduction_ratio": 1.0,
+      "torque_constant": 2.2
+    },
+    "left_hip_yaw": {
+      "bus": "can0",
+      "motor_id": 3,
+      "direction": -1,
+      "reduction_ratio": 1.0,
+      "torque_constant": 2.2
+    },
+    "left_knee": {
+      "bus": "can0",
+      "motor_id": 4,
+      "direction": 1,
+      "reduction_ratio": 1.0,
+      "torque_constant": 2.2
+    },
+    "left_ankle_pitch": {
+      "bus": "can0",
+      "motor_id": 5,
+      "direction": -1,
+      "reduction_ratio": 1.0,
+      "torque_constant": 0.45
+    },
+    "left_ankle_roll": {
+      "bus": "can0",
+      "motor_id": 6,
+      "direction": -1,
+      "reduction_ratio": 1.0,
+      "torque_constant": 0.45
+    },
+    "right_hip_pitch": {
+      "bus": "can1",
+      "motor_id": 7,
+      "direction": -1,
+      "reduction_ratio": 1.0,
+      "torque_constant": 2.2
+    },
+    "right_hip_roll": {
+      "bus": "can1",
+      "motor_id": 8,
+      "direction": 1,
+      "reduction_ratio": 1.0,
+      "torque_constant": 2.2
+    },
+    "right_hip_yaw": {
+      "bus": "can1",
+      "motor_id": 9,
+      "direction": -1,
+      "reduction_ratio": 1.0,
+      "torque_constant": 2.2
+    },
+    "right_knee": {
+      "bus": "can1",
+      "motor_id": 10,
+      "direction": -1,
+      "reduction_ratio": 1.0,
+      "torque_constant": 2.2
+    },
+    "right_ankle_pitch": {
+      "bus": "can1",
+      "motor_id": 11,
+      "direction": -1,
+      "reduction_ratio": 1.0,
+      "torque_constant": 0.45
+    },
+    "right_ankle_roll": {
+      "bus": "can1",
+      "motor_id": 12,
+      "direction": -1,
+      "reduction_ratio": 1.0,
+      "torque_constant": 0.45
+    }
+  }
+}

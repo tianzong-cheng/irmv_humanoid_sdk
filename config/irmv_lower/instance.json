@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "robot_model": "model.json",
+  "backend": "real",
+  "buses": {
+    "can0": {
+      "device_index": 0,
+      "channel": 0
+    },
+    "can1": {
+      "device_index": 0,
+      "channel": 1
+    }
+  },
+  "actuators": {
+    "left_hip_pitch": {"encoder_offset": 0.0},
+    "left_hip_roll": {"encoder_offset": 0.0},
+    "left_hip_yaw": {"encoder_offset": 0.0},
+    "left_knee": {"encoder_offset": 0.0},
+    "left_ankle_pitch": {"encoder_offset": 0.0},
+    "left_ankle_roll": {"encoder_offset": 0.0},
+    "right_hip_pitch": {"encoder_offset": 0.0},
+    "right_hip_roll": {"encoder_offset": 0.0},
+    "right_hip_yaw": {"encoder_offset": 0.0},
+    "right_knee": {"encoder_offset": 0.0},
+    "right_ankle_pitch": {"encoder_offset": 0.0},
+    "right_ankle_roll": {"encoder_offset": 0.0}
+  }
+}
