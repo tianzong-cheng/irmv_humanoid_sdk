@@ -233,7 +233,7 @@ target_link_libraries(
 add_test(NAME deployment_test COMMAND deployment_test)
 # The fixtures of the contract live in tests/support/deployment/ and are read
 # relative to the source directory, like the configuration tests read
-# config/sdk.json.
+# config/fake/run.json.
 set_tests_properties(
   deployment_test PROPERTIES LABELS core
   WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
@@ -630,8 +630,8 @@ add_test(
   COMMAND
     "${Python3_EXECUTABLE}"
     "${PROJECT_SOURCE_DIR}/tests/unit/config_schema_contract_test.py"
-    "${PROJECT_SOURCE_DIR}/config/sdk.schema.json"
-    "${PROJECT_SOURCE_DIR}/config/sdk.json"
+    "${PROJECT_SOURCE_DIR}/config/schema/run.json"
+    "${PROJECT_SOURCE_DIR}/config/fake/run.json"
 )
 set_tests_properties(config_schema_contract_test PROPERTIES LABELS core)
 
@@ -1815,11 +1815,8 @@ if(TARGET application)
     install(DIRECTORY tools/simulation DESTINATION "${CMAKE_INSTALL_BINDIR}"
       FILES_MATCHING PATTERN "*.py")
     install(FILES
-      config/simulation.example.json
-      config/simulation.example.robot-instance.json
-      config/simulation.example.robot-model.json
-      config/simulation-physical-profile.json
-      DESTINATION "${CMAKE_INSTALL_SYSCONFDIR}/irmv")
+      config/simulation/simulation.json
+      DESTINATION "${CMAKE_INSTALL_SYSCONFDIR}/irmv/simulation")
   endif()
   add_test(NAME simulation_launcher_test COMMAND "${Python3_EXECUTABLE}"
     "${PROJECT_SOURCE_DIR}/tests/integration/simulation_launcher_test.py" "${CMAKE_CURRENT_BINARY_DIR}")

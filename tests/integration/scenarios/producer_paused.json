@@ -3,7 +3,7 @@
   "description": "The producer is SIGSTOPped while its target is tracking: the command timeout returns the machine to Damping on the exact receive deadline and keeps the session; after SIGCONT a new authorization is needed before the runtime commands the target again.",
   "domain": 206,
   "runtime": {
-    "config": "config/sdk.json",
+    "config": "config/fake/run.json",
     "fake_scenario": "tests/support/fake_ramp.json",
     "output_trace": "trace_run%d.jsonl"
   },

@@ -12,10 +12,14 @@ struct RobotLayers {
   std::vector<ParallelAnkleConfig> parallel_ankles;
   JointArray velocity_limit{};
   JointArray torque_limit{};
+  std::string backend;
+  std::string deployment;
 };
 
-RobotLayers ReadRobotLayers(const Json &deployment,
-                            const std::filesystem::path &deployment_path,
-                            const std::string &backend);
+// Resolves run -> instance -> model (and, for Sim, the instance's simulation
+// document). The backend and deployment tokens are facts of the instance, not
+// of the run, so the returned layers carry the derived values.
+RobotLayers ReadRobotLayers(const Json &run,
+                            const std::filesystem::path &run_path);
 
 }  // namespace irmv::configuration::detail

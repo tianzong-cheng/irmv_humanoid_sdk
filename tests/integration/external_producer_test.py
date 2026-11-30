@@ -140,7 +140,7 @@ def run(application, runtime, producer_binary, source_root, work, failures, fail
     # identity they share.
     runs_directory = work / "runs"
     runs_directory.mkdir(parents=True, exist_ok=True)
-    document = json.loads((source_root / "config" / "sdk.json").read_text())
+    document = json.loads((source_root / "config" / "fake" / "run.json").read_text())
     document["telemetry"]["recorder"] = {
         "enabled": True,
         "sample_hz": 100,
@@ -148,7 +148,9 @@ def run(application, runtime, producer_binary, source_root, work, failures, fail
         "directory": str(runs_directory),
     }
     config_path = work / "sdk.json"
-    write_deployment(source_root / "config" / "sdk.json", config_path, document)
+    write_deployment(
+        source_root / "config" / "fake" / "run.json", config_path, document
+    )
 
     application_process = None
     runtime_process = subprocess.Popen(

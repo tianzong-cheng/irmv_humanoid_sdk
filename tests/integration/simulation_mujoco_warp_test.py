@@ -101,9 +101,7 @@ def lifecycle(build, config, scope="trained_policy"):
     config = Path(config).resolve()
     cfg = json.loads(config.read_text())
     layers = resolve_layers(config)
-    model_file = Path(layers.simulation["model_path"])
-    if not model_file.is_absolute():
-        model_file = layers.instance_path.parent / model_file
+    model_file = layers.simulation_model_path()
     joints = layers.joint_position_bounds()
     names = [joint["name"] for joint in joints]
     asset = json.loads(model_file.with_suffix(".manifest.json").read_text())

@@ -17,7 +17,7 @@ assert (
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tests/support/simulation"))
 from fake_engine import FakeEngine  # noqa: E402
-from launch_fixture import prepare  # noqa: E402
+from launch_fixture import prepare, update_simulation  # noqa: E402
 from simulation.main import Runner, load_bootstrap  # noqa: E402
 
 
@@ -32,7 +32,7 @@ def run(build, delay=0, worker_delay=False, stop_pending=False, rejected_handoff
         )
         cfg = json.loads(config.read_text())
         cfg["dds"]["domain"] = 223
-        cfg["simulation"]["socket_directory"] = str(d)
+        update_simulation(config, socket_directory=str(d))
         fixture = json.loads((d / "deployment.json").read_text())
         if worker_delay or stop_pending:
             import importlib.util

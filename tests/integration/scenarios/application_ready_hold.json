@@ -3,7 +3,7 @@
   "description": "The upper layer holds Ready for longer than every runtime deadline it could hide behind: the per-tick trace proves it kept publishing new target frames (advancing applied command sequence over a window far longer than command_us and source_state_us), the runtime never reported a target or source-state timeout, and it then stops cleanly from the ZeroTorque the upper layer asked for while it is still supervising. The application process, whose lower layer is gone by then, is killed: its exit path is application_unknown's subject, not this scenario's.",
   "domain": 214,
   "runtime": {
-    "config": "config/sdk.json",
+    "config": "config/fake/run.json",
     "fake_scenario": "tests/support/fake_scenario.json",
     "output_trace": "trace_run%d.jsonl"
   },

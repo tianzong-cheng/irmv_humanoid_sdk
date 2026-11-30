@@ -1,0 +1,380 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://irmv.example/schema/model-v1.json",
+  "title": "IRMV robot model",
+  "type": "object",
+  "additionalProperties": false,
+  "$comment": "Model layer of the three-layer configuration: one revision of a robot model, shared by every unit of that model. It owns the joint topology, the physical position/velocity/torque requirements, the parallel-ankle geometry, and the fixed Real hardware composition: bus definitions (without the per-unit device binding), motor assignments, installation direction, effective reduction ratio, torque constant and optional motor-model metadata. It never contains a serial number, per-unit calibration, bus device indices, an instance's encoded device/channel binding, or user gains. A joint list may carry both logical spaces of a parallel ankle (AB and PR); the run selects one space per pair and the loader, not this schema, filters the active layout in this list's order. parallel_ankles, buses, actuators and imu are Real-only; the loader refuses them on Fake and Sim instances. The loader additionally requires unique joint, bus and actuator names, position_min < position_max, positive limits, every pair's four names to be declared exactly once, finite geometry, a branch of exactly -1 or 1, a seed that closes on the configured branch within the actuator bounds, exact actuator coverage of the physical layout, every model bus bound by the instance, and an instance IMU whenever this model declares imu.",
+  "required": [
+    "schema_version",
+    "model_id",
+    "revision",
+    "units",
+    "joints"
+  ],
+  "dependentRequired": {
+    "buses": [
+      "actuators"
+    ],
+    "actuators": [
+      "buses"
+    ],
+    "imu": [
+      "buses",
+      "actuators"
+    ],
+    "parallel_ankles": [
+      "buses",
+      "actuators"
+    ]
+  },
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "model_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "$comment": "Stable model identifier, not a unit serial number."
+    },
+    "revision": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "$comment": "Revision of this model description; changing it changes the resolved configuration identity."
+    },
+    "units": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "position",
+        "velocity",
+        "torque"
+      ],
+      "properties": {
+        "position": {
+          "const": "rad"
+        },
+        "velocity": {
+          "const": "rad_s"
+        },
+        "torque": {
+          "const": "Nm"
+        }
+      },
+      "$comment": "All protocol quantities are joint-output side: rad, rad/s, N*m."
+    },
+    "joints": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 128,
+      "items": {
+        "$ref": "#/$defs/joint"
+      },
+      "$comment": "Physical requirements for a logical joint. A parallel pair declares both the AB actuator names and the PR output names. The run's runtime limits may narrow velocity_limit and torque_limit and its joint_position_limits may narrow [position_min, position_max]; none may widen them."
+    },
+    "parallel_ankles": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/parallelAnkle"
+      },
+      "$comment": "Real only and optional. Absent means every joint is driven independently; a present array must be nonempty."
+    },
+    "buses": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/bus"
+      },
+      "$comment": "Real only. One entry per physical CAN-FD channel this model uses. Bus names are model-local labels; the instance binds each name to the device_index and channel of one unit."
+    },
+    "actuators": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 64,
+      "propertyNames": {
+        "$ref": "#/$defs/jointName"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/actuator"
+      },
+      "$comment": "Real only. Keyed by the physical actuator logical name: an independent joint's own name, or a parallel pair's AB name. Values are the fixed hardware composition of that actuator; a unit's encoder zero is in the instance, never here."
+    },
+    "imu": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "baudrate"
+      ],
+      "properties": {
+        "baudrate": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295,
+          "$comment": "Serial baud rate of the model's IMU. The instance supplies the per-unit hardware_id; the loader requires both together."
+        }
+      },
+      "$comment": "Real only and optional."
+    }
+  },
+  "$defs": {
+    "jointName": {
+      "type": "string",
+      "format": "irmv-joint-name",
+      "minLength": 1,
+      "maxLength": 64,
+      "$comment": "The required irmv-joint-name format checker accepts exactly 1..64 UTF-8 encoded bytes; maxLength alone counts Unicode code points and is not sufficient."
+    },
+    "positiveNumber": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "joint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "position_min",
+        "position_max",
+        "velocity_limit",
+        "torque_limit"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/jointName"
+        },
+        "position_min": {
+          "type": "number",
+          "$comment": "rad; inclusive physical lower bound."
+        },
+        "position_max": {
+          "type": "number",
+          "$comment": "rad; inclusive physical upper bound."
+        },
+        "velocity_limit": {
+          "$ref": "#/$defs/positiveNumber",
+          "$comment": "rad/s; physical requirement, never exceeded by runtime.safety.joint_velocity_limits."
+        },
+        "torque_limit": {
+          "$ref": "#/$defs/positiveNumber",
+          "$comment": "N*m; physical requirement, never exceeded by runtime.safety.torque_limits."
+        }
+      },
+      "$comment": "For a PR axis the position bounds also define the allowed PR workspace. LoadConfig additionally requires position_min < position_max."
+    },
+    "vector3": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "number"
+      },
+      "$comment": "Three finite metres in the model's neutral ankle frame."
+    },
+    "rod": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pivot",
+        "crank_cos",
+        "crank_sin",
+        "foot_attachment",
+        "length",
+        "branch"
+      ],
+      "properties": {
+        "pivot": {
+          "$ref": "#/$defs/vector3",
+          "$comment": "Rod pivot in the foot frame, metres."
+        },
+        "crank_cos": {
+          "$ref": "#/$defs/vector3",
+          "$comment": "Metres; crank endpoint at actuator angle 0."
+        },
+        "crank_sin": {
+          "$ref": "#/$defs/vector3",
+          "$comment": "Metres; crank endpoint at actuator angle pi/2. Equal length and orthogonal to crank_cos, which the loader verifies."
+        },
+        "foot_attachment": {
+          "$ref": "#/$defs/vector3",
+          "$comment": "Foot-side rod attachment in the PR frame, metres."
+        },
+        "length": {
+          "$ref": "#/$defs/positiveNumber",
+          "$comment": "Rod length in metres."
+        },
+        "branch": {
+          "enum": [
+            -1,
+            1
+          ],
+          "$comment": "Physical assembly branch of the inverse solution."
+        }
+      }
+    },
+    "geometry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rods",
+        "roll_origin",
+        "seed"
+      ],
+      "properties": {
+        "rods": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "$ref": "#/$defs/rod"
+          },
+          "$comment": "One rod per physical actuator, in AB order."
+        },
+        "roll_origin": {
+          "$ref": "#/$defs/vector3",
+          "$comment": "Offset from the pitch pivot to the roll pivot before pitch, metres."
+        },
+        "seed": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "number"
+          },
+          "$comment": "Pitch, roll in rad; a working-region seed for the forward solution."
+        }
+      }
+    },
+    "parallelAnkle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "ab",
+        "pr",
+        "geometry"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/jointName",
+          "$comment": "Pair name, referenced by run.ankle_control_space and run.ankle_feedback_skew_us."
+        },
+        "ab": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/jointName"
+          },
+          "$comment": "The two actuator-space logical names, in rod order. Their names are also the physical actuator keys in this model's actuators object and in the instance's actuators object."
+        },
+        "pr": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/jointName"
+          },
+          "$comment": "Pitch, roll logical output names, in that order."
+        },
+        "geometry": {
+          "$ref": "#/$defs/geometry"
+        }
+      },
+      "$comment": "AB and PR must be named differently so a run can never select an ambiguous logical slot. LoadConfig requires all four names to appear in joints. The maximum receive-stamp skew is a run property (run.ankle_feedback_skew_us), not geometry."
+    },
+    "bus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "device_type",
+        "arbitration_bps",
+        "data_bps",
+        "iso_mode",
+        "resistance_enabled"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "device_type": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295,
+          "$comment": "Vendor device type constant; only the type the build was verified against is accepted at runtime."
+        },
+        "arbitration_bps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "data_bps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "iso_mode": {
+          "type": "boolean"
+        },
+        "resistance_enabled": {
+          "type": "boolean"
+        }
+      },
+      "$comment": "The unit's device_index and channel are supplied by instance.buses under this name."
+    },
+    "actuator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bus",
+        "motor_id",
+        "direction",
+        "reduction_ratio",
+        "torque_constant"
+      ],
+      "properties": {
+        "bus": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "$comment": "Name of a bus declared in this model."
+        },
+        "motor_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 31
+        },
+        "direction": {
+          "enum": [
+            -1,
+            1
+          ],
+          "$comment": "Sign applied exactly once by the driver adapter."
+        },
+        "reduction_ratio": {
+          "$ref": "#/$defs/positiveNumber",
+          "$comment": "Motor side / joint side; positive. Never apply a second internal ratio."
+        },
+        "torque_constant": {
+          "$ref": "#/$defs/positiveNumber",
+          "$comment": "N*m/A at the motor, positive."
+        },
+        "motor_model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "$comment": "Optional motor model label recorded for provenance; metadata only, never a conversion input."
+        }
+      },
+      "$comment": "Encoder offset is a per-unit calibration in instance.actuators, in rotor-side rad."
+    }
+  }
+}

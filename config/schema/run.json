@@ -1,14 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://irmv.example/schema/runtime-sdk-v1.json",
-  "title": "IRMV runtime configuration (fake, real and simulation backends)",
+  "$id": "https://irmv.example/schema/run-v1.json",
+  "title": "IRMV run configuration",
   "type": "object",
-  "$comment": "Deployment layer of the three-layer configuration. robot_instance names the robot-instance document, which in turn names the robot-model document; relative paths resolve against the directory of the declaring file. LoadConfig resolves all three layers once and rejects the legacy single-file robot object. Cross-file rules that a single JSON Schema cannot express are enforced by LoadConfig: the instance backend matches this backend and deployment, the active logical layout comes from the model and ankle_control_space, joint_position_limits narrow but never widen the model position bounds, runtime joint_velocity_limits and torque_limits narrow the model limits, every active logical name is complete and unique, and only Real may select a parallel ankle pair. Conforming validation MUST evaluate the irmv-joint-name format as a nonempty string whose UTF-8 encoding is at most 64 bytes; validators that ignore format annotations do not implement this contract. LoadApplicationConfig enforces joint-map completeness for the application sections, position limits, gain sign rules, trajectory and supervision ordering, and the input binding reservation; the $comments below state the units and the rules the schema cannot express.",
-  "not": {"required": ["robot"]},
+  "additionalProperties": false,
+  "$comment": "Run layer of the three-layer configuration. robot_instance names the robot-instance document, which in turn names the robot-model document; relative paths resolve against the directory of the declaring file. This layer never declares the backend or a simulation section: the instance owns both. LoadConfig derives the backend and deployment kind from the instance, resolves all three layers once, and rejects the legacy single-file robot object. Cross-file rules that a single JSON Schema cannot express are enforced by LoadConfig: the active logical layout comes from the model and ankle_control_space, joint_position_limits narrow but never widen the model position bounds, runtime joint_velocity_limits and torque_limits narrow the model limits, every active logical name is complete and unique, ankle_control_space names exactly the model's parallel ankles, ankle_feedback_skew_us names exactly those pairs with positive values, and only Real may select a parallel pair.",
   "required": [
     "schema_version",
-    "deployment",
-    "backend",
     "robot_instance",
     "runtime",
     "application",
@@ -20,26 +18,12 @@
     "schema_version": {
       "const": 1
     },
-    "deployment": {
-      "enum": [
-        "fake_only",
-        "real",
-        "simulation"
-      ]
-    },
-    "backend": {
-      "enum": [
-        "fake",
-        "real",
-        "sim"
-      ]
-    },
     "robot_instance": {
       "type": "string",
       "minLength": 1,
       "maxLength": 4096,
       "pattern": "^[^\\u0000]+$",
-      "$comment": "Path of the robot-instance document. Relative paths resolve against the directory of this deployment file. The loader hashes the resolved instance, model and deployment data, not the reference path."
+      "$comment": "Path of the robot-instance document. Relative paths resolve against the directory of this run file. The loader hashes the resolved instance, model and run data, not the reference path."
     },
     "joint_position_limits": {
       "type": "object",
@@ -79,7 +63,18 @@
           "pr"
         ]
       },
-      "$comment": "Pair name (from the model's parallel_ankles) to the deployment's control coordinate: ab is the calibrated actuator output space, pr is pitch/roll. Optional and empty only when the model has no parallel ankle pair; a pair without an entry is an error, never an implicit default. LoadConfig refuses a pair name the model does not declare, refuses any entry when the instance backend is not real, and requires both logical axes of the chosen space to resolve to distinct names."
+      "$comment": "Pair name (from the model's parallel_ankles) to the run's control coordinate: ab is the calibrated actuator output space, pr is pitch/roll. Optional and empty only when the model has no parallel ankle pair; a pair without an entry is an error, never an implicit default. LoadConfig refuses a pair name the model does not declare, refuses any entry when the instance backend is not real, and requires both logical axes of the chosen space to resolve to distinct names."
+    },
+    "ankle_feedback_skew_us": {
+      "type": "object",
+      "maxProperties": 32,
+      "propertyNames": {
+        "$ref": "#/$defs/jointName"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/positiveTimeUs"
+      },
+      "$comment": "Pair name (from the model's parallel_ankles) to the maximum receive-stamp skew in microseconds between the two actuator samples that may form one valid pair. Required when the model declares parallel ankles, with exactly one entry per pair; omitted or empty when the model has none. This is a run timing property, not geometry or encoder calibration."
     },
     "runtime": {
       "type": "object",
@@ -499,7 +494,7 @@
               "$comment": "Where one directory per run is created; null means the log directory of the same document. The recorder never creates a path it was not told to use."
             }
           },
-          "$comment": "The run recorder's own section. It is optional: a document without it describes a deployment that does not record, with the defaults sample_hz 100, queue_capacity 256 and the log directory of the same document, so an absent section and an explicit enabled=false are the same deployment."
+          "$comment": "The run recorder's own section. It is optional: a document without it describes a run that does not record, with the defaults sample_hz 100, queue_capacity 256 and the log directory of the same document, so an absent section and an explicit enabled=false are the same run."
         }
       }
     },
@@ -520,77 +515,6 @@
           "minLength": 1
         }
       }
-    },
-    "simulation": {
-      "type": "object",
-      "required": [
-        "socket_directory",
-        "engine",
-        "engine_sha256",
-        "physics_dt_us",
-        "initial_base_position",
-        "initial_base_quaternion",
-        "initial_joint_position"
-      ],
-      "properties": {
-        "socket_directory": {
-          "type": "string",
-          "minLength": 1,
-          "pattern": "^/[^\\u0000]*$",
-          "maxLength": 80,
-          "$comment": "Loader additionally limits UTF-8 byte length to 80 for Unix socket endpoint suffixes."
-        },
-        "engine": {
-          "const": "mujoco_warp"
-        },
-        "engine_sha256": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "physics_dt_us": {
-          "$ref": "#/$defs/positiveTimeUs"
-        },
-        "host_startup_timeout_us": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 3600000000,
-          "default": 120000000
-        },
-        "host_phase_timeout_us": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 3600000000,
-          "default": 30000000
-        },
-        "initial_base_position": {
-          "type": "array",
-          "minItems": 3,
-          "maxItems": 3,
-          "items": {
-            "type": "number"
-          }
-        },
-        "initial_base_quaternion": {
-          "type": "array",
-          "minItems": 4,
-          "maxItems": 4,
-          "items": {
-            "type": "number"
-          }
-        },
-        "initial_joint_position": {
-          "type": "object",
-          "minProperties": 1,
-          "propertyNames": {
-            "$ref": "#/$defs/jointName"
-          },
-          "additionalProperties": {
-            "type": "number"
-          }
-        }
-      },
-      "additionalProperties": false,
-      "$comment": "Runtime launch half of the simulation configuration. The MuJoCo model path, its asset digest, body/site/weld names and engine joint/actuator mapping belong to the robot-instance document, because they describe the physical asset, not this run. LoadConfig additionally requires finite poses, a unit wxyz quaternion (squared norm tolerance 1e-6), initial joints within limits, integral control microseconds, and physics_dt_us dividing the control period. engine_sha256 identifies the engine environment. LoadApplicationConfig requires periodic supervision to be integral control periods; ValidateSimulationPolicy validates the selected local source and ONNX-owned policy period after model loading."
     }
   },
   "$defs": {
@@ -634,7 +558,7 @@
       "additionalProperties": {
         "type": "number"
       },
-      "$comment": "rad; the deployment's active logical slots, in their runtime order. LoadApplicationConfig requires the keys to cover them exactly and every value to lie within that joint's resolved [position_min, position_max]."
+      "$comment": "rad; the run's active logical slots, in their runtime order. LoadApplicationConfig requires the keys to cover them exactly and every value to lie within that joint's resolved [position_min, position_max]."
     },
     "policyOverrideSet": {
       "type": "object",
@@ -696,7 +620,7 @@
           }
         }
       },
-      "$comment": "LoadApplicationConfig requires the keys to cover the deployment's active logical joints exactly."
+      "$comment": "LoadApplicationConfig requires the keys to cover the run's active logical joints exactly."
     },
     "keyByte": {
       "type": "string",
@@ -705,77 +629,5 @@
       "pattern": "^[^ ]$",
       "$comment": "One character, never the reserved space byte. maxLength counts code points; LoadApplicationConfig additionally requires exactly one UTF-8 byte."
     }
-  },
-  "allOf": [
-    {
-      "if": {
-        "properties": {
-          "deployment": {
-            "const": "fake_only"
-          }
-        },
-        "required": [
-          "deployment"
-        ]
-      },
-      "then": {
-        "properties": {
-          "backend": {
-            "const": "fake"
-          }
-        },
-        "not": {
-          "required": [
-            "simulation"
-          ]
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "deployment": {
-            "const": "real"
-          }
-        },
-        "required": [
-          "deployment"
-        ]
-      },
-      "then": {
-        "properties": {
-          "backend": {
-            "const": "real"
-          }
-        },
-        "not": {
-          "required": [
-            "simulation"
-          ]
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "deployment": {
-            "const": "simulation"
-          }
-        },
-        "required": [
-          "deployment"
-        ]
-      },
-      "then": {
-        "properties": {
-          "backend": {
-            "const": "sim"
-          }
-        },
-        "required": [
-          "simulation"
-        ]
-      }
-    }
-  ]
+  }
 }

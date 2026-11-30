@@ -342,8 +342,8 @@ def write_fake_deployment(directory: Path, config_path: Path, domain: int) -> No
         value = next(iter(mapping.values()))
         return {name: value for name in joints}
 
-    config["deployment"] = "fake_only"
-    config["backend"] = "fake"
+    config.pop("deployment", None)
+    config.pop("backend", None)
     config.pop("simulation", None)
     config.pop("joint_position_limits", None)
     config.pop("ankle_control_space", None)
@@ -388,17 +388,17 @@ def write_fake_deployment(directory: Path, config_path: Path, domain: int) -> No
     }
     instance = {
         "schema_version": 1,
-        "robot_model": "robot-model.json",
+        "robot_model": "model.json",
         "backend": "fake",
     }
-    config["robot_instance"] = "robot-instance.json"
-    (directory / "robot-model.json").write_text(
+    config["robot_instance"] = "instance.json"
+    (directory / "model.json").write_text(
         json.dumps(model, indent=2) + "\n", encoding="utf-8"
     )
-    (directory / "robot-instance.json").write_text(
+    (directory / "instance.json").write_text(
         json.dumps(instance, indent=2) + "\n", encoding="utf-8"
     )
-    (directory / "sdk.json").write_text(
+    (directory / "run.json").write_text(
         json.dumps(config, indent=2) + "\n", encoding="utf-8"
     )
 

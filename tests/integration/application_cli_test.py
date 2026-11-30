@@ -313,10 +313,12 @@ def failure_report(name, process, detail):
 
 def build_workspace(source_dir):
     workspace = Path(tempfile.mkdtemp(prefix="application_cli_"))
-    config = json.loads((source_dir / "config/sdk.json").read_text("utf-8"))
+    config = json.loads((source_dir / "config/fake/run.json").read_text("utf-8"))
     config["telemetry"]["directory"] = str(workspace / "logs")
     config["dds"]["domain"] = CONFIG_DOMAIN
-    write_deployment(source_dir / "config/sdk.json", workspace / "config.json", config)
+    write_deployment(
+        source_dir / "config/fake/run.json", workspace / "config.json", config
+    )
     (workspace / "malformed.json").write_text(
         '{"schema_version": 1, "backend": "fake"', "utf-8"
     )

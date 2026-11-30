@@ -50,18 +50,17 @@ empty prefix for each package: CMake install does not remove files left by
 another preset. These commands use the standard `bin`, `etc`, `lib` and
 `share` layout.
 
-Provision `etc/irmv/deployment-sdk.json` for `sim` or `robot`. It references a
-robot instance, which references a robot model. Keep all three files and the
-referenced assets available; paths to the instance and model resolve relative
-to the file declaring each reference. The development build defaults to the
-shipped Fake `etc/irmv/sdk.json`. The old inline `robot` format is not accepted.
+Provision `etc/irmv/run.json` for `sim` or `robot`. It references a
+robot instance, which references a robot model and, for Sim, `simulation.json`.
+Relative paths resolve against the file declaring each reference. The
+development build defaults to the shipped Fake `etc/irmv/fake/run.json`.
 See [simulation preparation](docs/simulation.md) or
 [hardware configuration](docs/hardware-config.md).
 
 ```sh
 /path/to/sim-sdk/bin/irmv-sdk                 # default deployment
 /path/to/sim-sdk/bin/irmv-sdk --web --viewer  # local Studio and native viewer
-/path/to/sim-sdk/bin/irmv-sdk --config /path/to/sdk.json --domain 3
+/path/to/sim-sdk/bin/irmv-sdk --config /path/to/run.json --domain 3
 ```
 
 The `sim` package includes Studio but starts it only with `--web`; the
@@ -79,7 +78,7 @@ domain 1 on interface `lo`, and logging into the relative `logs/` directory of
 the process working directory:
 
 ```bash
-build/robot_runtime --config config/sdk.json
+build/robot_runtime --config config/fake/run.json
 ```
 
 ```text
@@ -87,7 +86,7 @@ usage: robot_runtime --config PATH [--domain N] [--fake-scenario PATH] [--output
 ```
 
 * `--config PATH` is mandatory. The file is validated by the loader's own
-  checks - `config/sdk.schema.json` documents them and a contract test keeps the
+  checks - `config/schema/run.json` documents them and a contract test keeps the
   two in step, but the schema file itself is not consulted at runtime. In the
   default build `backend` must be `fake`, and a configuration that selects
   `real` is refused before any device, DDS or log directory is touched.
@@ -188,8 +187,8 @@ upper one is gone. Start the runtime first, then the application, on the same
 domain and with the same configuration file:
 
 ```bash
-build/robot_runtime --config config/sdk.json --domain 3
-build/application  --config config/sdk.json --domain 3
+build/robot_runtime --config config/fake/run.json --domain 3
+build/application  --config config/fake/run.json --domain 3
 ```
 
 ```text
@@ -407,11 +406,11 @@ endpoints and their QoS are frozen in `docs/runtime-protocol.md`.
 
 ```bash
 # one shell: the runtime, as always
-robot_runtime --config config/sdk.json --domain 1
+robot_runtime --config config/fake/run.json --domain 1
 # a second shell: the application, with the producer source
-application --config config/sdk.json --domain 1 --locomotion-source external
+application --config config/fake/run.json --domain 1 --locomotion-source external
 # a third shell: the example producer, installed next to the two processes
-external_producer --config config/sdk.json --domain 1 --rate 50
+external_producer --config config/fake/run.json --domain 1 --rate 50
 ```
 
 Then the documented path: `d` (Damping), `i` (Initialize) to `Ready`, and `l`.
@@ -559,9 +558,9 @@ machine and run from any working directory:
 <prefix>/bin/read_record                        the recorded-run reader
 <prefix>/bin/verify_policy_sample               the policy reference tool
 <prefix>/bin/irmv_maintenance                   the bench tool, when built
-<prefix>/etc/irmv/sdk.json                      the default Fake deployment
-<prefix>/etc/irmv/robot-{instance,model}-fake.json
-<prefix>/etc/irmv/{sdk,robot-instance,robot-model}.schema.json
+<prefix>/etc/irmv/fake/run.json                      the default Fake deployment
+<prefix>/etc/irmv/fake/{instance,model}.json
+<prefix>/etc/irmv/schema/                       the configuration schemas
 <prefix>/lib/libddscxx.so*, libddsc.so*         the DDS libraries, when they
                                                 are not provided system-wide
 <prefix>/lib/libonnxruntime.so*                 the inference runtime, when the
@@ -582,11 +581,11 @@ entry.
 ```bash
 mkdir -p /tmp/run && cd /tmp/run
 /tmp/irmv-sdk-stage/bin/robot_runtime \
-    --config /tmp/irmv-sdk-stage/etc/irmv/sdk.json --domain 227
+    --config /tmp/irmv-sdk-stage/etc/irmv/fake/run.json --domain 227
 # ... BootCompleted {from="Boot" to="ZeroTorque"} ...
 # In a second shell, the same staged configuration and the same domain:
 /tmp/irmv-sdk-stage/bin/application \
-    --config /tmp/irmv-sdk-stage/etc/irmv/sdk.json --domain 227
+    --config /tmp/irmv-sdk-stage/etc/irmv/fake/run.json --domain 227
 # [application] behavior=Standby runtime=ZeroTorque output=ZeroTorque ...
 # Ctrl-C in *this* shell (the application's): the upper process exits through
 # its ordered stop, and the runtime in the other shell is not touched:

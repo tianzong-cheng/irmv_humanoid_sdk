@@ -62,7 +62,7 @@ using irmv::transport::ChannelKind;
 using irmv::transport::DdsTransport;
 using irmv::transport::EndpointQos;
 
-constexpr const char *kFixtureConfigPath = "config/sdk.json";
+constexpr const char *kFixtureConfigPath = "config/fake/run.json";
 
 // Domains stay below 230: the default RTPS port mapping overflows above that.
 // The base of this test's own band (100..109, four attempts): every test class

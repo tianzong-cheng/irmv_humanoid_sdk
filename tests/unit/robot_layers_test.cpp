@@ -26,9 +26,8 @@ int main() {
     out << value;
     if (!out) throw std::runtime_error("could not write test fixture");
   };
-  Json deployment = Json::parse(std::ifstream("config/sdk.json"));
-  deployment.erase("robot");
-  deployment["robot_instance"] = "instance.json";
+  Json run = Json::parse(std::ifstream("config/fake/run.json"));
+  run["robot_instance"] = "instance.json";
   Json instance = {{"schema_version", 1},
                    {"robot_model", "model.json"},
                    {"backend", "fake"}};
@@ -45,62 +44,69 @@ int main() {
                                {"velocity_limit", 12},
                                {"torque_limit", 25}});
   }
-  deployment["joint_position_limits"] = {
-      {"test_left", {{"min", -1}, {"max", 1}}}};
+  run["joint_position_limits"] = {{"test_left", {{"min", -1}, {"max", 1}}}};
   write("instance.json", instance);
   write("model.json", model);
-  write("deployment.json", deployment);
-  const auto config = LoadConfig(root / "deployment.json");
+  write("run.json", run);
+  const auto config = LoadConfig(root / "run.json");
   CHECK(config.position_min[0] == -1);
   CHECK(config.position_min[1] == -3);
   fs::rename(root / "model.json", root / "moved.json");
   instance["robot_model"] = "moved.json";
   write("instance.json", instance);
-  CHECK(LoadConfig(root / "deployment.json").config_id == config.config_id);
+  CHECK(LoadConfig(root / "run.json").config_id == config.config_id);
   model["joints"][0]["position_min"] = -3.0;
   write("moved.json", model);
-  CHECK(LoadConfig(root / "deployment.json").config_id == config.config_id);
+  CHECK(LoadConfig(root / "run.json").config_id == config.config_id);
   fs::create_directory(root / "link");
   fs::create_symlink("../instance.json", root / "link/unit.json");
-  fs::create_symlink("../deployment.json", root / "link/profile.json");
-  deployment["robot_instance"] = "link/unit.json";
-  write("deployment.json", deployment);
+  fs::create_symlink("../run.json", root / "link/profile.json");
+  run["robot_instance"] = "link/unit.json";
+  write("run.json", run);
   CHECK(LoadConfig(root / "link/profile.json").config_id == config.config_id);
   model["joints"][0]["torque_limit"] = 26;
   write("moved.json", model);
-  CHECK(LoadConfig(root / "deployment.json").config_id != config.config_id);
+  CHECK(LoadConfig(root / "run.json").config_id != config.config_id);
   const auto rejects = [&] {
-    write("deployment.json", deployment);
+    write("run.json", run);
     try {
-      (void)LoadConfig(root / "deployment.json");
+      (void)LoadConfig(root / "run.json");
       return false;
     } catch (const ConfigError &) {
       return true;
     }
   };
-  deployment["joint_position_limits"]["test_left"]["max"] = 4;
+  run["joint_position_limits"]["test_left"]["max"] = 4;
   CHECK(rejects());
-  deployment.erase("joint_position_limits");
-  deployment["robot"] = Json::object();
+  run.erase("joint_position_limits");
+  run["robot"] = Json::object();
   CHECK(rejects());
 
-  deployment.erase("robot");
-  deployment["backend"] = deployment["deployment"] = "real";
-  deployment["ankle_control_space"] = {{"ankle", "pr"}};
+  // A Real unit resolves its wiring and calibration from the model, and its
+  // per-unit device bindings and encoder offsets from the instance. The pair
+  // timing the mechanism must agree on lives on the run, keyed by pair name.
+  run.erase("robot");
+  run["ankle_control_space"] = {{"ankle", "pr"}};
+  run["ankle_feedback_skew_us"] = {{"ankle", 1000}};
   instance["backend"] = "real";
-  instance["buses"] = {{{"name", "can0"},
-                        {"device_type", 41},
-                        {"device_index", 0},
-                        {"channel", 0},
-                        {"arbitration_bps", 1000000},
-                        {"data_bps", 5000000},
-                        {"iso_mode", true},
-                        {"resistance_enabled", false}}};
+  instance["buses"] = {{"can0", {{"device_index", 0}, {"channel", 0}}}};
+  instance["actuators"] = Json::object();
+  model["buses"] = {{{"name", "can0"},
+                     {"device_type", 41},
+                     {"arbitration_bps", 1000000},
+                     {"data_bps", 5000000},
+                     {"iso_mode", true},
+                     {"resistance_enabled", false}}};
+  model["actuators"] = Json::object();
+  int motor_id = 0;
   for (const auto *name : {"motor_a", "motor_b"}) {
-    const int id = instance.contains("actuators") ? 2 : 1;
-    instance["actuators"][name] = {
-        {"bus", "can0"},        {"motor_id", id},      {"direction", 1},
-        {"reduction_ratio", 1}, {"encoder_offset", 0}, {"torque_constant", 1}};
+    ++motor_id;
+    model["actuators"][name] = {{"bus", "can0"},
+                                {"motor_id", motor_id},
+                                {"direction", 1},
+                                {"reduction_ratio", 1},
+                                {"torque_constant", 1}};
+    instance["actuators"][name] = {{"encoder_offset", 0}};
     auto joint = model["joints"][0];
     joint["name"] = name;
     model["joints"].push_back(std::move(joint));
@@ -118,13 +124,12 @@ int main() {
       {{"name", "ankle"},
        {"ab", {"motor_a", "motor_b"}},
        {"pr", {"test_right", "test_left"}},
-       {"max_feedback_skew_us", 1000},
        {"geometry",
         {{"rods", rods}, {"roll_origin", {0, 0, 0}}, {"seed", {0, 0}}}}}};
   write("instance.json", instance);
   write("moved.json", model);
-  write("deployment.json", deployment);
-  const auto real = LoadConfig(root / "deployment.json");
+  write("run.json", run);
+  const auto real = LoadConfig(root / "run.json");
   CHECK(real.hardware);
   CHECK(real.joint_names[0] == "test_left");
   CHECK(real.hardware->joints[0].name == "motor_b");
@@ -132,9 +137,52 @@ int main() {
   CHECK(real.hardware->parallel_ankles[0].pitch_roll);
   CHECK(real.hardware->parallel_ankles[0].slots[0] == 1);
   CHECK(real.hardware->parallel_ankles[0].slots[1] == 0);
+  CHECK(real.hardware->parallel_ankles[0].max_feedback_skew_us == 1000);
+  run["ankle_feedback_skew_us"]["ankle"] = 2000;
+  write("run.json", run);
+  CHECK(LoadConfig(root / "run.json").config_id != real.config_id);
+  run["ankle_feedback_skew_us"]["ankle"] = 1000;
   instance["actuators"]["motor_a"]["encoder_offset"] = 0.1;
   write("instance.json", instance);
-  CHECK(LoadConfig(root / "deployment.json").config_id != real.config_id);
-  deployment.erase("ankle_control_space");
+  CHECK(LoadConfig(root / "run.json").config_id != real.config_id);
+  instance["actuators"]["motor_a"]["encoder_offset"] = 0;
+  write("instance.json", instance);
+
+  // The pair timing map is required exactly when the model declares pairs.
+  run.erase("ankle_feedback_skew_us");
   CHECK(rejects());
+  run["ankle_feedback_skew_us"] = {{"ankle", 1000}, {"extra", 1000}};
+  CHECK(rejects());
+  run["ankle_feedback_skew_us"] = {{"ankle", 1000}};
+  run["ankle_feedback_skew_us"]["ankle"] = 0;
+  CHECK(rejects());
+  run["ankle_feedback_skew_us"]["ankle"] = 1000;
+  run.erase("ankle_control_space");
+  CHECK(rejects());
+  run["ankle_control_space"] = {{"ankle", "pr"}};
+  run.erase("ankle_feedback_skew_us");
+  run["ankle_feedback_skew_us"] = {{"ankle", 1000}};
+  // A Fake run that carries the pair timing map would accept a field with no
+  // meaning; the map is tied to the declared pairs.
+  Json fake_run = run;
+  fake_run.erase("ankle_control_space");
+  fake_run.erase("ankle_feedback_skew_us");
+  fake_run["ankle_feedback_skew_us"] = {{"ankle", 1000}};
+  write("run.json", fake_run);
+  Json fake_instance = instance;
+  fake_instance["backend"] = "fake";
+  fake_instance.erase("buses");
+  fake_instance.erase("actuators");
+  write("instance.json", fake_instance);
+  Json fake_model = model;
+  fake_model.erase("parallel_ankles");
+  fake_model.erase("buses");
+  fake_model.erase("actuators");
+  write("moved.json", fake_model);
+  try {
+    static_cast<void>(LoadConfig(root / "run.json"));
+    CHECK(false);
+  } catch (const ConfigError &error) {
+    CHECK(error.field_path() == "ankle_feedback_skew_us");
+  }
 }

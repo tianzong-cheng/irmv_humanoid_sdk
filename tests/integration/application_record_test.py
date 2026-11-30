@@ -110,7 +110,7 @@ def run(
     # digest they publish.
     runs_directory = work / "runs"
     runs_directory.mkdir(parents=True, exist_ok=True)
-    document = json.loads((source_root / "config" / "sdk.json").read_text())
+    document = json.loads((source_root / "config" / "fake" / "run.json").read_text())
     document["telemetry"]["recorder"] = {
         "enabled": True,
         "sample_hz": 100,
@@ -118,7 +118,9 @@ def run(
         "directory": str(runs_directory),
     }
     config_path = work / "sdk.json"
-    write_deployment(source_root / "config" / "sdk.json", config_path, document)
+    write_deployment(
+        source_root / "config" / "fake" / "run.json", config_path, document
+    )
 
     application_log = work / "application.log"
     runtime_log = work / "runtime.log"

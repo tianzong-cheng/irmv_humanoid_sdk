@@ -3,7 +3,7 @@
   "description": "A jammed stderr pipe must not turn the safe exit into an unbounded wait, and it must not stop the runtime from stopping itself. The log consumer is never released and the log volume first fills the pipe, so the logger is parked inside its sink when SIGTERM arrives while the machine is in Tracking on a live supervision session - the runtime's own guarded stop is the only thing that can still bring it to ZeroTorque, and the diagnostic that reports the wait is dropped by the full pipe. The run has to leave with exit 0 inside the bound without the reader ever resuming, close its output trace completely and keep its control deadlines.",
   "domain": 211,
   "runtime": {
-    "config": "config/sdk.json",
+    "config": "config/fake/run.json",
     "fake_scenario": "tests/support/fake_ramp.json",
     "output_trace": "trace_run%d.jsonl",
     "config_overrides": {

@@ -3,7 +3,7 @@
   "description": "Boot -> ZeroTorque -> Damping -> Tracking -> Damping -> ZeroTorque round trip over real DDS, confirmed in both arrival orders, with the per-tick output acceptance of the 50 Hz producer against the 500 Hz control loop.",
   "domain": 201,
   "runtime": {
-    "config": "config/sdk.json",
+    "config": "config/fake/run.json",
     "fake_scenario": "tests/support/fake_ramp.json",
     "output_trace": "trace_run%d.jsonl"
   },

@@ -54,7 +54,7 @@ Id MakeId(std::uint8_t seed) {
 
 const ApplicationConfig &Config() {
   static const ApplicationConfig config =
-      LoadApplicationConfig("config/sdk.json");
+      LoadApplicationConfig("config/fake/run.json");
   return config;
 }
 

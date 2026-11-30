@@ -412,7 +412,8 @@ int TransportRoundTrip() {
   irmv::configuration::ConfigOverrides overrides;
   overrides.dds_domain = domain;
   const irmv::configuration::ApplicationConfig config =
-      irmv::configuration::LoadApplicationConfig("config/sdk.json", overrides);
+      irmv::configuration::LoadApplicationConfig("config/fake/run.json",
+                                                 overrides);
 
   dds::domain::DomainParticipant peer_participant(
       domain, dds::domain::qos::DomainParticipantQos(), nullptr,

@@ -599,7 +599,7 @@ def _evaluate(m, report):
     ).hexdigest()
     if (
         current != b.engine_digest.hex()
-        or cfg["simulation"]["engine_sha256"] != current
+        or layers.simulation.get("engine_sha256") != current
     ):
         raise ValueError("stale engine binding")
     normalized = json.loads(

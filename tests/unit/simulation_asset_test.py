@@ -136,6 +136,80 @@ class AssetTest(unittest.TestCase):
                 path.write_text(json.dumps(manifest))
                 verify_binding(normalized)
 
+    def test_preparation_physics_matches_prepared_manifest(self):
+        import json
+
+        from simulation.assets import verify_preparation
+
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            model = p / "robot.xml"
+            model.write_text("<mujoco/>")
+            profile = dict(
+                physics_dt_us=1000,
+                leg_armature=0.1,
+                self_collision=False,
+            )
+            model.with_suffix(".manifest.json").write_text(
+                json.dumps(dict(physical_profile=profile))
+            )
+            simulation = dict(
+                model_path=model.name,
+                physics_dt_us=1000,
+                physics=dict(leg_armature=0.1, self_collision=False),
+            )
+            verify_preparation(simulation, p / "simulation.json")
+            verify_preparation(dict(model_path=model.name), p / "simulation.json")
+            target = p / "assets" / "robot.xml"
+            target.parent.mkdir()
+            target.write_text("<mujoco/>")
+            target.with_suffix(".manifest.json").write_text(
+                json.dumps(dict(physical_profile=profile))
+            )
+            (p / "link.xml").symlink_to(target.relative_to(p))
+            # A decoy manifest beside the symlink must not stand in for the
+            # resolved target's manifest.
+            (p / "link.manifest.json").write_text(
+                json.dumps(dict(physical_profile=dict(physics_dt_us=1)))
+            )
+            verify_preparation(
+                dict(simulation, model_path="link.xml"), p / "simulation.json"
+            )
+            for changed in (
+                dict(simulation, physics=dict(leg_armature=0.2, self_collision=False)),
+                dict(simulation, physics_dt_us=2000),
+                dict(
+                    simulation,
+                    physics=dict(
+                        leg_armature=0.1,
+                        self_collision=False,
+                        physics_dt_us=1000,
+                    ),
+                ),
+            ):
+                with self.subTest(changed=changed):
+                    with self.assertRaisesRegex(ValueError, "physics|re-prepare"):
+                        verify_preparation(changed, p / "simulation.json")
+
+    def test_model_limits_never_guess_from_run_safety(self):
+        import xml.etree.ElementTree as ET
+
+        from prepare_simulation_asset import _model_limits
+
+        names = ["a", "b"]
+        movable = {
+            "a": ET.fromstring(
+                '<joint name="a"><limit velocity="3" effort="4"/></joint>'
+            ),
+            "b": ET.fromstring('<joint name="b"><limit velocity="0"/></joint>'),
+        }
+        with self.assertRaisesRegex(ValueError, "pass --model"):
+            _model_limits(names, movable, {})
+        reference = {"b": dict(velocity_limit=5, torque_limit=6)}
+        self.assertEqual(_model_limits(names, movable, reference), [(3, 4), (5, 6)])
+        with self.assertRaisesRegex(ValueError, "positive velocity_limit"):
+            _model_limits(names, movable, {"b": {}})
+
     def test_ascii_mesh_conversion_preserves_vertices(self):
         import struct
 
@@ -386,6 +460,68 @@ class AssetTest(unittest.TestCase):
             collision_support_z("plane", (1,), identity, (0, 0, 0))
         with self.assertRaisesRegex(ValueError, "no vertices"):
             collision_support_z("mesh", (0, 0, 0), identity, (0, 0, 0), ())
+
+    def test_offline_resolver_loads_external_simulation_only(self):
+        import json
+
+        from simulation.layers import LayerError, resolve
+
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            model = dict(
+                schema_version=1,
+                model_id="m",
+                revision="1",
+                units=dict(position="rad", velocity="rad_s", torque="Nm"),
+                joints=[
+                    dict(
+                        name="j",
+                        position_min=-1,
+                        position_max=1,
+                        velocity_limit=1,
+                        torque_limit=1,
+                    )
+                ],
+            )
+            run = dict(
+                schema_version=1,
+                robot_instance="instance.json",
+                joint_position_limits={"j": dict(min=-0.5, max=0.5)},
+            )
+            instance = dict(schema_version=1, robot_model="model.json", backend="sim")
+            simulation = dict(
+                schema_version=1,
+                engine="mujoco_warp",
+                physics_dt_us=1000,
+                model_path="asset/robot.xml",
+            )
+            (p / "model.json").write_text(json.dumps(model))
+            (p / "simulation.json").write_text(json.dumps(simulation))
+            (p / "instance.json").write_text(
+                json.dumps(dict(instance, simulation="simulation.json"))
+            )
+            (p / "run.json").write_text(json.dumps(run))
+            layers = resolve(p / "run.json")
+            self.assertEqual(layers.backend, "sim")
+            self.assertEqual(layers.simulation, simulation)
+            self.assertEqual(
+                layers.simulation_model_path(), (p / "asset/robot.xml").resolve()
+            )
+            self.assertEqual(
+                layers.joint_position_bounds(),
+                [dict(name="j", position_min=-0.5, position_max=0.5)],
+            )
+            (p / "instance.json").write_text(
+                json.dumps(dict(instance, simulation=simulation))
+            )
+            with self.assertRaisesRegex(LayerError, "embeds a simulation"):
+                resolve(p / "run.json")
+            (p / "instance.json").write_text(json.dumps(instance))
+            with self.assertRaisesRegex(LayerError, "must declare a simulation"):
+                resolve(p / "run.json")
+            (p / "run.json").write_text(json.dumps(dict(run, simulation=simulation)))
+            with self.assertRaisesRegex(LayerError, "retired layout"):
+                resolve(p / "run.json")
 
 
 if __name__ == "__main__":

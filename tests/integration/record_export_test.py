@@ -367,7 +367,7 @@ def main() -> int:
                 str(source_root / "tools" / "make_test_model.py"),
                 "--fake-deployment",
                 str(work / "deployment"),
-                str(source_root / "config" / "sdk.json"),
+                str(source_root / "config" / "fake" / "run.json"),
                 str(DOMAIN),
             ],
             capture_output=True,
@@ -377,7 +377,7 @@ def main() -> int:
         if generated.returncode != 0:
             fail(f"the deployment was not generated: {generated.stderr}")
             return 1
-        config_path = work / "deployment" / "sdk.json"
+        config_path = work / "deployment" / "run.json"
         config = json.loads(config_path.read_text())
         config["telemetry"]["directory"] = str(work / "logs")
         config["telemetry"]["recorder"] = {

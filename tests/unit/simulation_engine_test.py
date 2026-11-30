@@ -205,21 +205,26 @@ class ValidationTest(unittest.TestCase):
                     kd=[6, 6],
                 ),
             )
-            profile = p / "profile.json"
+            profile = p / "simulation.json"
             profile.write_text(
                 json.dumps(
                     dict(
-                        self_collision=False,
+                        schema_version=1,
+                        engine="mujoco_warp",
                         physics_dt_us=1000,
-                        foot_armature=0.01,
-                        leg_armature=0.01,
-                        joint_damping=0,
-                        joint_frictionloss=0,
-                        contact_friction=[1, 0.005, 0.0001],
-                        ground_clearance_m=0.002,
+                        physics=dict(
+                            self_collision=False,
+                            foot_armature=0.01,
+                            leg_armature=0.01,
+                            joint_damping=0,
+                            joint_frictionloss=0,
+                            contact_friction=[1, 0.005, 0.0001],
+                            ground_clearance_m=0.002,
+                        ),
                     )
                 )
             )
+            run_template = ROOT / "config/fake/run.json"
             # Only ONNX metadata extraction is substituted. URDF import,
             # mesh conversion, compiled kinematics and preparation are real.
             with patch(
@@ -230,7 +235,7 @@ class ValidationTest(unittest.TestCase):
                     urdf,
                     policy,
                     p / "prepared",
-                    ROOT / "config/simulation.example.json",
+                    run_template,
                     profile,
                     sys.executable,
                 )
@@ -238,7 +243,7 @@ class ValidationTest(unittest.TestCase):
                     urdf,
                     policy,
                     p / "posed",
-                    ROOT / "config/simulation.example.json",
+                    run_template,
                     profile,
                     sys.executable,
                     dict(test_left=0.6, test_right=0.5),
@@ -255,17 +260,15 @@ class ValidationTest(unittest.TestCase):
                             urdf,
                             policy,
                             target,
-                            ROOT / "config/simulation.example.json",
+                            run_template,
                             profile,
                             sys.executable,
                             case,
                         )
                     self.assertFalse(target.exists())
-            cfg = json.loads(config.read_text())
             layers = resolve_layers(config)
-            model_file = Path(layers.simulation["model_path"])
-            if not model_file.is_absolute():
-                model_file = layers.instance_path.parent / model_file
+            simulation = layers.simulation
+            model_file = layers.simulation_model_path()
             model = mujoco.MjModel.from_xml_path(str(model_file))
             data = mujoco.MjData(model)
             for name, value in zip(
@@ -296,40 +299,82 @@ class ValidationTest(unittest.TestCase):
                     )
             self.assertEqual(len(support), 2)
             self.assertAlmostEqual(
-                cfg["simulation"]["initial_base_position"][2] + min(support),
+                simulation["initial_base_position"][2] + min(support),
                 0.002,
                 places=9,
             )
             manifest = json.loads(model_file.with_suffix(".manifest.json").read_text())
             self.assertEqual(manifest["collision_support_version"], 1)
+            self.assertEqual(
+                simulation["physics"],
+                {
+                    key: value
+                    for key, value in manifest["physical_profile"].items()
+                    if key != "physics_dt_us"
+                },
+            )
+            self.assertEqual(
+                simulation["physics_dt_us"],
+                manifest["physical_profile"]["physics_dt_us"],
+            )
+            from sim_launch import validate_preparation
+            from simulation.assets import verify_preparation
+
+            verify_preparation(simulation, layers.simulation_path)
+            validate_preparation(config)
+            with self.assertRaisesRegex(ValueError, "re-prepare"):
+                verify_preparation(
+                    dict(
+                        simulation,
+                        physics=dict(simulation["physics"], leg_armature=0.02),
+                    ),
+                    layers.simulation_path,
+                )
+            # Physical model requirements come from the URDF limit, never from
+            # the run's runtime safety narrowing.
+            prepared_model = json.loads(layers.model_path.read_text())
+            for joint in prepared_model["joints"]:
+                self.assertEqual(joint["velocity_limit"], 10)
+                self.assertEqual(joint["torque_limit"], 10)
             posed_cfg = json.loads(posed.read_text())
             posed_layers = resolve_layers(posed)
-            posed_model_file = Path(posed_layers.simulation["model_path"])
-            if not posed_model_file.is_absolute():
-                posed_model_file = posed_layers.instance_path.parent / posed_model_file
+            posed_simulation = posed_layers.simulation
+            posed_model_file = posed_layers.simulation_model_path()
             posed_manifest = json.loads(
                 posed_model_file.with_suffix(".manifest.json").read_text()
             )
             pose = dict(test_left=0.6, test_right=0.5)
+            # An exact named init target/gains in the run is preserved without
+            # an explicit pose; --initial-pose still drives the target.
+            template_cfg = json.loads(run_template.read_text())
+            default_cfg = json.loads(config.read_text())
+            self.assertEqual(
+                default_cfg["application"]["initialization"]["target_position"],
+                template_cfg["application"]["initialization"]["target_position"],
+            )
+            self.assertEqual(
+                default_cfg["application"]["initialization"]["gains"],
+                template_cfg["application"]["initialization"]["gains"],
+            )
             self.assertEqual(
                 posed_cfg["application"]["initialization"]["target_position"], pose
             )
-            self.assertEqual(posed_cfg["simulation"]["initial_joint_position"], pose)
+            self.assertEqual(posed_simulation["initial_joint_position"], pose)
             self.assertEqual(
                 posed_manifest["initial_geometry"]["initial_joint_position"], [0.6, 0.5]
             )
             self.assertEqual(
                 posed_manifest["initial_geometry"]["initial_base_position"],
-                posed_cfg["simulation"]["initial_base_position"],
+                posed_simulation["initial_base_position"],
             )
             self.assertAlmostEqual(
                 posed_manifest["initial_height_m"],
-                posed_cfg["simulation"]["initial_base_position"][2],
+                posed_simulation["initial_base_position"][2],
                 places=12,
             )
             self.assertNotAlmostEqual(
-                posed_cfg["simulation"]["initial_base_position"][2],
-                cfg["simulation"]["initial_base_position"][2],
+                posed_simulation["initial_base_position"][2],
+                simulation["initial_base_position"][2],
                 places=6,
             )
 

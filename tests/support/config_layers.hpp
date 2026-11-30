@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -32,35 +33,38 @@ inline Json DefaultModel() {
 }
 
 inline Json DefaultInstance() {
-  return Json::parse(
-      R"({"schema_version": 1, "robot_model": "model.json", "backend": "fake"})");
+  return Json::parse(R"({
+    "schema_version": 1,
+    "robot_model": "model.json",
+    "backend": "fake"
+  })");
 }
 
-// Writes one deployment with the instance and model it references into a
-// private directory, so every case owns its own files and no sibling can leak
-// between cases.
+// Writes one run with the instance, model and optional simulation document it
+// references into a private directory, so every case owns its own files and no
+// sibling can leak between cases.
 class TemporaryLayers {
  public:
-  explicit TemporaryLayers(std::string_view deployment,
+  explicit TemporaryLayers(std::string_view run,
                            Json instance = DefaultInstance(),
-                           Json model = DefaultModel()) {
+                           Json model = DefaultModel(),
+                           std::optional<Json> simulation = std::nullopt) {
     Create();
-    WriteText(deployment);
-    Write("model.json", model);
-    Write("instance.json", instance);
+    WriteText(run);
+    WriteLayers(std::move(instance), std::move(model), std::move(simulation));
   }
 
-  explicit TemporaryLayers(const Json &deployment, Json instance,
-                           Json model = DefaultModel())
-      : TemporaryLayers(std::string_view(deployment.dump(2)),
-                        std::move(instance), std::move(model)) {}
+  explicit TemporaryLayers(const Json &run, Json instance, Json model,
+                           std::optional<Json> simulation = std::nullopt)
+      : TemporaryLayers(std::string_view(run.dump(2)), std::move(instance),
+                        std::move(model), std::move(simulation)) {}
 
   ~TemporaryLayers() {
     std::error_code ignored;
     std::filesystem::remove_all(directory_, ignored);
   }
 
-  const std::filesystem::path &path() const { return deployment_; }
+  const std::filesystem::path &path() const { return run_; }
   const std::filesystem::path &directory() const { return directory_; }
 
  private:
@@ -75,10 +79,19 @@ class TemporaryLayers {
   }
 
   void WriteText(std::string_view contents) {
-    deployment_ = directory_ / "deployment.json";
-    std::ofstream output(deployment_);
+    run_ = directory_ / "run.json";
+    std::ofstream output(run_);
     output << contents;
-    if (!output) throw std::runtime_error("could not write test deployment");
+    if (!output) throw std::runtime_error("could not write test run");
+  }
+
+  void WriteLayers(Json instance, Json model, std::optional<Json> simulation) {
+    if (simulation) {
+      instance["simulation"] = "simulation.json";
+      Write("simulation.json", *simulation);
+    }
+    Write("model.json", model);
+    Write("instance.json", instance);
   }
 
   void Write(const std::string &name, const Json &document) {
@@ -88,7 +101,7 @@ class TemporaryLayers {
   }
 
   std::filesystem::path directory_;
-  std::filesystem::path deployment_;
+  std::filesystem::path run_;
 };
 
 }  // namespace irmv::test

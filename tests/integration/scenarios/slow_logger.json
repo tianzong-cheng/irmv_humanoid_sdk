@@ -3,7 +3,7 @@
   "description": "The log consumer is blocked on purpose (the runtime's output pipe is not read) while the flood produces events: the logger drops events, and the control loop keeps its deadlines with a complete output trace.",
   "domain": 209,
   "runtime": {
-    "config": "config/sdk.json",
+    "config": "config/fake/run.json",
     "fake_scenario": "tests/support/fake_ramp.json",
     "output_trace": "trace_run%d.jsonl",
     "config_overrides": {

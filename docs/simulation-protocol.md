@@ -749,12 +749,20 @@ an ONNX-reader interpreter separately if needed:
 ```sh
 SIM_PY tools/prepare_simulation_asset.py \
   --urdf USER_ROBOT.urdf --policy USER_POLICY.onnx --output build/my-robot \
-  --template config/simulation.example.json \
-  --profile config/simulation-physical-profile.json --metadata-python ONNX_PY
+  --run USER_RUN.json \
+  --simulation config/simulation/simulation.json --metadata-python ONNX_PY
 # Optional non-default stance: add --initial-pose USER_INITIAL_POSE.json
-python3 tools/sim_launch.py --config build/my-robot/sdk.json \
+python3 tools/sim_launch.py --config build/my-robot/run.json \
   --runtime build/robot_runtime --application build/application --python SIM_PY
 ```
+
+`USER_RUN.json` supplies the runtime and application settings. Key damping,
+safety and continuity maps by the policy's joint names; preparation does not
+broadcast values from an example joint. If a URDF omits positive velocity or
+effort limits, pass `--model USER_MODEL.json` for those physical limits.
+`config/simulation/simulation.json` supplies preparation physics; the
+generated `simulation.json` additionally binds the prepared asset and can be
+used at launch. The preset itself cannot be used at launch.
 
 The explicit v3 conversion profile preserves URDF inertias and fixed upper links,
 adds a free pelvis, releasable weld, flat ground, base-origin IMU and one direct

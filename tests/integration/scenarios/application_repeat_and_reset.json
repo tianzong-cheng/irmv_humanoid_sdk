@@ -3,7 +3,7 @@
   "description": "The initialization is run twice from Damping against static in-tolerance feedback, so a repeated initialization starts a new trajectory and reaches Ready again instead of being refused; the software emergency stop on a healthy link then latches the upper Fault while the lower layer keeps its own Damping output, and the explicit Reset is the only way back, through a confirmed fresh ZeroTorque into Standby. The ordered exit from Standby is confirmed by a lower state, and the runtime left damping without a supervisor refuses to leave on SIGTERM.",
   "domain": 215,
   "runtime": {
-    "config": "config/sdk.json",
+    "config": "config/fake/run.json",
     "fake_scenario": "tests/support/fake_static.json",
     "output_trace": "trace_run%d.jsonl"
   },

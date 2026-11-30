@@ -37,11 +37,40 @@ Json Model() {
          {"torque_limit", 20}}}}};
 }
 
+// The wiring and calibration facts belong to the model; the instance carries
+// only the per-unit bindings (device index/channel and encoder offsets).
+Json HardwareModel() {
+  Json model = Model();
+  model["buses"] = {{{"name", "can0"},
+                     {"device_type", 41},
+                     {"arbitration_bps", 1000000},
+                     {"data_bps", 5000000},
+                     {"iso_mode", true},
+                     {"resistance_enabled", false}},
+                    {{"name", "can1"},
+                     {"device_type", 41},
+                     {"arbitration_bps", 1000000},
+                     {"data_bps", 5000000},
+                     {"iso_mode", true},
+                     {"resistance_enabled", false}}};
+  model["actuators"] = {{"test_left",
+                         {{"bus", "can0"},
+                          {"motor_id", 1},
+                          {"direction", 1},
+                          {"reduction_ratio", 36.0},
+                          {"torque_constant", 0.1}}},
+                        {"test_right",
+                         {{"bus", "can1"},
+                          {"motor_id", 7},
+                          {"direction", -1},
+                          {"reduction_ratio", 10.0},
+                          {"torque_constant", 0.13}}}};
+  return model;
+}
+
 Json Deployment() {
   return {
       {"schema_version", 1},
-      {"deployment", "fake_only"},
-      {"backend", "fake"},
       {"robot_instance", "instance.json"},
       {"runtime",
        {{"control_hz", 500},
@@ -88,44 +117,11 @@ Json RealInstance() {
   Json instance = {{"schema_version", 1},
                    {"robot_model", "model.json"},
                    {"backend", "real"}};
-  instance["buses"] = {{{"name", "can0"},
-                        {"device_type", 41},
-                        {"device_index", 0},
-                        {"channel", 0},
-                        {"arbitration_bps", 1000000},
-                        {"data_bps", 5000000},
-                        {"iso_mode", true},
-                        {"resistance_enabled", false}},
-                       {{"name", "can1"},
-                        {"device_type", 41},
-                        {"device_index", 0},
-                        {"channel", 1},
-                        {"arbitration_bps", 1000000},
-                        {"data_bps", 5000000},
-                        {"iso_mode", true},
-                        {"resistance_enabled", false}}};
-  instance["actuators"] = {{"test_left",
-                            {{"bus", "can0"},
-                             {"motor_id", 1},
-                             {"direction", 1},
-                             {"reduction_ratio", 36.0},
-                             {"encoder_offset", 0.0},
-                             {"torque_constant", 0.1}}},
-                           {"test_right",
-                            {{"bus", "can1"},
-                             {"motor_id", 7},
-                             {"direction", -1},
-                             {"reduction_ratio", 10.0},
-                             {"encoder_offset", 0.25},
-                             {"torque_constant", 0.13}}}};
+  instance["buses"] = {{"can0", {{"device_index", 0}, {"channel", 0}}},
+                       {"can1", {{"device_index", 0}, {"channel", 1}}}};
+  instance["actuators"] = {{"test_left", {{"encoder_offset", 0.0}}},
+                           {"test_right", {{"encoder_offset", 0.25}}}};
   return instance;
-}
-
-Json RealDeployment() {
-  Json deployment = Deployment();
-  deployment["deployment"] = "real";
-  deployment["backend"] = "real";
-  return deployment;
 }
 
 bool ThrowsAt(const Json &deployment, const Json &instance, const Json &model,
@@ -155,15 +151,21 @@ bool Rejected(const Json &deployment, const Json &instance, const Json &model) {
 
 int main() {
   // The shipped fake layers carry no hardware table and keep working.
-  const auto fake = LoadConfig("config/sdk.json");
+  const auto fake = LoadConfig("config/fake/run.json");
   CHECK(!fake.hardware.has_value());
+  CHECK(fake.backend == "fake");
+  CHECK(fake.deployment == "fake_only");
 
-  const TemporaryLayers real_file(RealDeployment(), RealInstance(), Model());
+  const TemporaryLayers real_file(Deployment(), RealInstance(),
+                                  HardwareModel());
   const auto real = LoadConfig(real_file.path());
   CHECK(real.deployment == "real");
   CHECK(real.backend == "real");
   CHECK(real.hardware.has_value());
   CHECK(real.hardware->buses.size() == 2);
+  CHECK(real.hardware->buses[0].device_index == 0);
+  CHECK(real.hardware->buses[0].channel == 0);
+  CHECK(real.hardware->buses[1].channel == 1);
   CHECK(real.hardware->joints.size() == 2);
   CHECK(real.hardware->joints[0].name == "test_left");
   CHECK(real.hardware->joints[0].bus == "can0");
@@ -175,15 +177,14 @@ int main() {
   CHECK(real.hardware->joints[1].direction == -1);
   CHECK(real.hardware->joints[1].encoder_offset == 0.25);
 
-  // Reordering the model axes and the instance buses is not a redefinition:
-  // the mapping is still found by physical actuator name, and the referenced
-  // bus by its name.
+  // Reordering the model axes and buses is not a redefinition: the mapping is
+  // still found by physical actuator name, and the referenced bus by its name.
   {
-    Json model = Model();
+    Json model = HardwareModel();
     std::swap(model["joints"][0], model["joints"][1]);
+    std::swap(model["buses"][0], model["buses"][1]);
     Json instance = RealInstance();
-    std::swap(instance["buses"][0], instance["buses"][1]);
-    const TemporaryLayers file(RealDeployment(), instance, model);
+    const TemporaryLayers file(Deployment(), instance, model);
     const auto config = LoadConfig(file.path());
     CHECK(config.joint_names[0] == "test_right");
     CHECK(config.hardware->joints[0].name == "test_right");
@@ -192,118 +193,148 @@ int main() {
     CHECK(config.hardware->joints[1].bus == "can0");
   }
 
-  // A calibration change is part of the configuration identity.
+  // A calibration change is part of the configuration identity, on either
+  // side of the split.
+  {
+    Json model = HardwareModel();
+    model["actuators"]["test_left"]["reduction_ratio"] = 35.0;
+    const TemporaryLayers file(Deployment(), RealInstance(), model);
+    CHECK(LoadConfig(file.path()).config_id != real.config_id);
+  }
   {
     Json instance = RealInstance();
-    instance["actuators"]["test_left"]["reduction_ratio"] = 35.0;
-    const TemporaryLayers file(RealDeployment(), instance, Model());
+    instance["actuators"]["test_left"]["encoder_offset"] = 0.5;
+    const TemporaryLayers file(Deployment(), instance, HardwareModel());
     CHECK(LoadConfig(file.path()).config_id != real.config_id);
   }
 
   // Conditionally required fields and cross-field facts.
   {
-    Json instance = RealInstance();
-    instance["actuators"]["test_left"].erase("bus");
-    CHECK(ThrowsAt(RealDeployment(), instance, Model(),
-                   "robot_instance.actuators.test_left.bus"));
+    Json model = HardwareModel();
+    model["actuators"]["test_left"].erase("bus");
+    CHECK(ThrowsAt(Deployment(), RealInstance(), model,
+                   "robot_model.actuators.test_left.bus"));
   }
   {
-    Json instance = RealInstance();
-    instance["actuators"]["test_left"].erase("torque_constant");
-    CHECK(ThrowsAt(RealDeployment(), instance, Model(),
-                   "robot_instance.actuators.test_left.torque_constant"));
+    Json model = HardwareModel();
+    model["actuators"]["test_left"].erase("torque_constant");
+    CHECK(ThrowsAt(Deployment(), RealInstance(), model,
+                   "robot_model.actuators.test_left.torque_constant"));
+  }
+  {
+    Json model = HardwareModel();
+    model.erase("buses");
+    CHECK(ThrowsAt(Deployment(), RealInstance(), model, "robot_model.buses"));
   }
   {
     Json instance = RealInstance();
     instance.erase("buses");
-    CHECK(
-        ThrowsAt(RealDeployment(), instance, Model(), "robot_instance.buses"));
+    CHECK(ThrowsAt(Deployment(), instance, HardwareModel(),
+                   "robot_instance.buses"));
   }
   {
-    Json instance = RealInstance();
-    instance["actuators"]["test_right"]["motor_id"] = 1;
-    instance["actuators"]["test_right"]["bus"] = "can0";
-    CHECK(ThrowsAt(RealDeployment(), instance, Model(),
-                   "robot_instance.actuators.test_right.motor_id"));
+    Json model = HardwareModel();
+    model["actuators"]["test_right"]["motor_id"] = 1;
+    model["actuators"]["test_right"]["bus"] = "can0";
+    CHECK(ThrowsAt(Deployment(), RealInstance(), model,
+                   "robot_model.actuators.test_right.motor_id"));
   }
   {
-    Json instance = RealInstance();
-    instance["actuators"]["test_left"]["bus"] = "can9";
-    CHECK(ThrowsAt(RealDeployment(), instance, Model(),
-                   "robot_instance.actuators.test_left.bus"));
+    Json model = HardwareModel();
+    model["actuators"]["test_left"]["bus"] = "can9";
+    CHECK(ThrowsAt(Deployment(), RealInstance(), model,
+                   "robot_model.actuators.test_left.bus"));
   }
   {
-    Json instance = RealInstance();
-    instance["actuators"]["test_left"]["direction"] = 0;
-    CHECK(ThrowsAt(RealDeployment(), instance, Model(),
-                   "robot_instance.actuators.test_left.direction"));
+    Json model = HardwareModel();
+    model["actuators"]["test_left"]["direction"] = 0;
+    CHECK(ThrowsAt(Deployment(), RealInstance(), model,
+                   "robot_model.actuators.test_left.direction"));
   }
   {
-    Json instance = RealInstance();
-    instance["actuators"]["test_left"]["reduction_ratio"] = 0.0;
-    CHECK(ThrowsAt(RealDeployment(), instance, Model(),
-                   "robot_instance.actuators.test_left.reduction_ratio"));
+    Json model = HardwareModel();
+    model["actuators"]["test_left"]["reduction_ratio"] = 0.0;
+    CHECK(ThrowsAt(Deployment(), RealInstance(), model,
+                   "robot_model.actuators.test_left.reduction_ratio"));
   }
   {
-    Json instance = RealInstance();
-    instance["actuators"]["test_left"]["reduction_ratio"] = -36.0;
-    CHECK(ThrowsAt(RealDeployment(), instance, Model(),
-                   "robot_instance.actuators.test_left.reduction_ratio"));
+    Json model = HardwareModel();
+    model["actuators"]["test_left"]["reduction_ratio"] = -36.0;
+    CHECK(ThrowsAt(Deployment(), RealInstance(), model,
+                   "robot_model.actuators.test_left.reduction_ratio"));
   }
   {
-    Json instance = RealInstance();
-    instance["actuators"]["test_left"]["torque_constant"] = 0.0;
-    CHECK(ThrowsAt(RealDeployment(), instance, Model(),
-                   "robot_instance.actuators.test_left.torque_constant"));
+    Json model = HardwareModel();
+    model["actuators"]["test_left"]["torque_constant"] = 0.0;
+    CHECK(ThrowsAt(Deployment(), RealInstance(), model,
+                   "robot_model.actuators.test_left.torque_constant"));
   }
   {
     Json instance = RealInstance();
     instance["actuators"]["test_left"]["encoder_offset"] =
         std::numeric_limits<double>::quiet_NaN();
-    CHECK(Rejected(RealDeployment(), instance, Model()));
+    CHECK(ThrowsAt(Deployment(), instance, HardwareModel(),
+                   "robot_instance.actuators.test_left.encoder_offset"));
   }
   {
     Json instance = RealInstance();
-    instance["buses"][0]["channel"] = 2;
-    CHECK(ThrowsAt(RealDeployment(), instance, Model(),
-                   "robot_instance.buses[0].channel"));
+    instance["buses"]["can0"]["channel"] = 2;
+    CHECK(ThrowsAt(Deployment(), instance, HardwareModel(),
+                   "robot_instance.buses.can0.channel"));
   }
   {
     Json instance = RealInstance();
-    instance["buses"][1]["channel"] = 0;
-    CHECK(ThrowsAt(RealDeployment(), instance, Model(),
-                   "robot_instance.buses[1]"));
+    instance["buses"]["can1"]["channel"] = 0;
+    CHECK(Rejected(Deployment(), instance, HardwareModel()));
   }
   {
-    // A calibration table is meaningless outside the Real backend.
+    // Wiring and calibration are meaningless outside the Real backend.
+    CHECK(Rejected(Deployment(), FakeInstance(), HardwareModel()));
+  }
+  {
+    Json instance = FakeInstance();
+    instance["actuators"] = {{"test_left", {{"encoder_offset", 0.0}}},
+                             {"test_right", {{"encoder_offset", 0.25}}}};
+    CHECK(Rejected(Deployment(), instance, HardwareModel()));
+  }
+  {
     Json instance = RealInstance();
-    CHECK(Rejected(Deployment(), instance, Model()));
+    instance["backend"] = "other";
+    CHECK(ThrowsAt(Deployment(), instance, HardwareModel(),
+                   "robot_instance.backend"));
   }
   {
     Json instance = RealInstance();
     instance["backend"] = "fake";
-    CHECK(ThrowsAt(RealDeployment(), instance, Model(),
-                   "robot_instance.backend"));
+    CHECK(Rejected(Deployment(), instance, HardwareModel()));
   }
   {
-    Json deployment = Deployment();
-    deployment["backend"] = "real";
-    CHECK(ThrowsAt(deployment, FakeInstance(), Model(), "backend"));
-  }
-  {
-    Json imu = RealDeployment();
+    Json imu = Deployment();
     imu["runtime"]["imu_required"] = true;
-    CHECK(ThrowsAt(imu, RealInstance(), Model(), "robot_instance.imu"));
+    CHECK(Rejected(imu, RealInstance(), HardwareModel()));
   }
   {
-    Json imu = RealDeployment();
+    Json imu = Deployment();
     imu["runtime"]["imu_required"] = true;
+    Json model = HardwareModel();
+    model["imu"] = {{"baudrate", 921600}};
     Json instance = RealInstance();
-    instance["imu"] = {{"hardware_id", "yis-0"}, {"baudrate", 921600}};
-    const TemporaryLayers imu_file(imu, instance, Model());
+    instance["imu"] = {{"hardware_id", "yis-0"}};
+    const TemporaryLayers imu_file(imu, instance, model);
     const auto config = LoadConfig(imu_file.path());
     CHECK(config.hardware->imu.has_value());
     CHECK(config.hardware->imu->baudrate == 921600);
+    CHECK(config.hardware->imu->hardware_id == "yis-0");
+  }
+  {
+    Json model = HardwareModel();
+    model["imu"] = {{"baudrate", 921600}};
+    CHECK(ThrowsAt(Deployment(), RealInstance(), model, "robot_instance.imu"));
+  }
+  {
+    Json instance = RealInstance();
+    instance["imu"] = {{"hardware_id", "yis-0"}};
+    CHECK(ThrowsAt(Deployment(), instance, HardwareModel(), "robot_model.imu"));
   }
 
   // The model owns the physical bounds; a deployment may only tighten them.
@@ -337,8 +368,8 @@ int main() {
     CHECK(ThrowsAt(deployment, FakeInstance(), Model(),
                    "runtime.safety.torque_limits.test_right"));
   }
-  // A model change is part of the configuration identity even when the
-  // deployment and the instance are untouched.
+  // A model change is part of the configuration identity even when the run and
+  // the instance are untouched.
   {
     const TemporaryLayers baseline(Deployment(), FakeInstance(), Model());
     const auto baseline_id = LoadConfig(baseline.path()).config_id;

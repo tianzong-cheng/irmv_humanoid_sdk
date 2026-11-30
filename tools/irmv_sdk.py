@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Start the configured IRMV SDK deployment from an installed prefix."""
+"""Start the configured IRMV SDK run from an installed prefix."""
 
 import argparse
 import json
@@ -130,9 +130,7 @@ def with_studio(studio, command, environment, records_root):
 
 def main():
     parser = argparse.ArgumentParser(prog="irmv-sdk", description=__doc__)
-    parser.add_argument(
-        "--config", type=Path, help="override the deployment SDK config"
-    )
+    parser.add_argument("--config", type=Path, help="override the run configuration")
     parser.add_argument("--domain", type=int, help="override the configured DDS domain")
     parser.add_argument(
         "--web",
@@ -148,21 +146,30 @@ def main():
         config = args.config or (BIN / DEFAULT_CONFIG if DEFAULT_CONFIG else None)
         if config is None or not config.is_file():
             raise ValueError(
-                f"deployment config not found: {config or '(not configured)'}; provision it or pass --config"
+                f"run config not found: {config or '(not configured)'}; provision it or pass --config"
             )
         config = config.resolve()
         with config.open(encoding="utf-8") as stream:
             data = json.load(stream, parse_float=JsonNumber)
         if not isinstance(data, dict):
             raise ValueError(f"{config}: expected a JSON object")
-        backend = data.get("backend")
+        instance_ref = data.get("robot_instance")
+        if not isinstance(instance_ref, str) or not instance_ref:
+            raise ValueError(f"{config}: expected robot_instance")
+        instance_path = (config.parent / instance_ref).resolve()
+        unit = json.loads(
+            instance_path.read_text(encoding="utf-8"), parse_float=JsonNumber
+        )
+        if not isinstance(unit, dict):
+            raise ValueError(f"{instance_path}: expected a JSON object")
+        backend = unit.get("backend")
         if backend not in ("fake", "real", "sim"):
-            raise ValueError(f"{config}: expected backend fake, real, or sim")
+            raise ValueError(f"{instance_path}: expected backend fake, real, or sim")
         if backend == "real" and not REAL_ENABLED:
             raise ValueError("this SDK installation does not include the Real backend")
         if REAL_ENABLED and args.config is None and backend != "real":
             raise ValueError(
-                "configure a Real deployment or choose a config explicitly with --config"
+                "configure a Real run or choose a config explicitly with --config"
             )
         viewer = [
             "--" + flag
@@ -188,42 +195,39 @@ def main():
                     "set IRMV_SIMULATION_PYTHON when configuring the SDK installation"
                 )
             python = executable(BIN / SIMULATION_PYTHON)
-            simulation = data.get("simulation")
-            if not isinstance(simulation, dict):
-                raise ValueError(f"{config}: expected a simulation object")
-            instance = data.get("robot_instance")
-            if not isinstance(instance, str) or not instance:
-                raise ValueError(f"{config}: expected robot_instance")
-            instance_path = (config.parent / instance).resolve()
-            unit = json.loads(
-                instance_path.read_text(encoding="utf-8"), parse_float=JsonNumber
-            )
-            asset = unit.get("simulation") if isinstance(unit, dict) else None
-            model_ref = unit.get("robot_model") if isinstance(unit, dict) else None
-            if (
-                not isinstance(asset, dict)
-                or not isinstance(model_ref, str)
-                or not model_ref
-            ):
+            simulation_ref = unit.get("simulation")
+            if not isinstance(simulation_ref, str) or not simulation_ref:
                 raise ValueError(
-                    f"{instance_path}: expected simulation and robot_model"
+                    f"{instance_path}: expected a simulation file reference"
                 )
-            xml_ref = asset.get("model_path")
-            if not isinstance(xml_ref, str) or not xml_ref:
-                raise ValueError(f"{instance_path}: expected simulation.model_path")
-            # Freeze all three config layers. The XML and meshes stay in the
-            # immutable, digest-bound asset bundle.
-            model = (instance_path.parent / model_ref).read_bytes()
-            asset["model_path"] = str((instance_path.parent / xml_ref).resolve())
-            unit["robot_model"] = "robot-model.json"
-            data["robot_instance"] = "robot-instance.json"
-            run = Path(tempfile.mkdtemp(prefix="irmv-sim-", dir="/tmp"))
-            (run / "robot-model.json").write_bytes(model)
-            (run / "robot-instance.json").write_text(
-                snapshot_json(unit), encoding="utf-8"
+            model_ref = unit.get("robot_model")
+            if not isinstance(model_ref, str) or not model_ref:
+                raise ValueError(f"{instance_path}: expected robot_model")
+            simulation_path = (instance_path.parent / simulation_ref).resolve()
+            simulation = json.loads(
+                simulation_path.read_text(encoding="utf-8"),
+                parse_float=JsonNumber,
             )
+            if not isinstance(simulation, dict):
+                raise ValueError(f"{simulation_path}: expected a JSON object")
+            xml_ref = simulation.get("model_path")
+            if not isinstance(xml_ref, str) or not xml_ref:
+                raise ValueError(f"{simulation_path}: expected model_path")
+            # Freeze all four config layers. The XML and meshes stay in the
+            # immutable, digest-bound asset bundle; only its path is rebased.
+            model = (instance_path.parent / model_ref).read_bytes()
+            simulation["model_path"] = str((simulation_path.parent / xml_ref).resolve())
+            unit["robot_model"] = "model.json"
+            unit["simulation"] = "simulation.json"
+            data["robot_instance"] = "instance.json"
+            run = Path(tempfile.mkdtemp(prefix="irmv-sim-", dir="/tmp"))
+            (run / "model.json").write_bytes(model)
+            (run / "instance.json").write_text(snapshot_json(unit), encoding="utf-8")
             simulation["socket_directory"] = str(run / "run")
-            snapshot = run / "sdk.json"
+            (run / "simulation.json").write_text(
+                snapshot_json(simulation), encoding="utf-8"
+            )
+            snapshot = run / "run.json"
             snapshot.write_text(snapshot_json(data), encoding="utf-8")
             common[1] = str(snapshot)
             notice("Evidence", str(run / "run"))
@@ -241,7 +245,7 @@ def main():
                 raise ValueError(f"{config}: invalid telemetry.recorder")
             if recorder.get("enabled") is not True:
                 raise ValueError(
-                    "--web requires telemetry.recorder.enabled=true in the deployment config"
+                    "--web requires telemetry.recorder.enabled=true in the run configuration"
                 )
             root = recorder.get("directory")
             if root is None:

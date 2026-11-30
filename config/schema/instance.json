@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://irmv.example/schema/instance-v1.json",
+  "title": "IRMV robot instance",
+  "type": "object",
+  "additionalProperties": false,
+  "$comment": "Instance layer of the three-layer configuration: one physical unit. It names the robot model and is the only layer that declares the backend. A Real instance owns the per-unit calibration and device binding; a Sim instance only references the simulation document; a Fake instance is only its model reference. It never contains gains, runtime limits, a control-space choice, motor installation facts or bus bit rates. robot_model and simulation are resolved relative to the directory of this file. Cross-file rules enforced by the loader, not by this schema: the active physical actuator set comes from the model, every physical actuator of the model has exactly one actuators entry and no extra entry, every bus name in the model has exactly one buses entry and no extra entry, each bound (device_type, device_index, channel) is unique, only Real may use parallel ankles, and the instance imu and model imu must be present together.",
+  "required": [
+    "schema_version",
+    "robot_model",
+    "backend"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "robot_model": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^[^\\u0000]+$",
+      "$comment": "Path of the robot-model document. Relative paths resolve against the directory of this instance file."
+    },
+    "backend": {
+      "enum": [
+        "fake",
+        "real",
+        "sim"
+      ],
+      "$comment": "The single declaration of the backend. The run layer has no backend or deployment field; the loader derives both from this value."
+    },
+    "simulation": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^[^\\u0000]+$",
+      "$comment": "Sim only. Path of the simulation document (asset binding, physics and launch settings), resolved against this instance file. Fake and Real instances must omit it."
+    },
+    "buses": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/busBinding"
+      },
+      "$comment": "Real only. Keyed by the model's bus name; each value binds that bus to one device channel of this unit. The model owns the vendor type and bit rates."
+    },
+    "actuators": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 64,
+      "propertyNames": {
+        "$ref": "#/$defs/jointName"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/actuatorCalibration"
+      },
+      "$comment": "Real only. Keyed by the physical actuator logical name: an independent joint's own name, or a parallel pair's AB name. Each entry supplies only the measured encoder zero; bus, motor id, direction, ratio and torque constant are model facts."
+    },
+    "imu": {
+      "$ref": "#/$defs/imu",
+      "$comment": "Real only and optional. The model supplies the baud rate; the loader requires this hardware_id exactly when the model declares imu, and refuses either field alone."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "backend": {
+            "const": "real"
+          }
+        },
+        "required": [
+          "backend"
+        ]
+      },
+      "then": {
+        "required": [
+          "buses",
+          "actuators"
+        ],
+        "properties": {
+          "simulation": false
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "backend": {
+            "const": "sim"
+          }
+        },
+        "required": [
+          "backend"
+        ]
+      },
+      "then": {
+        "required": [
+          "simulation"
+        ],
+        "properties": {
+          "buses": false,
+          "actuators": false,
+          "imu": false
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "backend": {
+            "const": "fake"
+          }
+        },
+        "required": [
+          "backend"
+        ]
+      },
+      "then": {
+        "properties": {
+          "simulation": false,
+          "buses": false,
+          "actuators": false,
+          "imu": false
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "jointName": {
+      "type": "string",
+      "format": "irmv-joint-name",
+      "minLength": 1,
+      "maxLength": 64,
+      "$comment": "The required irmv-joint-name format checker accepts exactly 1..64 UTF-8 encoded bytes; maxLength alone counts Unicode code points and is not sufficient."
+    },
+    "busBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "device_index",
+        "channel"
+      ],
+      "properties": {
+        "device_index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "channel": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "$comment": "The unit's binding of one model bus. Together with the model's device_type, (device_type, device_index, channel) must be unique across the instance's bound buses."
+    },
+    "actuatorCalibration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "encoder_offset"
+      ],
+      "properties": {
+        "encoder_offset": {
+          "type": "number",
+          "$comment": "rad, rotor side; the measured zero subtracted before dividing by reduction_ratio."
+        }
+      }
+    },
+    "imu": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hardware_id"
+      ],
+      "properties": {
+        "hardware_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      }
+    }
+  }
+}

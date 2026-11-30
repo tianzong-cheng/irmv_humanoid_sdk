@@ -40,7 +40,9 @@ DOMAIN_CONFIG = 9
 def copy_config(
     source: Path, target: Path, records: Path, logs: Path, enabled: bool
 ) -> Path:
-    config = json.loads((source / "config" / "sdk.json").read_text(encoding="utf-8"))
+    config = json.loads(
+        (source / "config" / "fake" / "run.json").read_text(encoding="utf-8")
+    )
     config["telemetry"]["directory"] = str(logs)
     config["telemetry"]["recorder"] = {
         "enabled": enabled,
@@ -50,7 +52,7 @@ def copy_config(
     }
     config["dds"]["domain"] = DOMAIN_CONFIG
     config["dds"]["interface"] = "lo"
-    write_deployment(source / "config" / "sdk.json", target, config)
+    write_deployment(source / "config" / "fake" / "run.json", target, config)
     return target
 
 

@@ -484,7 +484,7 @@ class OwnershipTest(unittest.TestCase):
 
         sys.path.insert(0, str(ROOT / "tests/support/simulation"))
         from fake_engine import FakeEngine
-        from launch_fixture import prepare
+        from launch_fixture import prepare, update_simulation
 
         engines = []
 
@@ -560,7 +560,7 @@ class OwnershipTest(unittest.TestCase):
             d = Path(directory)
             config = prepare(ROOT, BUILD, d)
             cfg = json.loads(config.read_text())
-            cfg["simulation"]["host_phase_timeout_us"] = 1000000
+            update_simulation(config, host_phase_timeout_us=1000000)
             if mode == "alternate":
                 cfg["runtime"]["control_hz"] = 1000
             if mode == "fault":

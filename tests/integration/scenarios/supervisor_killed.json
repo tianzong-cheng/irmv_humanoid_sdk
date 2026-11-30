@@ -3,7 +3,7 @@
   "description": "The supervisor is SIGKILLed while tracking: the runtime falls back on the supervisor timeout although an independent producer keeps sending, and the packets of the dead supervisor, replayed afterwards, extend nothing. The runtime is left in Damping with a revoked session, which the shutdown policy deliberately refuses to leave on its own, so the process is killed after the SIGTERM attempt is reported.",
   "domain": 204,
   "runtime": {
-    "config": "config/sdk.json",
+    "config": "config/fake/run.json",
     "fake_scenario": "tests/support/fake_ramp.json",
     "output_trace": "trace_run%d.jsonl"
   },

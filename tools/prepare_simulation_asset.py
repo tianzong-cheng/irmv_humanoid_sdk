@@ -3,10 +3,15 @@
 
 Run in the pinned simulation Python, with --metadata-python pointing at an ONNX
 metadata reader environment. Output must be a new ignored build directory; it
-receives the built asset plus the deployment (sdk.json), robot-instance and
-robot-model documents of the three-layer configuration.
---initial-pose optionally selects a JSON joint-name->angle stance for preparation
-and the application initialization target; it defaults to the policy default_q.
+receives the built asset plus the four generated run layers: run.json,
+instance.json, model.json and simulation.json.
+--run is the run-layer template (runtime, application, input, telemetry, dds);
+--simulation is the preparation input (schema_version, engine, physics_dt_us and
+the physical profile in physics). Preparation never guesses missing physical
+limits: they come from positive URDF limit velocity/effort or an explicit
+--model reference.
+--initial-pose optionally selects a JSON joint-name->angle stance for preparation;
+it defaults to the policy default_q.
 """
 
 import argparse
@@ -24,6 +29,24 @@ from simulation.assets import (
     engine_identity,
     sha256,
     stl_obj,
+)
+
+PREPARED_BINDING_FIELDS = {
+    "model_path",
+    "asset_sha256",
+    "base_body",
+    "imu_site",
+    "weld_name",
+    "joint_mapping",
+}
+PHYSICS_FIELDS = (
+    "leg_armature",
+    "foot_armature",
+    "joint_damping",
+    "joint_frictionloss",
+    "contact_friction",
+    "ground_clearance_m",
+    "self_collision",
 )
 
 
@@ -73,19 +96,95 @@ def load_initial_pose(value):
     return json.loads(Path(value).read_text())
 
 
+def _named(mapping, names, label):
+    """Require an explicit joint-name map; never broadcast an unrelated entry."""
+    if not isinstance(mapping, dict):
+        raise ValueError(f"{label} must be an object")
+    if set(mapping) != set(names):
+        missing = sorted(set(names) - set(mapping))
+        extra = sorted(set(mapping) - set(names))
+        raise ValueError(
+            f"{label} must name exactly the controlled joints: missing={missing}, extra={extra}"
+        )
+    return {name: mapping[name] for name in names}
+
+
+def _positive(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        try:
+            value = float(value)
+        except ValueError:
+            return None
+    elif isinstance(value, (int, float)):
+        value = float(value)
+    else:
+        return None
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def _reference_limits(path, names):
+    """Velocity/torque limits of an existing model document, by joint name."""
+    if path is None:
+        return {}
+    document = json.loads(Path(path).read_text())
+    if document.get("schema_version") != 1:
+        raise ValueError("--model must declare schema_version 1")
+    joints = document.get("joints")
+    if not isinstance(joints, list):
+        raise ValueError("--model must declare a joints list")
+    limits = {}
+    for joint in joints:
+        name = joint.get("name") if isinstance(joint, dict) else None
+        if name in names:
+            limits[name] = joint
+    return limits
+
+
+def _model_limits(names, movable, reference):
+    """Physical requirements from the URDF, falling back to --model only."""
+    limits = []
+    for name in names:
+        limit = movable[name].find("limit")
+        if limit is None:
+            raise ValueError(f"URDF joint {name} has no limit")
+        velocity = _positive(limit.get("velocity"))
+        torque = _positive(limit.get("effort"))
+        if velocity is None or torque is None:
+            fallback = reference.get(name)
+            if fallback is None:
+                raise ValueError(
+                    f"URDF joint {name} has no positive limit velocity/effort; "
+                    "pass --model with that joint's velocity_limit and torque_limit"
+                )
+            if velocity is None:
+                velocity = _positive(fallback.get("velocity_limit"))
+            if torque is None:
+                torque = _positive(fallback.get("torque_limit"))
+            if velocity is None or torque is None:
+                raise ValueError(
+                    f"--model joint {name} lacks a positive velocity_limit/torque_limit"
+                )
+        limits.append((velocity, torque))
+    return limits
+
+
 def prepare(
     urdf,
     policy,
     output,
-    template,
-    profile,
+    run,
+    simulation,
     metadata_python,
     initial_pose=None,
     model_id=None,
     revision="1",
+    model=None,
 ):
     import mujoco as mj
 
+    reference_path = model
     urdf, policy, output = (
         Path(urdf).resolve(),
         Path(policy).resolve(),
@@ -105,33 +204,56 @@ def prepare(
     )
     if contract["source"]["asset_revision"] != sha256(urdf):
         raise ValueError("policy source URDF digest mismatch")
-    physical = json.loads(Path(profile).read_text())
+    source = json.loads(Path(simulation).read_text())
+    if source.get("schema_version") != 1:
+        raise ValueError("simulation preparation input requires schema_version 1")
+    prepared_fields = PREPARED_BINDING_FIELDS & set(source)
+    if prepared_fields:
+        raise ValueError(
+            "simulation preparation input must not contain prepared asset bindings: "
+            + ", ".join(sorted(prepared_fields))
+        )
+    engine = source.get("engine")
+    if engine != "mujoco_warp":
+        raise ValueError("simulation preparation input must select engine mujoco_warp")
+    if "physics" not in source:
+        raise ValueError("simulation preparation input must contain a physics object")
+    physics = source["physics"]
+    if not isinstance(physics, dict):
+        raise ValueError("simulation physics must be an object")
+    if "physics_dt_us" in physics:
+        raise ValueError("physics_dt_us belongs at the simulation top level")
+    physics_dt = source.get("physics_dt_us")
+    if (
+        isinstance(physics_dt, bool)
+        or not isinstance(physics_dt, int)
+        or physics_dt <= 0
+    ):
+        raise ValueError(
+            "simulation preparation input requires a positive integer physics_dt_us"
+        )
+    missing = [key for key in PHYSICS_FIELDS if key not in physics]
+    if missing:
+        raise ValueError("simulation physics is missing fields: " + ", ".join(missing))
+    physical = dict(physics, physics_dt_us=physics_dt)
     if physical["self_collision"] is not False:
         raise ValueError(
             "this profile converter only supports explicit disabled self collision"
         )
-    cfg = json.loads(Path(template).read_text())
+    cfg = json.loads(Path(run).read_text())
+    if cfg.get("schema_version") != 1:
+        raise ValueError("run template requires schema_version 1")
     if "robot" in cfg:
         raise ValueError(
-            "template uses the retired single-file robot object; "
-            "migrate it to the deployment/instance/model layers"
+            "run template uses the retired single-file robot object; "
+            "migrate it to the run/instance/model layers"
         )
-    if cfg.get("deployment") != "simulation" or cfg.get("backend") != "sim":
-        raise ValueError("template must describe deployment=simulation and backend=sim")
-    if not isinstance(cfg.get("simulation"), dict):
-        raise ValueError("template must contain a simulation object")
-    retired = {
-        "model_path",
-        "asset_sha256",
-        "base_body",
-        "imu_site",
-        "weld_name",
-        "joint_mapping",
-    }
-    if retired & set(cfg["simulation"]):
+    retired = [key for key in ("deployment", "backend", "simulation") if key in cfg]
+    if retired:
         raise ValueError(
-            "template simulation fields belong to the robot instance: "
-            + ", ".join(sorted(retired & set(cfg["simulation"])))
+            "run template must not declare "
+            + ", ".join(sorted(retired))
+            + "; pass the simulation input with --simulation"
         )
     if cfg.get("ankle_control_space"):
         raise ValueError("simulation preparation does not support parallel ankles")
@@ -168,17 +290,21 @@ def prepare(
         except (TypeError, ValueError):
             raise ValueError(f"URDF joint {name} has invalid limits") from None
     q = initial_stance(names, movable, contract["action"]["default_q"], initial_pose)
+    # Fail closed before creating any output: a bare URDF needs an explicit
+    # model reference for its physical velocity/torque requirements.
+    reference = _reference_limits(reference_path, names)
+    physical_limits = _model_limits(names, movable, reference)
     output.mkdir(parents=True, exist_ok=False)
     (output / "meshes").mkdir()
     sources = {urdf.name: sha256(urdf)}
     for node in root.iter("mesh"):
-        source = (urdf.parent / node.get("filename")).resolve()
-        key = source.relative_to(urdf.parent.parent).as_posix()
-        sources[key] = sha256(source)
-        dest = output / "meshes" / Path(source.name).with_suffix(".obj")
-        if dest.exists() and dest.read_text() != stl_obj(source.read_bytes()):
+        source_path = (urdf.parent / node.get("filename")).resolve()
+        key = source_path.relative_to(urdf.parent.parent).as_posix()
+        sources[key] = sha256(source_path)
+        dest = output / "meshes" / Path(source_path.name).with_suffix(".obj")
+        if dest.exists() and dest.read_text() != stl_obj(source_path.read_bytes()):
             raise ValueError("mesh basename collision")
-        dest.write_text(stl_obj(source.read_bytes()))
+        dest.write_text(stl_obj(source_path.read_bytes()))
         node.set("filename", str(dest))
     ext = ET.SubElement(root, "mujoco")
     ET.SubElement(
@@ -204,7 +330,7 @@ def prepare(
     opt = r.find("option")
     if opt is None:
         opt = ET.SubElement(r, "option")
-    opt.set("timestep", str(physical["physics_dt_us"] / 1e6))
+    opt.set("timestep", str(physics_dt / 1e6))
     opt.set("gravity", "0 0 -9.81")
     opt.set("iterations", "100")
     opt.set("tolerance", "1e-10")
@@ -313,19 +439,21 @@ def prepare(
         raise ValueError("no collision geometry for initial support")
     height = -lowest + physical["ground_clearance_m"]
 
-    def align(mapping):
-        # A map that already names every controlled joint is authoritative per
-        # joint. The illustrative two-axis template is broadcast as before.
-        if set(mapping) == set(names):
-            return {name: mapping[name] for name in names}
-        first = next(iter(mapping.values()))
-        return {name: first for name in names}
-
-    cfg["runtime"]["damping"]["kd"] = align(cfg["runtime"]["damping"]["kd"])
+    cfg["runtime"]["damping"]["kd"] = _named(
+        cfg["runtime"]["damping"]["kd"], names, "runtime.damping.kd"
+    )
     for field in ("joint_velocity_limits", "torque_limits", "target_velocity_limits"):
-        cfg["runtime"]["safety"][field] = align(cfg["runtime"]["safety"][field])
+        cfg["runtime"]["safety"][field] = _named(
+            cfg["runtime"]["safety"][field],
+            names,
+            "runtime.safety." + field,
+        )
     for field in cfg["runtime"]["continuity"]:
-        cfg["runtime"]["continuity"][field] = align(cfg["runtime"]["continuity"][field])
+        cfg["runtime"]["continuity"][field] = _named(
+            cfg["runtime"]["continuity"][field],
+            names,
+            "runtime.continuity." + field,
+        )
     if "joint_position_limits" in cfg:
         limits = cfg["joint_position_limits"]
         # Optional narrowing is preserved by exact name; it is never broadcast
@@ -334,59 +462,76 @@ def prepare(
             name: dict(limits[name]) for name in names if name in limits
         }
     init = cfg["application"]["initialization"]
-    init["target_position"] = dict(zip(names, q))
-    init["gains"] = {
-        n: dict(kp=kp, kd=kd)
-        for n, kp, kd in zip(names, contract["action"]["kp"], contract["action"]["kd"])
-    }
+    if initial_pose is not None or "target_position" not in init:
+        init["target_position"] = dict(zip(names, q))
+    else:
+        init["target_position"] = _named(
+            init["target_position"], names, "application.initialization.target_position"
+        )
+    if "gains" in init:
+        init["gains"] = _named(init["gains"], names, "application.initialization.gains")
+        for name, gain in init["gains"].items():
+            if not isinstance(gain, dict) or set(gain) != {"kp", "kd"}:
+                raise ValueError(
+                    f"application.initialization.gains.{name} must declare kp and kd"
+                )
+    else:
+        init["gains"] = {
+            n: dict(kp=kp, kd=kd)
+            for n, kp, kd in zip(
+                names, contract["action"]["kp"], contract["action"]["kd"]
+            )
+        }
     cfg["application"]["policy"]["model_path"] = str(policy)
     cfg["dds"]["domain"] = 225
     cfg["telemetry"]["directory"] = str(output / "logs")
     (output / "logs").mkdir()
-    cfg["robot_instance"] = "robot-instance.json"
-    cfg["simulation"].update(
-        socket_directory=str(output / "run"),
-        engine_sha256=engine_identity()[0],
-        physics_dt_us=physical["physics_dt_us"],
-        initial_base_position=[0, 0, height],
-        initial_base_quaternion=[1, 0, 0, 0],
-        initial_joint_position=dict(zip(names, q)),
-    )
+    cfg["robot_instance"] = "instance.json"
     # The model carries the mechanical position range from the URDF and the
-    # actuator bounds the deployment may not exceed. The simulation guard is
-    # the deployment runtime limit, kept identical here so preparation never
-    # silently widens or narrows an existing run.
+    # physical velocity/torque requirements. Neither is guessed from run
+    # safety limits: URDF limit velocity/effort are authoritative where
+    # positive, and an explicit --model reference covers a bare URDF.
     joints = []
-    for name in names:
+    for name, (velocity, torque) in zip(names, physical_limits):
         lower, upper = urdf_limits[name]
         joints.append(
             dict(
                 name=name,
                 position_min=lower,
                 position_max=upper,
-                velocity_limit=cfg["runtime"]["safety"]["joint_velocity_limits"][name],
-                torque_limit=cfg["runtime"]["safety"]["torque_limits"][name],
+                velocity_limit=velocity,
+                torque_limit=torque,
             )
         )
-    model = dict(
+    model_document = dict(
         schema_version=1,
         model_id=model_id,
         revision=revision,
         units=dict(position="rad", velocity="rad_s", torque="Nm"),
         joints=joints,
     )
+    simulation_document = dict(
+        schema_version=1,
+        engine=engine,
+        engine_sha256=engine_identity()[0],
+        physics_dt_us=physics_dt,
+        socket_directory=str(output / "run"),
+        initial_base_position=[0, 0, height],
+        initial_base_quaternion=[1, 0, 0, 0],
+        initial_joint_position=dict(zip(names, q)),
+        model_path=path.name,
+        asset_sha256=closure(path)["digest"],
+        base_body="pelvis",
+        imu_site="imu",
+        weld_name="support",
+        joint_mapping={n: dict(joint=n, actuator=n) for n in names},
+        physics=dict(physics),
+    )
     instance = dict(
         schema_version=1,
-        robot_model="robot-model.json",
+        robot_model="model.json",
         backend="sim",
-        simulation=dict(
-            model_path=path.name,
-            asset_sha256=closure(path)["digest"],
-            base_body="pelvis",
-            imu_site="imu",
-            weld_name="support",
-            joint_mapping={n: dict(joint=n, actuator=n) for n in names},
-        ),
+        simulation="simulation.json",
     )
     manifest = dict(
         source_urdf_sha256=sha256(urdf),
@@ -397,6 +542,7 @@ def prepare(
         historical_training_mesh_bytes_attested=False,
         policy_sha256=sha256(policy),
         physical_profile=physical,
+        simulation_source=source,
         conversion="MuJoCo URDF inertias/fixed links preserved; free pelvis/weld/direct motors/body IMU/flat plane added; STL converted to OBJ preserving binary32 triangle coordinates (no decimation); convex mesh collision; self collision disabled; no implicit PD/clipping",
         tau_est="qfrc_actuator at mapped joint DOF; excludes constraint reactions",
         imu="site wxyz world orientation; gyro body rad/s; acceleration body specific force including upward gravity at rest",
@@ -409,18 +555,38 @@ def prepare(
         ),
         prepared_closure=closure(path),
     )
+    # The generated preparation copy must describe exactly the manifest profile;
+    # drift here would make the run document claim physics it was not built from.
+    if (
+        simulation_document["physics"]
+        != {
+            key: value
+            for key, value in manifest["physical_profile"].items()
+            if key != "physics_dt_us"
+        }
+        or simulation_document["physics_dt_us"]
+        != manifest["physical_profile"]["physics_dt_us"]
+    ):
+        raise ValueError("generated simulation physics differs from prepared manifest")
     path.with_suffix(".manifest.json").write_text(json.dumps(manifest, indent=2))
-    (output / "robot-model.json").write_text(json.dumps(model, indent=2) + "\n")
-    (output / "robot-instance.json").write_text(json.dumps(instance, indent=2) + "\n")
-    (output / "sdk.json").write_text(json.dumps(cfg, indent=2) + "\n")
-    return output / "sdk.json"
+    (output / "model.json").write_text(json.dumps(model_document, indent=2) + "\n")
+    (output / "instance.json").write_text(json.dumps(instance, indent=2) + "\n")
+    (output / "simulation.json").write_text(
+        json.dumps(simulation_document, indent=2) + "\n"
+    )
+    (output / "run.json").write_text(json.dumps(cfg, indent=2) + "\n")
+    return output / "run.json"
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    for name in ("urdf", "policy", "output", "template", "profile"):
+    for name in ("urdf", "policy", "output", "run", "simulation"):
         p.add_argument("--" + name, required=True)
     p.add_argument("--metadata-python", default="python3")
+    p.add_argument(
+        "--model",
+        help="existing model document used only for velocity/torque limits the URDF does not declare positively",
+    )
     p.add_argument(
         "--initial-pose",
         help="optional JSON object (inline or file path) of controlled joint names to initial angles",
@@ -433,12 +599,13 @@ def main():
             a.urdf,
             a.policy,
             a.output,
-            a.template,
-            a.profile,
+            a.run,
+            a.simulation,
             a.metadata_python,
             load_initial_pose(a.initial_pose),
             a.model_id,
             a.revision,
+            a.model,
         )
     )
 

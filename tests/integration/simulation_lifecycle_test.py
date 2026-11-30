@@ -17,7 +17,7 @@ assert (
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tests/support/simulation"))
 from fake_engine import FakeEngine  # noqa: E402
-from launch_fixture import prepare  # noqa: E402
+from launch_fixture import prepare, update_simulation  # noqa: E402
 from simulation.main import Runner, load_bootstrap  # noqa: E402
 
 
@@ -29,7 +29,7 @@ def run(build, mode="leave"):
         cfg = json.loads(config.read_text())
         cfg["dds"]["domain"] = 224
         cfg["input"]["bindings"].update(exit="q", velocity_yaw_left="x")
-        cfg["simulation"]["socket_directory"] = str(d)
+        update_simulation(config, socket_directory=str(d))
         fixture = json.loads((d / "deployment.json").read_text())
         if stop_pending:
             import importlib.util

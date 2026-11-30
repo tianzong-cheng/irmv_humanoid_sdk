@@ -3,7 +3,7 @@
   "description": "A flood of ordinary tracking requests must not starve the stop lane and must not block the control loop: the stop is applied while the flood runs, the target keeps being served, and the runtime reports the requests it dropped. One flood client is used on purpose: two of them saturate the DDS reader itself, which loses even the stop sample before the runtime can classify it, and that is a transport limit rather than the lane separation under test.",
   "domain": 208,
   "runtime": {
-    "config": "config/sdk.json",
+    "config": "config/fake/run.json",
     "fake_scenario": "tests/support/fake_ramp.json",
     "output_trace": "trace_run%d.jsonl"
   },

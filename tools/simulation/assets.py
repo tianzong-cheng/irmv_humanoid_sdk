@@ -145,6 +145,46 @@ def verify_binding(normalized):
     return dict(engine=engine, asset=manifest, policy_sha256=manifest["policy_sha256"])
 
 
+def verify_preparation(simulation, simulation_path):
+    """Check the optional preparation physics against the prepared manifest.
+
+    The runtime deliberately ignores preparation fields for control.  A
+    prepared simulation document may carry the physical profile it was built
+    from; that copy must still match the manifest beside the compiled XML, or
+    the document would silently describe a different robot than the asset.
+    """
+    if "physics" not in simulation:
+        return
+    physics = simulation["physics"]
+    if not isinstance(physics, dict):
+        raise ValueError("simulation physics must be an object")
+    if "physics_dt_us" in physics:
+        raise ValueError("physics_dt_us belongs at the simulation top level")
+    model_ref = simulation.get("model_path")
+    if not isinstance(model_ref, str) or not model_ref:
+        raise ValueError("simulation must declare a non-empty model_path")
+    model = Path(model_ref)
+    if not model.is_absolute():
+        model = Path(simulation_path).parent / model
+    # Match the C++ asset path canonicalization: a symlinked XML is attested
+    # and described by the manifest beside its resolved target.
+    model = model.resolve()
+    manifest_path = model.with_suffix(".manifest.json")
+    manifest = json.loads(manifest_path.read_text())
+    profile = manifest.get("physical_profile")
+    if not isinstance(profile, dict):
+        raise ValueError("prepared manifest has no physical profile")
+    expected = {key: value for key, value in profile.items() if key != "physics_dt_us"}
+    if physics != expected:
+        raise ValueError(
+            "simulation physics differs from the prepared manifest; re-prepare explicitly"
+        )
+    if simulation.get("physics_dt_us") != profile.get("physics_dt_us"):
+        raise ValueError(
+            "simulation physics_dt_us differs from the prepared manifest; re-prepare explicitly"
+        )
+
+
 def binary_stl(data):
     """Preserve triangle coordinates/normals; convert ASCII STL to binary storage."""
     import re

@@ -149,39 +149,40 @@ def failure_report(name, runtime, detail):
 
 def build_workspace(source_dir):
     workspace = Path(tempfile.mkdtemp(prefix="runtime_cli_"))
-    config = json.loads((source_dir / "config/sdk.json").read_text("utf-8"))
+    config = json.loads((source_dir / "config/fake/run.json").read_text("utf-8"))
     config["telemetry"]["directory"] = str(workspace / "logs")
     config["dds"]["domain"] = CONFIG_DOMAIN
-    write_deployment(source_dir / "config/sdk.json", workspace / "config.json", config)
+    write_deployment(
+        source_dir / "config/fake/run.json", workspace / "config.json", config
+    )
     real = json.loads(json.dumps(config))
-    real["deployment"] = "real"
-    real["backend"] = "real"
-    model = resolve_model(source_dir / "config/sdk.json")
+    model = resolve_model(source_dir / "config/fake/run.json")
+    model["buses"] = [
+        {
+            "name": "can0",
+            "device_type": 41,
+            "arbitration_bps": 1000000,
+            "data_bps": 5000000,
+            "iso_mode": True,
+            "resistance_enabled": False,
+        }
+    ]
+    model["actuators"] = {
+        joint["name"]: {
+            "bus": "can0",
+            "motor_id": index + 1,
+            "direction": 1,
+            "reduction_ratio": 1.0,
+            "torque_constant": 1.0,
+        }
+        for index, joint in enumerate(model["joints"])
+    }
     instance = {
         "schema_version": 1,
         "backend": "real",
-        "buses": [
-            {
-                "name": "can0",
-                "device_type": 41,
-                "device_index": 0,
-                "channel": 0,
-                "arbitration_bps": 1000000,
-                "data_bps": 5000000,
-                "iso_mode": True,
-                "resistance_enabled": False,
-            },
-        ],
+        "buses": {"can0": {"device_index": 0, "channel": 0}},
         "actuators": {
-            joint["name"]: {
-                "bus": "can0",
-                "motor_id": index + 1,
-                "direction": 1,
-                "reduction_ratio": 1.0,
-                "encoder_offset": 0.0,
-                "torque_constant": 1.0,
-            }
-            for index, joint in enumerate(model["joints"])
+            joint["name"]: {"encoder_offset": 0.0} for joint in model["joints"]
         },
     }
     write_robot(workspace / "real.json", real, model, instance)

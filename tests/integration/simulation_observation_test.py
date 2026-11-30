@@ -120,19 +120,27 @@ def run(build, peer, yaw):
     try:
         model = directory / "model.xml"
         model.write_text(MODEL)
-        cfg = json.loads((ROOT / "config/sdk.json").read_text())
-        cfg.update(deployment="simulation", backend="sim")
+        cfg = json.loads((ROOT / "config/fake/run.json").read_text())
         cfg["dds"]["domain"] = DOMAIN
         cfg["telemetry"]["directory"] = str(directory)
         cfg["telemetry"]["recorder"]["enabled"] = False
         cfg["application"]["policy"]["model_path"] = None
-        cfg["simulation"] = dict(
-            socket_directory=str(directory),
+        simulation = dict(
+            schema_version=1,
             engine="mujoco_warp",
             engine_sha256="a" * 64,
             physics_dt_us=1000,
+            socket_directory=str(directory),
             host_startup_timeout_us=30000000,
             host_phase_timeout_us=10000000,
+            model_path=model.name,
+            asset_sha256="b" * 64,
+            base_body="base",
+            imu_site="imu",
+            weld_name="support",
+            joint_mapping={
+                n: dict(joint=n, actuator=n) for n in ("test_left", "test_right")
+            },
             initial_base_position=[0, 0, 1.2],
             initial_base_quaternion=quaternion(0.45, -0.30, yaw),
             initial_joint_position=dict(zip(("test_left", "test_right"), Q)),
@@ -141,16 +149,6 @@ def run(build, peer, yaw):
             "schema_version": 1,
             "robot_model": None,  # Replaced by write_robot with the generated name.
             "backend": "sim",
-            "simulation": {
-                "model_path": model.name,
-                "asset_sha256": "b" * 64,
-                "base_body": "base",
-                "imu_site": "imu",
-                "weld_name": "support",
-                "joint_mapping": {
-                    n: dict(joint=n, actuator=n) for n in ("test_left", "test_right")
-                },
-            },
         }
         robot_model = {
             "schema_version": 1,
@@ -168,8 +166,8 @@ def run(build, peer, yaw):
                 for n in ("test_left", "test_right")
             ],
         }
-        config = directory / "sdk.json"
-        write_robot(config, cfg, robot_model, instance)
+        config = directory / "run.json"
+        write_robot(config, cfg, robot_model, instance, simulation)
         contract = json.loads(
             (ROOT / "tests/support/deployment/valid_two_axis.json")
             .read_text()

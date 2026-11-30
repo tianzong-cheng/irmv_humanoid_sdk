@@ -3,7 +3,7 @@
   "description": "The fake feedback exceeds runtime.safety.joint_velocity_limits before the runtime leaves Boot, so the lower execution state machine latches JointVelocityExceeded; the real application reports that lower fault in step (behavior=Fault with the lower runtime=Fault, its own cause=RuntimeFault and no target), never claims a stop, and exits bounded and honest - stop=unknown, naming the lower fault, exit 3 - without touching the latched fault. The other half of the lower-fault acceptance, a refused torque write and the single Reset that clears it, is application_fault.",
   "domain": 219,
   "runtime": {
-    "config": "config/sdk.json",
+    "config": "config/fake/run.json",
     "fake_scenario": "tests/support/fake_overspeed.json",
     "output_trace": "trace_run%d.jsonl"
   },

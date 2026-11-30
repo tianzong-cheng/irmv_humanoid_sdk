@@ -3,7 +3,7 @@
   "description": "The documented operator path of the two-process deployment (against static feedback, so the path can be walked twice): Starting -> Standby -> Damping -> Initializing -> Ready -> Damping -> Standby by keyboard through a PTY, then the ordered exit **from Ready while the runtime is still Tracking**, confirmed by a fresh lower state and without latching any Fault on the way out, and the runtime outliving the application while it keeps damping without a supervisor. A second application process then starts against that left-over damping state and has to take the runtime over: it acquires a session, asks for ZeroTorque while the lower layer is damping, reaches Standby on the confirmed fresh ZeroTorque - never into a behaviour that could move - and leaves through its own confirmed ordered exit. The runtime is then left damping without a supervisor and deliberately refuses to leave on SIGTERM, which the scenario reports.",
   "domain": 213,
   "runtime": {
-    "config": "config/sdk.json",
+    "config": "config/fake/run.json",
     "fake_scenario": "tests/support/fake_static.json",
     "output_trace": "trace_run%d.jsonl"
   },

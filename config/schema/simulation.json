@@ -1,0 +1,248 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://irmv.example/schema/simulation-v1.json",
+  "title": "IRMV simulation configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "$comment": "Simulation layer of the three-layer configuration, referenced by a Sim instance. One prepared file owns the asset identity, the MuJoCo XML path (relative to this file), the body/site/weld names, the engine joint and actuator mapping, simulator identity and timing, the initial scene pose, and optional preparation physics. Runtime ignores the preparation physics for control; the Python launch verifies it against the prepared manifest so drift is refused instead of silently accepted. The same schema also admits the preparation-only preset shipped in config/simulation/simulation.json: that form carries only schema_version, engine, physics_dt_us and physics, is not runnable, and exists to prepare an asset. LoadConfig additionally requires finite poses, a unit wxyz quaternion (squared norm tolerance 1e-6), initial joints within limits, an integral control period, and physics_dt_us dividing the control period. LoadApplicationConfig requires periodic supervision to be integral control periods; ValidateSimulationPolicy validates the selected local source and ONNX-owned policy period after model loading.",
+  "required": [
+    "schema_version",
+    "engine",
+    "physics_dt_us"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "engine": {
+      "const": "mujoco_warp"
+    },
+    "physics_dt_us": {
+      "$ref": "#/$defs/positiveTimeUs"
+    },
+    "socket_directory": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^/[^\\u0000]*$",
+      "maxLength": 80,
+      "$comment": "Loader additionally limits UTF-8 byte length to 80 for Unix socket endpoint suffixes."
+    },
+    "engine_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "model_path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^[^\\u0000]+$",
+      "$comment": "Prepared MuJoCo model path, resolved against this simulation file. The loader opens it; the path itself is not the asset identity."
+    },
+    "asset_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "host_startup_timeout_us": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3600000000,
+      "default": 120000000
+    },
+    "host_phase_timeout_us": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3600000000,
+      "default": 30000000
+    },
+    "base_body": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^\\u0000]+$"
+    },
+    "imu_site": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^\\u0000]+$"
+    },
+    "weld_name": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^\\u0000]+$"
+    },
+    "initial_base_position": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "number"
+      }
+    },
+    "initial_base_quaternion": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": {
+        "type": "number"
+      }
+    },
+    "initial_joint_position": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "$ref": "#/$defs/jointName"
+      },
+      "additionalProperties": {
+        "type": "number"
+      }
+    },
+    "joint_mapping": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 64,
+      "propertyNames": {
+        "$ref": "#/$defs/jointName"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "joint",
+          "actuator"
+        ],
+        "properties": {
+          "joint": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^\\u0000]+$"
+          },
+          "actuator": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^\\u0000]+$"
+          }
+        }
+      },
+      "$comment": "SDK active logical name -> engine joint and actuator. LoadConfig requires exact SDK completeness and unique engine joint/actuator names."
+    },
+    "physics": {
+      "$ref": "#/$defs/physics"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "not": {
+          "required": [
+            "model_path"
+          ]
+        }
+      },
+      "then": {
+        "required": [
+          "physics"
+        ],
+        "properties": {
+          "schema_version": true,
+          "engine": true,
+          "physics_dt_us": true,
+          "physics": true
+        },
+        "additionalProperties": false,
+        "$comment": "Preparation-only preset: not a runnable simulation layer. prepare_simulation_asset.py reads it and writes a complete prepared simulation document."
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "model_path"
+        ]
+      },
+      "then": {
+        "required": [
+          "socket_directory",
+          "engine_sha256",
+          "model_path",
+          "asset_sha256",
+          "base_body",
+          "imu_site",
+          "weld_name",
+          "initial_base_position",
+          "initial_base_quaternion",
+          "initial_joint_position",
+          "joint_mapping"
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "jointName": {
+      "type": "string",
+      "format": "irmv-joint-name",
+      "minLength": 1,
+      "maxLength": 64,
+      "$comment": "The required irmv-joint-name format checker accepts exactly 1..64 UTF-8 encoded bytes; maxLength alone counts Unicode code points and is not sufficient."
+    },
+    "positiveTimeUs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 18446744073709551615
+    },
+    "physics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "leg_armature",
+        "foot_armature",
+        "joint_damping",
+        "joint_frictionloss",
+        "contact_friction",
+        "ground_clearance_m",
+        "self_collision"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "leg_armature": {
+          "type": "number",
+          "minimum": 0
+        },
+        "foot_armature": {
+          "type": "number",
+          "minimum": 0
+        },
+        "joint_damping": {
+          "type": "number",
+          "minimum": 0
+        },
+        "joint_frictionloss": {
+          "type": "number",
+          "minimum": 0
+        },
+        "contact_friction": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number",
+            "minimum": 0
+          },
+          "$comment": "Sliding, torsional and rolling friction coefficients."
+        },
+        "ground_clearance_m": {
+          "type": "number",
+          "minimum": 0
+        },
+        "self_collision": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "$comment": "Preparation physics carried into the prepared layer. physics_dt_us is the single top-level value and is never duplicated here. The Python launch verifies these fields against the prepared manifest; runtime does not use them to control the robot."
+    }
+  }
+}

@@ -100,7 +100,7 @@ int CheckRejectedOwnerFrame(const RuntimeConfig &config, const Id &runtime,
 }  // namespace
 
 int main() {
-  const RuntimeConfig config = LoadConfig("config/sdk.json");
+  const RuntimeConfig config = LoadConfig("config/fake/run.json");
   CHECK(config.joint_count() == 2);
   CHECK(config.timeouts.command_us == kCommandTimeoutUs);
   CHECK(config.timeouts.source_state_us == kSourceTimeoutUs);

@@ -15,7 +15,8 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
 from irmv_console import application_line, notice, shutdown_result
-from simulation.assets import verify_binding
+from simulation.assets import verify_binding, verify_preparation
+from simulation.layers import resolve as resolve_layers
 from simulation.main import Runner, load_bootstrap, warp_engine
 
 
@@ -153,6 +154,8 @@ class Experiment:
                 self.application_output = None
 
     def preflight(self):
+        if self.config.is_file():
+            validate_preparation(self.config)
         normalized = json.loads(
             subprocess.check_output(
                 [str(self.normalizer), str(self.config)]
@@ -389,6 +392,14 @@ class Experiment:
                     default=lambda x: x.hex() if isinstance(x, bytes) else str(x),
                 )
             )
+
+
+def validate_preparation(config):
+    """Tie the optional preparation physics to the manifest beside the XML."""
+    layers = resolve_layers(config)
+    if layers.backend != "sim":
+        return
+    verify_preparation(layers.simulation, layers.simulation_path)
 
 
 def main():

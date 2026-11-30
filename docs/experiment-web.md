@@ -26,7 +26,7 @@ reader's committed files; the live tail is a temporary, bounded view.
    this and does not start the service:
 
    ```bash
-   python3 tools/sdk_launch.py --config config/sdk.json --domain 3 \
+   python3 tools/sdk_launch.py --config config/fake/run.json --domain 3 \
      --web-telemetry-socket /data0/<user>/web/live.sock
    ```
 
@@ -34,8 +34,8 @@ reader's committed files; the live tail is a temporary, bounded view.
 
    ```bash
    export IRMV_WEB_TELEMETRY_SOCKET=/data0/<user>/web/live.sock
-   build/robot_runtime --config config/sdk.json --domain 3
-   build/application  --config config/sdk.json --domain 3
+   build/robot_runtime --config config/fake/run.json --domain 3
+   build/application  --config config/fake/run.json --domain 3
    ```
 
    The environment is read once at startup. Without it the recorder makes no

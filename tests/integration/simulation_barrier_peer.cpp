@@ -40,8 +40,9 @@ bool ReportProcessed(Transport& transport,
 }  // namespace
 int main(int argc, char** argv) {
   CHECK(argc == 2);
-  auto cfg = configuration::LoadConfig("config/sdk.json", {222});
-  auto app = configuration::LoadApplicationConfig("config/sdk.json", {222});
+  auto cfg = configuration::LoadConfig("config/fake/run.json", {222});
+  auto app =
+      configuration::LoadApplicationConfig("config/fake/run.json", {222});
   simulation::SimulationClock clock({1}, 2000);
   auto lower = std::make_unique<transport::DdsTransport>(cfg);
   auto upper = std::make_unique<transport::ClientTransport>(app);

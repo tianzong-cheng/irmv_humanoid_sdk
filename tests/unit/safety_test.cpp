@@ -175,7 +175,7 @@ JointCommand CommandFor(const RuntimeConfig &config) {
 }  // namespace
 
 int main() {
-  const RuntimeConfig config = LoadConfig("config/sdk.json");
+  const RuntimeConfig config = LoadConfig("config/fake/run.json");
   CHECK(config.joint_count() == 2);
   CHECK(config.torque_limits[0] == 20.0);
   CHECK(config.torque_limits[1] == 20.0);

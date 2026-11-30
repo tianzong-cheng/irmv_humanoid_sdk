@@ -1,8 +1,6 @@
 {
   "schema_version": 1,
-  "deployment": "fake_only",
-  "backend": "fake",
-  "robot_instance": "robot-instance-fake.json",
+  "robot_instance": "instance.json",
   "runtime": {
     "control_hz": 500,
     "damping": {

@@ -8,12 +8,8 @@
 #   <prefix>/bin/application        the supervising upper layer
 #   <prefix>/lib/                   the shared libraries they need and that are
 #                                   not provided system-wide
-#   <prefix>/etc/irmv/sdk.json              the shipped default Fake deployment
-#   <prefix>/etc/irmv/robot-instance-fake.json  its Fake robot instance
-#   <prefix>/etc/irmv/robot-model-fake.json     the model it references
-#   <prefix>/etc/irmv/sdk.schema.json
-#   <prefix>/etc/irmv/robot-instance.schema.json
-#   <prefix>/etc/irmv/robot-model.schema.json
+#   <prefix>/etc/irmv/fake/{run,instance,model}.json
+#   <prefix>/etc/irmv/schema/{run,instance,model,simulation}.json
 #
 # No production hardware instance is installed: a runnable Real file contains
 # measured calibration and is provisioned by the operator, never shipped as a
@@ -52,20 +48,32 @@ endif()
 # default deployment file, the bound simulation interpreter and the compiled
 # Real capability are constants of this build: a moved prefix still points at
 # its own etc/irmv, and a Real build never silently starts the shipped Fake
-# deployment. The development default is the shipped sdk.json; the sim and robot
-# presets point at etc/irmv/deployment-sdk.json, which the operator provisions
+# deployment. A development build defaults to fake/run.json; the sim and robot
+# presets point at etc/irmv/run.json, which the operator provisions
 # explicitly and which is not installed as a sample. The path is relative to the
 # installed bin directory, so it survives copying the prefix.
 if(IRMV_ENABLE_REAL_BACKEND)
-  set(_irmv_default_launch_config_name "deployment-sdk.json")
+  set(_irmv_default_launch_config_name "run.json")
 else()
-  set(_irmv_default_launch_config_name "sdk.json")
+  set(_irmv_default_launch_config_name "fake/run.json")
 endif()
 file(
   RELATIVE_PATH _irmv_default_launch_config
   "${CMAKE_INSTALL_FULL_BINDIR}"
   "${CMAKE_INSTALL_FULL_SYSCONFDIR}/irmv/${_irmv_default_launch_config_name}"
 )
+# Reconfiguring a build from before the layout change must not retain the old
+# built-in path. Leave custom launcher paths untouched.
+foreach(_irmv_old_name IN ITEMS sdk.json deployment-sdk.json)
+  file(
+    RELATIVE_PATH _irmv_old_launch_config
+    "${CMAKE_INSTALL_FULL_BINDIR}"
+    "${CMAKE_INSTALL_FULL_SYSCONFDIR}/irmv/${_irmv_old_name}"
+  )
+  if(IRMV_LAUNCH_CONFIG STREQUAL _irmv_old_launch_config)
+    unset(IRMV_LAUNCH_CONFIG CACHE)
+  endif()
+endforeach()
 set(
   IRMV_LAUNCH_CONFIG "${_irmv_default_launch_config}"
   CACHE STRING
@@ -93,12 +101,7 @@ endif()
 # configuration contract, not of a test. A Real instance is deliberately not
 # installed: its calibration must be measured, never guessed.
 install(
-  FILES "${PROJECT_SOURCE_DIR}/config/sdk.json"
-        "${PROJECT_SOURCE_DIR}/config/robot-instance-fake.json"
-        "${PROJECT_SOURCE_DIR}/config/robot-model-fake.json"
-        "${PROJECT_SOURCE_DIR}/config/sdk.schema.json"
-        "${PROJECT_SOURCE_DIR}/config/robot-instance.schema.json"
-        "${PROJECT_SOURCE_DIR}/config/robot-model.schema.json"
+  DIRECTORY "${PROJECT_SOURCE_DIR}/config/fake" "${PROJECT_SOURCE_DIR}/config/schema"
   DESTINATION "${CMAKE_INSTALL_SYSCONFDIR}/irmv"
 )
 

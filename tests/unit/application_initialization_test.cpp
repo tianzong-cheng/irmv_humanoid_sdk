@@ -55,7 +55,7 @@ irmv::protocol::Id Producer() {
 }
 
 ApplicationConfig FakeConfig() {
-  return LoadApplicationConfig("config/sdk.json");
+  return LoadApplicationConfig("config/fake/run.json");
 }
 
 // One fresh state whose feedback reports the two joints at `position`/

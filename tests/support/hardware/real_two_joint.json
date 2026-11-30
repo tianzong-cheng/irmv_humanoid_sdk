@@ -1,7 +1,5 @@
 {
   "schema_version": 1,
-  "deployment": "real",
-  "backend": "real",
   "robot_instance": "real_two_joint.instance.json",
   "runtime": {
     "control_hz": 500,

@@ -3,7 +3,7 @@
   "description": "The fake backend refuses the torque write of a tracking tick: the runtime latches the refusal as a fault, commands zero torque instead of the refused target, and only a matching Reset clears the fault once the write path is healthy again. The output trace carries two records for every refused tick, and the consumer reduces them to the effective write.",
   "domain": 210,
   "runtime": {
-    "config": "config/sdk.json",
+    "config": "config/fake/run.json",
     "fake_scenario": "tests/support/fake_write_refused.json",
     "output_trace": "trace_run%d.jsonl"
   },

@@ -128,7 +128,7 @@ def main() -> int:
     config_path = (
         args.config.resolve()
         if args.config is not None
-        else source_root / "config" / "sdk.json"
+        else source_root / "config/fake/run.json"
     )
     runtime_binary = str(Path(args.robot_runtime).resolve())
     work = args.work_dir

@@ -136,7 +136,7 @@ void PrintState(const irmv::protocol::RobotState &state) {
 }
 
 struct Options {
-  std::string config_path{"config/sdk.json"};
+  std::string config_path{"config/fake/run.json"};
   std::uint32_t domain{0};
   double seconds{0.0};
   // Seconds after startup at which the peer asks the runtime to reset the

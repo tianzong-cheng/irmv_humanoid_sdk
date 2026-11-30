@@ -1,9 +1,11 @@
-"""Read the three declarative robot layers for standalone Python consumers.
+"""Read the four declarative robot layers for standalone Python consumers.
 
 The C++ SDK loader owns validation, limit intersection and configuration
 identity.  This module only follows the same explicit references for offline
-tools that need raw model or instance data (for example evidence evaluation).
-It never merges layers and never accepts the retired single-file layout.
+tools that need raw model, instance or simulation data (for example evidence
+evaluation).  It never merges layers and never accepts the retired single-file
+layout.  A Sim instance names its simulation document by a relative file path;
+that document then names the MuJoCo XML relative to itself.
 """
 
 import json
@@ -17,28 +19,29 @@ class LayerError(ValueError):
 
 @dataclass(frozen=True)
 class Layers:
-    """The three documents and the paths that declared them."""
+    """The four documents and the paths that declared them."""
 
-    deployment_path: Path
-    deployment: dict
+    run_path: Path
+    run: dict
     instance_path: Path
     instance: dict
     model_path: Path
     model: dict
+    simulation_path: Path | None
+    simulation: dict
 
     @property
-    def simulation(self) -> dict:
-        """The simulation asset section owned by the robot instance."""
-        value = self.instance.get("simulation")
-        return value if isinstance(value, dict) else {}
+    def backend(self) -> str:
+        value = self.instance.get("backend")
+        return value if isinstance(value, str) else ""
 
     def joint_names(self) -> tuple[str, ...]:
         """Model joint order; the SDK filters active slots in this order."""
         return tuple(joint["name"] for joint in self.model["joints"])
 
     def joint_position_bounds(self) -> list[dict]:
-        """Effective position bounds for a C++-validated Sim deployment."""
-        overrides = self.deployment.get("joint_position_limits", {})
+        """Effective position bounds for a C++-validated Sim run."""
+        overrides = self.run.get("joint_position_limits", {})
         bounds = []
         for joint in self.model["joints"]:
             name = joint["name"]
@@ -55,6 +58,20 @@ class Layers:
                 )
             )
         return bounds
+
+    def simulation_model_path(self) -> Path:
+        """The MuJoCo XML, resolved from the simulation document's directory."""
+        if self.simulation_path is None:
+            raise LayerError("run has no simulation layer")
+        value = self.simulation.get("model_path")
+        if not isinstance(value, str) or not value:
+            raise LayerError(
+                f"simulation file must declare a non-empty model_path: {self.simulation_path}"
+            )
+        path = Path(value)
+        if not path.is_absolute():
+            path = self.simulation_path.parent / path
+        return path.resolve()
 
 
 def _read_object(path: Path, layer: str) -> dict:
@@ -76,27 +93,32 @@ def _reference(document: dict, key: str, owner: Path, layer: str) -> Path:
     if not isinstance(value, str) or not value:
         raise LayerError(f"{layer} file must declare a non-empty {key}: {owner}")
     # An absolute reference is authoritative after a launcher relocates the
-    # deployment snapshot; a relative one is resolved from its declaring file.
+    # snapshot; a relative one is resolved from its declaring file.
     return (owner.parent / value).resolve()
 
 
 def resolve(path) -> Layers:
-    """Resolve deployment -> robot instance -> robot model by explicit reference.
+    """Resolve run -> instance -> model -> external simulation by reference.
 
     This is intentionally a resolver, not a second loader: it checks structure
     needed to expose the documents and leaves numeric/runtime validation to the
-    authoritative C++ loader.  Legacy single-file deployments are refused.
+    authoritative C++ loader.  Legacy single-file layouts are refused.
     """
-    deployment_path = Path(path).resolve()
-    deployment = _read_object(deployment_path, "deployment")
-    if "robot" in deployment:
+    run_path = Path(path).resolve()
+    run = _read_object(run_path, "run")
+    if "robot" in run:
         raise LayerError(
-            "deployment uses the retired single-file robot object; "
+            "run uses the retired single-file robot object; "
             "declare robot_instance instead"
         )
-    instance_path = _reference(
-        deployment, "robot_instance", deployment_path, "deployment"
-    )
+    retired = [key for key in ("deployment", "backend", "simulation") if key in run]
+    if retired:
+        raise LayerError(
+            "run uses retired layout fields ("
+            + ", ".join(sorted(retired))
+            + "); move them to the instance and simulation layers"
+        )
+    instance_path = _reference(run, "robot_instance", run_path, "run")
     instance = _read_object(instance_path, "robot instance")
     model_path = _reference(instance, "robot_model", instance_path, "robot instance")
     model = _read_object(model_path, "robot model")
@@ -108,14 +130,30 @@ def resolve(path) -> Layers:
     for joint in joints:
         if not isinstance(joint, dict) or not isinstance(joint.get("name"), str):
             raise LayerError(f"robot model joint is malformed: {model_path}")
+    embedded = instance.get("simulation")
+    simulation_path = None
+    simulation = {}
+    if isinstance(embedded, dict):
+        raise LayerError(
+            "robot instance embeds a simulation object; declare a simulation "
+            "file path instead"
+        )
+    if embedded is not None:
+        simulation_path = _reference(
+            instance, "simulation", instance_path, "robot instance"
+        )
+        simulation = _read_object(simulation_path, "simulation")
+    elif instance.get("backend") == "sim":
+        raise LayerError(
+            f"Sim robot instance must declare a simulation file: {instance_path}"
+        )
     return Layers(
-        deployment_path=deployment_path,
-        deployment=deployment,
+        run_path=run_path,
+        run=run,
         instance_path=instance_path,
         instance=instance,
         model_path=model_path,
         model=model,
+        simulation_path=simulation_path,
+        simulation=simulation,
     )
-
-
-resolve_deployment = resolve

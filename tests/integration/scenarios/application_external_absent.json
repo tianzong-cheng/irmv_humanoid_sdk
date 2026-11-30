@@ -3,7 +3,7 @@
   "description": "The external locomotion source of a deployment that has no producer process running. Selecting it is no longer a startup refusal: the application starts, supervises its link exactly as in every other mode, reports once - after the configured registration window - that the configured source has nobody to run it, and keeps supervising afterwards, so a producer that starts later is still selected. The operator may still walk Standby -> Damping -> Ready; asking for the locomotion behaviour arms a source that has produced no first frame, so the behaviour keeps holding Ready instead of authorizing anything, and the ordered exit is the one confirmed stop as always.",
   "domain": 228,
   "runtime": {
-    "config": "config/sdk.json",
+    "config": "config/fake/run.json",
     "fake_scenario": "tests/support/fake_static.json",
     "output_trace": "trace_run%d.jsonl"
   },

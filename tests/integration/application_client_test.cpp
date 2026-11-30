@@ -59,11 +59,11 @@ using irmv::protocol::Operation;
 using irmv::protocol::RejectReason;
 using irmv::protocol::ResultStatus;
 
-// A copied deployment keeps its relative references, so the instance and model
-// it names travel with it under the same names.
+// A copied run keeps its relative references, so the instance, model and
+// simulation document it names travel with it under the same names.
 void CopyConfigLayers(const fs::path &declaring_file, const json &document,
                       const fs::path &destination) {
-  for (const char *key : {"robot_instance", "robot_model"}) {
+  for (const char *key : {"robot_instance", "robot_model", "simulation"}) {
     if (!document.contains(key)) {
       continue;
     }
@@ -1012,16 +1012,16 @@ int main(int argc, char **argv) {
   // any other failure instead of letting the parser abort the process.
   const fs::path config_path = workspace / "config.json";
   try {
-    std::ifstream input(source / "config/sdk.json");
+    std::ifstream input(source / "config/fake/run.json");
     json document;
     input >> document;
     document["dds"]["domain"] = kConfigDomain;
     document["telemetry"]["directory"] = (workspace / "logs").string();
-    CopyConfigLayers(source / "config/sdk.json", document, workspace);
+    CopyConfigLayers(source / "config/fake/run.json", document, workspace);
     std::ofstream output(config_path);
     output << document.dump(2);
   } catch (const std::exception &error) {
-    std::cerr << "FAIL: " << (source / "config/sdk.json")
+    std::cerr << "FAIL: " << (source / "config/fake/run.json")
               << " did not parse: " << error.what() << "\n";
     return kExitFailure;
   }

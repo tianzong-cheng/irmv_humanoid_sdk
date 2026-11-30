@@ -22,5 +22,39 @@
       "velocity_limit": 10,
       "torque_limit": 20
     }
-  ]
+  ],
+  "buses": [
+    {
+      "name": "can0",
+      "device_type": 41,
+      "arbitration_bps": 1000000,
+      "data_bps": 5000000,
+      "iso_mode": true,
+      "resistance_enabled": false
+    },
+    {
+      "name": "can1",
+      "device_type": 41,
+      "arbitration_bps": 1000000,
+      "data_bps": 5000000,
+      "iso_mode": true,
+      "resistance_enabled": false
+    }
+  ],
+  "actuators": {
+    "test_left": {
+      "bus": "can0",
+      "motor_id": 1,
+      "direction": 1,
+      "reduction_ratio": 36.0,
+      "torque_constant": 0.1
+    },
+    "test_right": {
+      "bus": "can1",
+      "motor_id": 7,
+      "direction": -1,
+      "reduction_ratio": 10.0,
+      "torque_constant": 0.13
+    }
+  }
 }

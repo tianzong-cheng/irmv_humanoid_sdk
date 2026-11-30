@@ -40,7 +40,7 @@ def run_launcher(
             sys.executable,
             str(source / "tools/sdk_launch.py"),
             "--config",
-            str(config or source / "config/sdk.json"),
+            str(config or source / "config/fake/run.json"),
             "--runtime",
             str(runtime),
             "--application",
@@ -183,7 +183,7 @@ def main() -> int:
                 sys.executable,
                 str(source / "tools/sdk_launch.py"),
                 "--config",
-                str(source / "config/sdk.json"),
+                str(source / "config/fake/run.json"),
                 "--runtime",
                 str(runtime),
                 "--application",
@@ -263,10 +263,10 @@ def main() -> int:
 
         # A velocity action may be bound on its own; the label must name that
         # direction rather than the pair.
-        config = json.loads((source / "config/sdk.json").read_text())
+        config = json.loads((source / "config/fake/run.json").read_text())
         del config["input"]["bindings"]["velocity_forward"]
         one_way = workspace / "one-way.json"
-        write_deployment(source / "config/sdk.json", one_way, config)
+        write_deployment(source / "config/fake/run.json", one_way, config)
         single = run_launcher(source, workspace, runtime, app, config=one_way)
         try:
             if (
@@ -288,11 +288,11 @@ def main() -> int:
             and real_runtime.is_file()
             and real_application.is_file()
         ):
-            config = json.loads((source / "config/sdk.json").read_text())
+            config = json.loads((source / "config/fake/run.json").read_text())
             config["telemetry"]["directory"] = str(workspace / "real-logs")
             config["dds"]["domain"] = 20 + (os.getpid() % 60)
             real_config = workspace / "real.json"
-            write_deployment(source / "config/sdk.json", real_config, config)
+            write_deployment(source / "config/fake/run.json", real_config, config)
             environment = dict(os.environ)
             environment["IRMV_LAUNCH_TIMEOUT_S"] = "20"
             master, slave = pty.openpty()

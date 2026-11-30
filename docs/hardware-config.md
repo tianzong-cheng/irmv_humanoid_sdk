@@ -1,31 +1,28 @@
 # Hardware configuration
 
-The deployment is described by three JSON documents, each with its own schema:
+Start with `run.json`, which references `instance.json` through `robot_instance`.
+The instance selects its backend and references `model.json` through
+`robot_model`. A Sim instance also references `simulation.json`; it does not
+need hardware bindings or calibration. Resolve each relative path against the
+file declaring it.
 
-| Layer | File | Schema | Owns |
-| --- | --- | --- | --- |
-| Robot model | `robot-model-fake.json` | `robot-model.schema.json` | One revision of a robot model: joint topology and physical bounds, parallel-ankle geometry. No serial number, wiring, calibration or gains. |
-| Robot instance | `robot-instance-fake.json` | `robot-instance.schema.json` | One physical unit: the model it is, CAN wiring and calibration, and (Sim only) the simulated asset and engine mapping. |
-| Deployment | `sdk.json` | `sdk.schema.json` | This run: backend, control space, narrower limits, gains, policy, I/O, telemetry, DDS, and the simulation launch parameters. |
+| File | Owns |
+| --- | --- |
+| `run.json` | Active coordinates, running limits, gains, policy, I/O, telemetry and DDS. |
+| `instance.json` | The model and backend of this instance, per-unit calibration and device binding, or the Sim configuration reference. |
+| `model.json` | Joint topology, physical limits, geometry, fixed bus and motor assignments, motor specifications and installation direction. |
+| `simulation.json` | Sim-only asset bindings, physics and launch settings. |
 
-The deployment names `robot_instance`, the instance names `robot_model`, and each
-relative path is resolved against the directory of the file that declares it.
-Paths are not identity: the resolved data of all three layers is what the
-configuration digest covers, so moving files without changing content does not
-change `config_id`. There is no generic JSON merge and no fallback between
-layers.
+Schemas are in `config/schema/`. The packaged Fake trio is in `etc/irmv/fake/`.
+A Real installation needs verified model and instance values; test fixtures are
+not production hardware configuration.
 
-The shipped Fake deployment is installed as `sdk.json`,
-`robot-instance-fake.json` and `robot-model-fake.json`. The repository also
-contains test fixtures with arbitrary values; a production hardware file must be
-written only from verified values (see `docs/hardware-migration.md`).
+Configuration identity covers resolved data, not the reference paths.
 
 ## No legacy single-file format
 
-The old `robot` object inside the deployment is rejected, with a message naming
-`robot_instance`. The three-layer files are not optional: Fake, Real and Sim all
-load the same three layers, and there is no compatibility branch. `schema_version`
-is 1 in all three documents.
+The old inline `robot` object and the former split Sim configuration are not
+accepted. Declare `backend` only in the instance. `schema_version` is `1`.
 
 ## Model
 
@@ -73,8 +70,7 @@ The numbers in this illustrative example are not calibrated values.
         ],
         "roll_origin": [0.0, 0.0, -0.02],
         "seed": [0.0, 0.0]
-      },
-      "max_feedback_skew_us": 2000
+      }
     }
   ]
 }
@@ -96,8 +92,6 @@ Rules:
 - The calibrated AB interval of a parallel pair must lie inside `(-π, π)`.
   The solver uses one actuator revolution; a wrapped multi-turn calibration
   must be rebased before deployment.
-- `max_feedback_skew_us` is the largest receive-stamp skew between the two
-  actuator samples allowed to form one pair.
 
 Geometry belongs to the model, not to the deployment: changing the mechanism
 requires a new model revision, not tuning the robot file. The loader never falls
@@ -174,75 +168,32 @@ Paired safety behavior on Real:
 
 ## Instance
 
-A Fake instance is only its model reference:
+A Fake instance needs no calibration:
 
 ```json
-{"schema_version": 1, "robot_model": "robot-model-fake.json", "backend": "fake"}
+{"schema_version": 1, "robot_model": "model.json", "backend": "fake"}
 ```
 
-A Real instance adds buses, the per-actuator calibration, and optionally the IMU:
+A Real instance records the CAN device/channel for each model bus and the
+measured encoder zero for each physical actuator. Its `buses` object is keyed
+by model bus name and each binding supplies `device_index` and `channel`.
+Its `actuators` object is keyed by physical actuator name and each entry supplies
+`encoder_offset` in **rotor-side radians**. If an IMU is configured, the instance
+supplies `imu.hardware_id` and the model supplies `imu.baudrate`.
 
-```json
-{
-  "schema_version": 1,
-  "robot_model": "robot-model.json",
-  "backend": "real",
-  "buses": [
-    {"name": "can0", "device_type": 41, "device_index": 0, "channel": 0,
-     "arbitration_bps": 1000000, "data_bps": 5000000,
-     "iso_mode": true, "resistance_enabled": false}
-  ],
-  "imu": {"hardware_id": "VID_1234&PID_5678", "baudrate": 921600},
-  "actuators": {
-    "left_ankle_a": {
-      "bus": "can0", "motor_id": 16, "direction": -1,
-      "reduction_ratio": 22.64, "encoder_offset": 0.0,
-      "torque_constant": 2.2
-    }
-  }
-}
-```
+The Real model defines each bus's vendor type, bit rates, ISO mode and
+termination. The model's `actuators` object defines each motor's `bus`,
+`motor_id`, `direction`, effective `reduction_ratio`, `torque_constant`,
+and optional `motor_model`. For a parallel ankle use the AB actuator names,
+even in a PR run. The run's `ankle_feedback_skew_us` maps each ankle pair to the
+maximum receive-stamp difference accepted for a pair; it is not geometry or
+an encoder calibration.
 
-Actuator keys are physical names: an unpaired joint's own name, or a pair's
-`ab` names. The map must name exactly the physical actuators of the active
-layout, no more and no fewer. Each entry owns:
-
-- `bus`: a bus declared in the same instance; names are configuration-local.
-- `motor_id`: 1..31, unique per bus.
-- `direction`: exactly `-1` or `1`.
-- `reduction_ratio`: motor side / joint side, positive, applied exactly once.
-- `encoder_offset`: rad at the joint output, the calibrated zero.
-- `torque_constant`: N·m/A at the motor, positive.
-
-`(device_type, device_index, channel)` is unique per instance, and `channel` is
-0 or 1. The instance `backend` must equal the deployment `backend`. Real
-requires `buses` and `actuators`; Fake and Sim forbid CAN/IMU fields. Real with
-`runtime.imu_required=true` requires `imu`; Fake and Sim cannot declare one.
-
-Simulation asset facts also belong to the instance, under `simulation`:
-`model_path`, `asset_sha256`, `base_body`, `imu_site`, `weld_name` and
-`joint_mapping` (active logical name → engine joint and actuator). The loader
-requires exact joint-map completeness, unique engine joint/actuator names, and
-resolves `model_path` against the instance file. Fake and Real forbid this
-section. The launch parameters (`socket_directory`, `engine`, `engine_sha256`,
-`physics_dt_us`, host timeouts, initial pose and `initial_joint_position`) stay
-in the deployment's `simulation` section; `initial_joint_position` and
-`joint_mapping` are keyed by the active logical layout.
-
-## Calibration and asset ownership
-
-- The **model** owns geometry, topology and physical requirements. It must not
-  contain a serial number, a CAN address, a zero offset or a gain.
-- The **instance** owns the unit's calibration and simulated asset identity.
-  Calibration values must come from measurement on that unit; `direction`,
-  `reduction_ratio`, `encoder_offset` and `torque_constant` are applied exactly
-  once by the driver adapter.
-- The **deployment** owns runtime and policy choices: active control space,
-  narrower limits, damping, initialization, policy and I/O. It must not contain
-  hardware facts or geometry.
-
-Changing model geometry or instance calibration changes the configuration
-identity; moving the files without changing content does not.
+A Sim instance specifies `backend: "sim"` and `simulation: "simulation.json"`
+instead of hardware fields. The referenced file owns the XML path and digest,
+joint/actuator mapping, body/site/weld names, simulator identity and timing,
+initial scene pose, and optional preparation physics. `model_path` resolves
+against `simulation.json`. Initialization targets and gains remain in `run.json`.
 
 ## Physical meaning and units
 

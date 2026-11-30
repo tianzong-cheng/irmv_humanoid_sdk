@@ -89,7 +89,8 @@ def make_config(source, workspace, imu_required=False):
     document["dds"]["domain"] = DOMAIN
     if imu_required:
         document["runtime"]["imu_required"] = True
-        instance["imu"] = {"hardware_id": "test-imu", "baudrate": 921600}
+        model["imu"] = {"baudrate": 921600}
+        instance["imu"] = {"hardware_id": "test-imu"}
     path = workspace / ("config-imu.json" if imu_required else "config.json")
     write_robot(path, document, model, instance)
     return path

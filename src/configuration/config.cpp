@@ -312,23 +312,44 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
     Fail("schema_version", "must equal 1");
   }
   config.schema_version = static_cast<std::uint32_t>(schema_version);
-  config.deployment = StringMember(document, "deployment", "");
+
+  // The run schema closes its top-level object. Unknown keys are typos, not
+  // extension points; the retired single-file and split shapes keep their own
+  // diagnostics so an old file says what to migrate rather than just "unknown".
+  static constexpr auto kRunKeys = {"schema_version",
+                                    "robot_instance",
+                                    "runtime",
+                                    "application",
+                                    "input",
+                                    "telemetry",
+                                    "dds",
+                                    "ankle_control_space",
+                                    "joint_position_limits",
+                                    "ankle_feedback_skew_us"};
+  for (auto it = document.begin(); it != document.end(); ++it) {
+    const auto &key = it.key();
+    bool allowed = false;
+    for (const auto *candidate : kRunKeys) {
+      allowed = allowed || key == candidate;
+    }
+    if (allowed) continue;
+    if (key == "robot") {
+      Fail("robot",
+           "inline robot configuration is no longer supported; use "
+           "robot_instance");
+    }
+    if (key == "backend" || key == "deployment" || key == "simulation") {
+      Fail(key,
+           "is not supported in the run layer; declare it in the instance");
+    }
+    Fail(key, "is not supported");
+  }
+
+  auto layers = detail::ReadRobotLayers(document, path);
+  config.backend = layers.backend;
+  config.deployment = layers.deployment;
   const bool real_deployment = config.deployment == "real";
   const bool simulation_deployment = config.deployment == "simulation";
-  if (!real_deployment && !simulation_deployment &&
-      config.deployment != "fake_only") {
-    Fail("deployment", "must equal fake_only, real or simulation");
-  }
-  config.backend = StringMember(document, "backend", "");
-  if (config.backend != (real_deployment         ? "real"
-                         : simulation_deployment ? "sim"
-                                                 : "fake"))
-    Fail("backend",
-         "must match deployment (fake_only/fake, real/real, simulation/sim)");
-  if (!simulation_deployment && document.contains("simulation"))
-    Fail("simulation", "is only permitted for deployment=simulation");
-
-  auto layers = detail::ReadRobotLayers(document, path, config.backend);
   const Json &robot = layers.robot;
   const Json &units = ObjectMember(robot, "units", "robot");
   if (StringMember(units, "position", "robot.units") != "rad") {
@@ -413,42 +434,45 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
         FiniteMember(joint, "position_max", joint_path);
 
     if (real_deployment) {
-      const auto joint_path =
-          "robot_instance.actuators." + layers.actuator_names[index];
+      const auto model_path =
+          "robot_model.actuators." + layers.actuator_names[index];
+      const auto instance_path = "robot_instance.actuators." +
+                                 layers.actuator_names[index] +
+                                 ".encoder_offset";
       HardwareJointConfig mapping;
       mapping.name = std::move(layers.actuator_names[index]);
-      mapping.bus = StringMember(joint, "bus", joint_path);
+      mapping.bus = StringMember(joint, "bus", model_path);
       if (mapping.bus.empty()) {
-        Fail(joint_path + ".bus", "must not be empty");
+        Fail(model_path + ".bus", "must not be empty");
       }
       mapping.motor_id = static_cast<std::uint32_t>(
-          IntegerInRange(Member(joint, "motor_id", joint_path),
-                         joint_path + ".motor_id", 1, 31));
-      const double direction = FiniteMember(joint, "direction", joint_path);
+          IntegerInRange(Member(joint, "motor_id", model_path),
+                         model_path + ".motor_id", 1, 31));
+      const double direction = FiniteMember(joint, "direction", model_path);
       if (direction != 1.0 && direction != -1.0) {
-        Fail(joint_path + ".direction", "must equal -1 or 1");
+        Fail(model_path + ".direction", "must equal -1 or 1");
       }
       mapping.direction = direction > 0.0 ? 1 : -1;
       mapping.reduction_ratio =
-          FiniteMember(joint, "reduction_ratio", joint_path);
+          FiniteMember(joint, "reduction_ratio", model_path);
       if (mapping.reduction_ratio <= 0.0) {
-        Fail(joint_path + ".reduction_ratio", "must be positive");
+        Fail(model_path + ".reduction_ratio", "must be positive");
       }
       mapping.encoder_offset =
-          FiniteMember(joint, "encoder_offset", joint_path);
+          FiniteMember(joint, "encoder_offset", instance_path);
       mapping.torque_constant =
-          FiniteMember(joint, "torque_constant", joint_path);
+          FiniteMember(joint, "torque_constant", model_path);
       if (mapping.torque_constant <= 0.0) {
-        Fail(joint_path + ".torque_constant", "must be positive");
+        Fail(model_path + ".torque_constant", "must be positive");
       }
       if (!seen_bus_names.count(mapping.bus)) {
-        Fail(joint_path + ".bus", "does not name a configured bus");
+        Fail(model_path + ".bus", "does not name a configured bus");
       }
       const std::string address =
           mapping.bus + ":" + std::to_string(mapping.motor_id);
       if (!seen_motor_addresses.insert(address).second) {
-        Fail(joint_path + ".motor_id",
-             "duplicates another joint on the same bus");
+        Fail(model_path + ".motor_id",
+             "duplicates another actuator on the same bus");
       }
       joint_mappings.push_back(std::move(mapping));
     }
@@ -690,6 +714,12 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
     config.simulation = ReadSimulation(layers.simulation, config);
   Json canonical = CanonicalConfig(config);
   canonical["robot_model"] = std::move(layers.model);
+  // The pair skew used to be a model field. It is run-owned now, so it must be
+  // carried into the digest explicitly rather than silently dropping out of
+  // the effective configuration identity.
+  if (config.hardware && !config.hardware->parallel_ankles.empty()) {
+    canonical["ankle_feedback_skew_us"] = document.at("ankle_feedback_skew_us");
+  }
   if (config.simulation)
     canonical["simulation"] =
         CanonicalSimulation(*config.simulation, config.joint_names);

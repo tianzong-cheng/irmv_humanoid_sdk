@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+"""Structural contract of the four configuration schemas and the shipped Fake
+layers.
+
+Usage: config_schema_contract_test.py <schema/run.json> <fake/run.json>
+
+The remaining schemas and fixtures are read from the same directories, so one
+invocation checks the whole layer set: run -> instance -> model, and the
+simulation document a Sim instance references.
+"""
 
 import json
 import re
@@ -22,99 +31,234 @@ def schema_accepts_positive_time(token: str) -> bool:
     )
 
 
+def load(path: Path) -> dict:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
 def main() -> int:
-    schema = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-    fixture = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
-
-    joint_name = schema["$defs"]["jointName"]
-    assert joint_name["type"] == "string"
-    assert joint_name["format"] == FORMAT_NAME
-    positive_time = schema["$defs"]["positiveTimeUs"]
-    assert positive_time == {
-        "type": "integer",
-        "minimum": 1,
-        "maximum": 2**64 - 1,
+    schema_path = Path(sys.argv[1])
+    fixture_path = Path(sys.argv[2])
+    schema_dir = schema_path.parent
+    fixture_dir = fixture_path.parent
+    schemas = {
+        name: load(schema_dir / f"{name}.json")
+        for name in ("run", "instance", "model", "simulation")
     }
-    rotate_bytes = schema["properties"]["telemetry"]["properties"]["rotate_bytes"]
-    assert rotate_bytes == {"$ref": "#/$defs/positiveTimeUs"}
-    # The schema level set must stay in step with the parser: the full report
-    # range, and nothing else.
-    assert schema["properties"]["telemetry"]["properties"]["level"] == {
-        "enum": ["TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "FATAL"]
+    fixtures = {
+        name: load(fixture_dir / f"{name}.json")
+        for name in ("run", "instance", "model")
     }
-    assert (
-        fixture["telemetry"]["level"]
-        in schema["properties"]["telemetry"]["properties"]["level"]["enum"]
-    )
+    run = schemas["run"]
+    instance = schemas["instance"]
+    model = schemas["model"]
+    simulation = schemas["simulation"]
 
-    # References may be relative or absolute; an inline robot is forbidden.
-    assert "robot" not in schema["properties"]
-    assert schema["not"] == {"required": ["robot"]}
-    reference = schema["properties"]["robot_instance"]
+    for name, schema in schemas.items():
+        assert schema["type"] == "object", name
+        assert schema["additionalProperties"] is False, name
+        assert schema["properties"]["schema_version"] == {"const": 1}, name
+
+    # The shared custom formats: 1..64 UTF-8 bytes, and positive integral
+    # microsecond counts whose maximum is one uint64.
+    for name in ("run", "instance", "model", "simulation"):
+        joint_name = schemas[name]["$defs"]["jointName"]
+        assert joint_name["type"] == "string", name
+        assert joint_name["format"] == FORMAT_NAME, name
+    for name in ("run", "simulation"):
+        assert schemas[name]["$defs"]["positiveTimeUs"] == {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2**64 - 1,
+        }, name
+
+    # The run layer owns this run: identity by reference, narrowing maps and
+    # runtime settings. Backend, deployment and simulation moved out.
+    assert "backend" not in run["properties"]
+    assert "deployment" not in run["properties"]
+    assert "simulation" not in run["properties"]
+    assert "robot" not in run["properties"]
+    reference = run["properties"]["robot_instance"]
     assert reference["type"] == "string"
     assert re.fullmatch(reference["pattern"], "unit/instance.json")
     assert re.fullmatch(reference["pattern"], "/unit/instance.json")
     assert not re.fullmatch(reference["pattern"], "unit\x00/instance.json")
-    assert "robot_instance" in schema["required"]
-    assert isinstance(fixture["robot_instance"], str)
-    assert fixture["robot_instance"]
-    assert not fixture["robot_instance"].startswith("/")
-    assert "\x00" not in fixture["robot_instance"]
+    assert "robot_instance" in run["required"]
+    fixture_run = fixtures["run"]
+    for key in ("backend", "deployment", "simulation"):
+        assert key not in fixture_run
+    assert isinstance(fixture_run["robot_instance"], str)
+    assert fixture_run["robot_instance"]
+    assert not fixture_run["robot_instance"].startswith("/")
+    assert "\x00" not in fixture_run["robot_instance"]
 
-    # Both narrowing maps are optional. The position map is a name-to-range
-    # map; the control-space map selects exactly one coordinate per pair.
-    limits = schema["properties"]["joint_position_limits"]
+    rotate_bytes = run["properties"]["telemetry"]["properties"]["rotate_bytes"]
+    assert rotate_bytes == {"$ref": "#/$defs/positiveTimeUs"}
+    level = run["properties"]["telemetry"]["properties"]["level"]
+    assert level == {"enum": ["TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "FATAL"]}
+    assert fixture_run["telemetry"]["level"] in level["enum"]
+
+    limits = run["properties"]["joint_position_limits"]
     assert limits["propertyNames"] == {"$ref": "#/$defs/jointName"}
     index_limit = limits["additionalProperties"]
     assert set(index_limit["required"]) == {"min", "max"}
     assert index_limit["additionalProperties"] is False
-    spaces = schema["properties"]["ankle_control_space"]
+    spaces = run["properties"]["ankle_control_space"]
     assert spaces["propertyNames"] == {"$ref": "#/$defs/jointName"}
     assert spaces["additionalProperties"] == {"enum": ["ab", "pr"]}
+    skew = run["properties"]["ankle_feedback_skew_us"]
+    assert skew["propertyNames"] == {"$ref": "#/$defs/jointName"}
+    assert skew["additionalProperties"] == {"$ref": "#/$defs/positiveTimeUs"}
 
-    assert "simulation" in schema["properties"]["deployment"]["enum"]
-    assert "sim" in schema["properties"]["backend"]["enum"]
-    sim = schema["properties"]["simulation"]
-    assert sim["additionalProperties"] is False
-    assert sim["properties"]["engine"] == {"const": "mujoco_warp"}
-    assert sim["properties"]["physics_dt_us"] == {"$ref": "#/$defs/positiveTimeUs"}
-    assert sim["properties"]["engine_sha256"]["pattern"] == "^[0-9a-f]{64}$"
-    for key in ("host_startup_timeout_us", "host_phase_timeout_us"):
-        assert sim["properties"][key]["maximum"] == 3600000000
-        assert sim["properties"][key]["minimum"] == 1
-    assert set(sim["required"]) == set(sim["properties"]) - {
-        "host_startup_timeout_us",
-        "host_phase_timeout_us",
+    # The instance is the only layer that names the backend; a Real unit owns
+    # device bindings and encoder zeros, a Sim unit owns only the simulation
+    # reference, and a Fake unit owns neither.
+    assert instance["properties"]["backend"]["enum"] == ["fake", "real", "sim"]
+    assert "backend" in instance["required"]
+    model_reference = instance["properties"]["robot_model"]
+    simulation_reference = instance["properties"]["simulation"]
+    for reference in (model_reference, simulation_reference):
+        assert reference["type"] == "string"
+        assert re.fullmatch(reference["pattern"], "unit/layer.json")
+        assert re.fullmatch(reference["pattern"], "/unit/layer.json")
+        assert not re.fullmatch(reference["pattern"], "unit\x00/layer.json")
+    rules = {
+        rule["if"]["properties"]["backend"]["const"]: rule["then"]
+        for rule in instance["allOf"]
     }
-    # The simulated asset and the engine mapping belong to the instance, so the
-    # deployment schema must not accept them here.
-    for key in (
+    assert rules["real"]["required"] == ["buses", "actuators"]
+    assert rules["real"]["properties"]["simulation"] is False
+    assert rules["sim"]["required"] == ["simulation"]
+    for key in ("buses", "actuators", "imu"):
+        assert rules["sim"]["properties"][key] is False
+    for key in ("simulation", "buses", "actuators", "imu"):
+        assert rules["fake"]["properties"][key] is False
+    bus = instance["$defs"]["busBinding"]
+    assert set(bus["required"]) == {"device_index", "channel"}
+    assert bus["additionalProperties"] is False
+    assert bus["properties"]["channel"]["maximum"] == 1
+    calibration = instance["$defs"]["actuatorCalibration"]
+    assert set(calibration["required"]) == {"encoder_offset"}
+    assert calibration["additionalProperties"] is False
+    assert set(instance["$defs"]["imu"]["required"]) == {"hardware_id"}
+    fixture_instance = fixtures["instance"]
+    assert fixture_instance["backend"] == "fake"
+    for key in ("simulation", "buses", "actuators", "imu"):
+        assert key not in fixture_instance
+
+    # The model owns the fixed hardware composition: bus definitions without
+    # the per-unit device binding, motor assignments without the encoder zero,
+    # and only the IMU baud rate.
+    parallel = model["$defs"]["parallelAnkle"]
+    assert set(parallel["required"]) == {"name", "ab", "pr", "geometry"}
+    assert "max_feedback_skew_us" not in parallel["properties"]
+    bus_schema = model["$defs"]["bus"]
+    assert set(bus_schema["required"]) == {
+        "name",
+        "device_type",
+        "arbitration_bps",
+        "data_bps",
+        "iso_mode",
+        "resistance_enabled",
+    }
+    assert "device_index" not in bus_schema["properties"]
+    assert "channel" not in bus_schema["properties"]
+    actuator = model["$defs"]["actuator"]
+    assert set(actuator["required"]) == {
+        "bus",
+        "motor_id",
+        "direction",
+        "reduction_ratio",
+        "torque_constant",
+    }
+    assert "encoder_offset" not in actuator["properties"]
+    assert actuator["properties"]["motor_model"]["minLength"] == 1
+    assert model["properties"]["imu"]["required"] == ["baudrate"]
+    assert model["properties"]["imu"]["properties"].keys() == {"baudrate"}
+    assert model["dependentRequired"]["parallel_ankles"] == ["buses", "actuators"]
+    assert model["dependentRequired"]["buses"] == ["actuators"]
+    assert model["dependentRequired"]["actuators"] == ["buses"]
+    assert model["dependentRequired"]["imu"] == ["buses", "actuators"]
+    fixture_model = fixtures["model"]
+    for key in ("buses", "actuators", "imu", "parallel_ankles"):
+        assert key not in fixture_model
+
+    # The simulation document is one flat layer: engine identity, timing,
+    # socket, asset binding/mapping and optional preparation physics. It has no
+    # second copy of physics_dt_us and no run/instance fields.
+    assert simulation["properties"]["engine"] == {"const": "mujoco_warp"}
+    assert simulation["properties"]["physics_dt_us"] == {
+        "$ref": "#/$defs/positiveTimeUs"
+    }
+    assert simulation["properties"]["engine_sha256"]["pattern"] == "^[0-9a-f]{64}$"
+    assert simulation["properties"]["asset_sha256"]["pattern"] == "^[0-9a-f]{64}$"
+    for key in ("host_startup_timeout_us", "host_phase_timeout_us"):
+        assert simulation["properties"][key]["maximum"] == 3600000000
+        assert simulation["properties"][key]["minimum"] == 1
+    for key in ("buses", "actuators", "robot_instance", "runtime"):
+        assert key not in simulation["properties"]
+    physics = simulation["$defs"]["physics"]
+    assert physics["additionalProperties"] is False
+    assert set(physics["required"]) == {
+        "leg_armature",
+        "foot_armature",
+        "joint_damping",
+        "joint_frictionloss",
+        "contact_friction",
+        "ground_clearance_m",
+        "self_collision",
+    }
+    assert set(physics["properties"]) == set(physics["required"]) | {
+        "name",
+        "note",
+    }
+    assert "physics_dt_us" not in physics["properties"]
+    for key, count in (("initial_base_position", 3), ("initial_base_quaternion", 4)):
+        assert simulation["properties"][key]["minItems"] == count
+        assert simulation["properties"][key]["maxItems"] == count
+    preparation = [
+        rule
+        for rule in simulation["allOf"]
+        if rule["if"].get("not") == {"required": ["model_path"]}
+    ]
+    assert len(preparation) == 1
+    preset = preparation[0]["then"]
+    assert set(preset["required"]) == {"physics"}
+    assert set(preset["properties"]) == {
+        "schema_version",
+        "engine",
+        "physics_dt_us",
+        "physics",
+    }
+    runnable = [
+        rule
+        for rule in simulation["allOf"]
+        if rule["if"].get("required") == ["model_path"]
+    ]
+    assert len(runnable) == 1
+    assert set(runnable[0]["then"]["required"]) == {
+        "socket_directory",
+        "engine_sha256",
         "model_path",
         "asset_sha256",
         "base_body",
         "imu_site",
         "weld_name",
+        "initial_base_position",
+        "initial_base_quaternion",
+        "initial_joint_position",
         "joint_mapping",
-    ):
-        assert key not in sim["properties"]
-
-    for key, count in (("initial_base_position", 3), ("initial_base_quaternion", 4)):
-        assert sim["properties"][key]["minItems"] == count
-        assert sim["properties"][key]["maxItems"] == count
-    pairs = {
-        rule["if"]["properties"]["deployment"]["const"]: rule["then"]
-        for rule in schema["allOf"]
-        if "backend" in rule["then"].get("properties", {})
     }
-    assert pairs["simulation"]["required"] == ["simulation"]
-    for deployment, backend in (
-        ("fake_only", "fake"),
-        ("real", "real"),
-        ("simulation", "sim"),
-    ):
-        assert pairs[deployment]["properties"]["backend"] == {"const": backend}
-    for deployment in ("fake_only", "real"):
-        assert pairs[deployment]["not"] == {"required": ["simulation"]}
+
+    # The shipped preparation preset is the old physical profile with the
+    # single top-level physics_dt_us and no runnable asset references.
+    preset_path = schema_dir.parent / "simulation" / "simulation.json"
+    if preset_path.is_file():
+        document = load(preset_path)
+        assert set(document) == {"schema_version", "engine", "physics_dt_us", "physics"}
+        assert document["schema_version"] == 1
+        assert document["engine"] == "mujoco_warp"
+        assert set(document["physics"]) <= set(physics["properties"])
+        assert set(physics["required"]) <= set(document["physics"])
 
     assert accepts_joint_name("a" * 64)
     assert not accepts_joint_name("a" * 65)

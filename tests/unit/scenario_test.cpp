@@ -71,7 +71,7 @@ int main(int argc, char **argv) {
   RuntimeConfig config;
   try {
     config =
-        irmv::configuration::LoadConfig(source_root / "config" / "sdk.json");
+        irmv::configuration::LoadConfig(source_root / "config/fake/run.json");
   } catch (const std::exception &error) {
     std::fprintf(stderr, "scenario_test: cannot load config: %s\n",
                  error.what());

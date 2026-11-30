@@ -773,7 +773,7 @@ def config_document(ctx, settings):
     drives the runtime through the generated `config.json`, so its
     configuration digest has to be the one the runtime published.
     """
-    base = ctx.source / settings.get("config", "config/sdk.json")
+    base = ctx.source / settings.get("config", "config/fake/run.json")
     config = json.loads(base.read_text())
     for dotted, value in settings.get("config_overrides", {}).items():
         set_dotted(config, dotted, value)
@@ -798,13 +798,16 @@ def copy_config_layers(base_path, destination, name):
         shutil.copyfile(source, target)
     instance = json.loads(source.read_text(encoding="utf-8"))
     copy_config_layers(source, destination, instance.get("robot_model"))
+    simulation = instance.get("simulation")
+    if isinstance(simulation, str):
+        copy_config_layers(source, destination, simulation)
 
 
 def build_runtime_arguments(ctx, run_index):
     settings = ctx.scenario.get("runtime", {})
     config = config_document(ctx, settings)
     config_path = ctx.work_dir / "config.json"
-    base_path = ctx.source / settings.get("config", "config/sdk.json")
+    base_path = ctx.source / settings.get("config", "config/fake/run.json")
     copy_config_layers(base_path, config_path.parent, config.get("robot_instance"))
     config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 

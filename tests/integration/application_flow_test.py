@@ -278,11 +278,11 @@ class Case:
         return self.domain
 
     def configuration(self, fake_scenario="tests/support/fake_static.json"):
-        config = json.loads((SOURCE_DIR / "config/sdk.json").read_text("utf-8"))
+        config = json.loads((SOURCE_DIR / "config/fake/run.json").read_text("utf-8"))
         config["dds"]["domain"] = self.domain
         config["telemetry"]["directory"] = str(self.work / "logs")
         write_deployment(
-            SOURCE_DIR / "config/sdk.json", self.work / "config.json", config
+            SOURCE_DIR / "config/fake/run.json", self.work / "config.json", config
         )
         scenario = self.work / "fake_scenario.json"
         shutil.copyfile(SOURCE_DIR / fake_scenario, scenario)

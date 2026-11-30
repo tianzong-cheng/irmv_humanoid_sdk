@@ -70,27 +70,28 @@ def run_scenario(build, spec, scenario, directory):
     cfg = json.loads(Path(spec["config"]).read_text())
     layers = resolve_layers(spec["config"])
     joints = layers.joint_position_bounds()
-    model_file = Path(layers.simulation["model_path"])
-    if not model_file.is_absolute():
-        model_file = layers.instance_path.parent / model_file
-    model_file = model_file.resolve()
-    model_snapshot = directory / "robot-model.json"
-    instance_snapshot = directory / "robot-instance.json"
+    model_file = layers.simulation_model_path()
+    model_snapshot = directory / "model.json"
+    simulation_snapshot = directory / "simulation.json"
+    instance_snapshot = directory / "instance.json"
     model_snapshot.write_bytes(layers.model_path.read_bytes())
-    instance = layers.instance
+    simulation = dict(layers.simulation)
+    simulation["model_path"] = str(model_file)
+    simulation["socket_directory"] = str(directory / "run")
+    write_json(simulation_snapshot, simulation)
+    instance = dict(layers.instance)
     instance["robot_model"] = model_snapshot.name
-    instance["simulation"]["model_path"] = str(model_file)
+    instance["simulation"] = simulation_snapshot.name
     write_json(instance_snapshot, instance)
     cfg["robot_instance"] = instance_snapshot.name
     cfg["dds"]["domain"] = 227  # Reserved for this test; fresh cases run sequentially.
     # Separate run artifacts; normalization digests the actual final config.
-    cfg["simulation"]["socket_directory"] = str(directory / "run")
     cfg["telemetry"]["directory"] = str(directory / "logs")
     (directory / "logs").mkdir()
     cfg["telemetry"]["recorder"].update(
         enabled=True, directory=str(directory), sample_hz=cfg["runtime"]["control_hz"]
     )
-    config = directory / "sdk.json"
+    config = directory / "run.json"
     write_json(config, cfg)
     keys = cfg["input"]["bindings"]
     sent = set()
@@ -305,6 +306,7 @@ def run_scenario(build, spec, scenario, directory):
         config=config,
         robot_instance=instance_snapshot,
         robot_model=model_snapshot,
+        simulation=simulation_snapshot,
         normalizer=build / "simulation_normalize",
         bootstrap=directory / "run/bootstrap.json",
         sidecar=directory / "run/simulation.jsonl",

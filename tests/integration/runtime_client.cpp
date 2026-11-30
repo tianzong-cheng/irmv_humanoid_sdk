@@ -322,7 +322,7 @@ struct Options {
   std::string mode;
   std::string scenario;
   std::uint32_t domain{0};
-  std::filesystem::path config_path{"config/sdk.json"};
+  std::filesystem::path config_path{"config/fake/run.json"};
   std::optional<Id> runtime_id;
   double rate_hz{50.0};
   std::optional<Id> producer_id;

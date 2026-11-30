@@ -3,7 +3,7 @@
   "description": "The runtime is stopped and started again with a new instance identity: the packets of the previous instance are answered as foreign and the fresh instance never enters Tracking on its own.",
   "domain": 207,
   "runtime": {
-    "config": "config/sdk.json",
+    "config": "config/fake/run.json",
     "fake_scenario": "tests/support/fake_scenario.json",
     "output_trace": "trace_run%d.jsonl"
   },

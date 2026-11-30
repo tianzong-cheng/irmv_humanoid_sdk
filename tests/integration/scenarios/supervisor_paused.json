@@ -3,7 +3,7 @@
   "description": "The supervisor is SIGSTOPped while tracking: the lease lapses on the supervisor timeout, no target survives it, and the supervisor has to make the whole handshake again after SIGCONT.",
   "domain": 205,
   "runtime": {
-    "config": "config/sdk.json",
+    "config": "config/fake/run.json",
     "fake_scenario": "tests/support/fake_ramp.json",
     "output_trace": "trace_run%d.jsonl"
   },

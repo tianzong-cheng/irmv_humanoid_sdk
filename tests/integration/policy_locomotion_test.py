@@ -75,7 +75,7 @@ def main() -> int:
                 str(source_root / "tools" / "make_test_model.py"),
                 "--fake-deployment",
                 str(work),
-                str(source_root / "config" / "sdk.json"),
+                str(source_root / "config" / "fake" / "run.json"),
                 str(DOMAIN),
             ],
             capture_output=True,
@@ -94,23 +94,23 @@ def main() -> int:
         # deployment actually sent, which is what the runtime's own session
         # record cannot say - it never reads a deployment contract.
         model_sha256 = hashlib.sha256((work / "policy.onnx").read_bytes()).hexdigest()
-        document = json.loads((work / "sdk.json").read_text(encoding="utf-8"))
+        document = json.loads((work / "run.json").read_text(encoding="utf-8"))
         document["telemetry"]["recorder"] = {
             "enabled": True,
             "sample_hz": 100,
             "queue_capacity": 256,
             "directory": str(work / "runs"),
         }
-        overridden_joint = resolve_model(work / "sdk.json")["joints"][0]["name"]
+        overridden_joint = resolve_model(work / "run.json")["joints"][0]["name"]
         document["application"]["policy_overrides"] = [
             {"model_sha256": model_sha256, "joints": {overridden_joint: {"kp": 60.0}}}
         ]
-        (work / "sdk.json").write_text(
+        (work / "run.json").write_text(
             json.dumps(document, indent=2) + "\n", encoding="utf-8"
         )
         (work / "runs").mkdir(parents=True, exist_ok=True)
 
-        config = work / "sdk.json"
+        config = work / "run.json"
         runtime_log = work / "runtime.log"
         application_log = work / "application.log"
         runtime_out = runtime_log.open("w", encoding="utf-8")

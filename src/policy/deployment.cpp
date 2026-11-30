@@ -17,7 +17,7 @@ namespace {
 
 using json = nlohmann::json;
 
-// The bound of the frozen joint-name format of config/sdk.schema.json: a name
+// The bound of the frozen joint-name format of config/schema/run.json: a name
 // is 1..64 UTF-8 bytes.
 constexpr std::size_t kMaxJointNameBytes = 64;
 constexpr std::size_t kMaxTextBytes = 256;

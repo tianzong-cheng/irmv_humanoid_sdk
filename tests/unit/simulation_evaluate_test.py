@@ -502,14 +502,11 @@ class FullEvaluationTest(unittest.TestCase):
         )
         self.cfg = dict(
             schema_version=1,
-            deployment="simulation",
-            backend="sim",
-            robot_instance="robot-instance.json",
-            simulation=dict(engine_sha256=engine_digest),
+            robot_instance="instance.json",
             runtime=dict(control_hz=1, safety=dict(torque_limits=dict(joint=20))),
             telemetry=dict(recorder=dict(sample_hz=1)),
         )
-        (self.root / "robot-model.json").write_text(
+        (self.root / "model.json").write_text(
             json.dumps(
                 dict(
                     schema_version=1,
@@ -528,20 +525,29 @@ class FullEvaluationTest(unittest.TestCase):
                 )
             )
         )
-        (self.root / "robot-instance.json").write_text(
+        (self.root / "simulation.json").write_text(
             json.dumps(
                 dict(
                     schema_version=1,
-                    robot_model="robot-model.json",
+                    engine="mujoco_warp",
+                    engine_sha256=engine_digest,
+                    physics_dt_us=500000,
+                    model_path="robot.xml",
+                    asset_sha256=asset["prepared_closure"]["digest"],
+                    base_body="base",
+                    imu_site="imu",
+                    weld_name="support",
+                    joint_mapping={"joint": dict(joint="joint", actuator="joint")},
+                )
+            )
+        )
+        (self.root / "instance.json").write_text(
+            json.dumps(
+                dict(
+                    schema_version=1,
+                    robot_model="model.json",
                     backend="sim",
-                    simulation=dict(
-                        model_path="robot.xml",
-                        asset_sha256=asset["prepared_closure"]["digest"],
-                        base_body="base",
-                        imu_site="imu",
-                        weld_name="support",
-                        joint_mapping={"joint": dict(joint="joint", actuator="joint")},
-                    ),
+                    simulation="simulation.json",
                 )
             )
         )

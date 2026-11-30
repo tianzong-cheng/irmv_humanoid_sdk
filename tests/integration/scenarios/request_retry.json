@@ -3,7 +3,7 @@
   "description": "The answer of a tracking request is lost on purpose and the identical request is re-sent: the runtime answers the stored result without a second authorization and without applying anything twice.",
   "domain": 202,
   "runtime": {
-    "config": "config/sdk.json",
+    "config": "config/fake/run.json",
     "fake_scenario": "tests/support/fake_scenario.json",
     "output_trace": "trace_run%d.jsonl"
   },

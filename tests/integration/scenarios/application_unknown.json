@@ -3,7 +3,7 @@
   "description": "The lower process is SIGKILLed while the application supervises it: the application reports runtime=Unknown (and fresh=no) inside the state window plus scheduling slack, latches its own Fault instead of presenting the last remembered state as the runtime's present fact, and leaves through the bounded exit that reports stop=unknown - never a stop it could not confirm.",
   "domain": 218,
   "runtime": {
-    "config": "config/sdk.json",
+    "config": "config/fake/run.json",
     "fake_scenario": "tests/support/fake_static.json",
     "output_trace": "trace_run%d.jsonl"
   },

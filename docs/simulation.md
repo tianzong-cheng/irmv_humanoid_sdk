@@ -1,7 +1,7 @@
 # Local lockstep simulation
 
 Simulation is an opt-in two-process SDK deployment with an independent engine
-owner. Default `config/sdk.json` remains Fake. `robot_runtime` commands torque;
+owner. Default `config/fake/run.json` remains Fake. `robot_runtime` commands torque;
 `application` owns behavior and policy and never starts, stops or signals the
 runtime. Neither runtime nor its hardware backend imports Python, MuJoCo, Warp
 or ONNX. The engine extension is the worker-owned `EngineAdapter` interface in
@@ -44,11 +44,10 @@ manifest is refused by configure rather than silently accepted.
 
 
 For daily use, install the `sim` preset as described in the
-[README](../README.md#launch-an-installed-sdk), provision prepared `sdk.json`
-as `etc/irmv/deployment-sdk.json`, and keep its `robot-instance.json` and
-`robot-model.json` references valid. The instance holds the XML binding; the
-model defines the SDK joint layout. Keep the prepared XML next to its manifest
-and mesh directory. Then run `irmv-sdk`.
+[README](../README.md#launch-an-installed-sdk), provision the prepared
+`run.json` as `etc/irmv/run.json` with its `instance.json`, `model.json` and
+`simulation.json` references intact. Keep the prepared XML next to its manifest
+and mesh directory. Run `irmv-sdk`.
 Use `--web` for IRMV Studio and `--viewer` for a native window. `--web`
 always prints the URL once Studio is ready and tries to open it in the
 default browser on a desktop. If it doesn't open, use the printed URL.
@@ -61,7 +60,7 @@ For direct execution from the source tree:
 ```sh
 # All paths are explicit; consult --help for required preparation arguments.
 python3 tools/prepare_simulation_asset.py --help
-python3 tools/sim_launch.py --config /path/to/prepared/sdk.json \
+python3 tools/sim_launch.py --config /path/to/prepared/run.json \
   --runtime "$PWD/build/robot_runtime" --application "$PWD/build/application" \
   --python "$PWD/build/simulation-venv/bin/python"
 ```

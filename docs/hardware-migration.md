@@ -2,7 +2,7 @@
 
 This document records where every hardware fact of the real backend comes from,
 and which facts are still unverified. It is not a machine configuration: the
-shipped `config/sdk.json` stays fake, and the synthetic fixture in
+shipped `config/fake/run.json` stays fake, and the synthetic fixture in
 `tests/support/hardware/real_two_joint.json` contains test values only.
 
 ## Baselines

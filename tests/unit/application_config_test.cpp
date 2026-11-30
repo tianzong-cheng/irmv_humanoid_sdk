@@ -20,6 +20,7 @@ using irmv::configuration::ConfigOverrides;
 using irmv::configuration::InputAction;
 using irmv::configuration::LoadApplicationConfig;
 using irmv::configuration::LoadConfig;
+using irmv::test::DefaultModel;
 using irmv::test::TemporaryLayers;
 
 using TemporaryConfig = TemporaryLayers;
@@ -39,8 +40,6 @@ std::string ReplaceOnce(std::string value, std::string_view from,
 // from the valid file in exactly one place.
 constexpr std::string_view kConfigTemplate = R"({
   "schema_version": 1,
-  "deployment": "fake_only",
-  "backend": "fake",
   "robot_instance": "instance.json",
   "runtime": {
     "control_hz": 500,
@@ -318,8 +317,9 @@ int main() {
   CHECK(config.application_config_id.size() == 64);
 
   // The shipped file is the one both entry points read.
-  const ApplicationConfig fixture = LoadApplicationConfig("config/sdk.json");
-  const auto fixture_runtime = LoadConfig("config/sdk.json");
+  const ApplicationConfig fixture =
+      LoadApplicationConfig("config/fake/run.json");
+  const auto fixture_runtime = LoadConfig("config/fake/run.json");
   CHECK(fixture.runtime_config_id() == fixture_runtime.config_id);
   CHECK(fixture.layout_id() == fixture_runtime.layout_id);
   CHECK(fixture.joint_count() == 2);
@@ -803,36 +803,34 @@ int main() {
 
   auto sim_document =
       nlohmann::json::parse(ValidWithApplication(kApplicationBody));
-  sim_document["deployment"] = "simulation";
-  sim_document["backend"] = "sim";
-  sim_document["simulation"] = nlohmann::json::parse(
+  const nlohmann::json sim_layer = nlohmann::json::parse(
       R"SIM({
+  "schema_version": 1,
   "socket_directory": "/tmp/irmv-simulation",
   "engine": "mujoco_warp",
   "engine_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "physics_dt_us": 1000,
   "host_startup_timeout_us": 120000000,
   "host_phase_timeout_us": 30000000,
+  "model_path": "robot.xml",
+  "asset_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "base_body": "base",
+  "imu_site": "imu",
+  "weld_name": "support",
   "initial_base_position": [0, 0, 1],
   "initial_base_quaternion": [1, 0, 0, 0],
-  "initial_joint_position": {"test_left": 0, "test_right": 0}
+  "initial_joint_position": {"test_left": 0, "test_right": 0},
+  "joint_mapping": {
+    "test_left": {"joint": "left_hinge", "actuator": "left_motor"},
+    "test_right": {"joint": "right_hinge", "actuator": "right_motor"}
+  }
 })SIM");
-  const nlohmann::json sim_instance = {
-      {"schema_version", 1},
-      {"robot_model", "model.json"},
-      {"backend", "sim"},
-      {"simulation",
-       {{"model_path", "robot.xml"},
-        {"asset_sha256",
-         "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
-        {"base_body", "base"},
-        {"imu_site", "imu"},
-        {"weld_name", "support"},
-        {"joint_mapping",
-         {{"test_left", {{"joint", "left_hinge"}, {"actuator", "left_motor"}}},
-          {"test_right",
-           {{"joint", "right_hinge"}, {"actuator", "right_motor"}}}}}}}};
-  const TemporaryConfig sim_file(sim_document, sim_instance);
+  const nlohmann::json sim_instance = {{"schema_version", 1},
+                                       {"robot_model", "model.json"},
+                                       {"backend", "sim"},
+                                       {"simulation", "simulation.json"}};
+  const TemporaryConfig sim_file(sim_document, sim_instance, DefaultModel(),
+                                 sim_layer);
   const auto sim_config = LoadApplicationConfig(sim_file.path());
   CHECK(sim_config.application_config_id == config.application_config_id);
   ValidateSimulationPolicy(sim_config, "local", 20000);
@@ -857,7 +855,8 @@ int main() {
   ValidateSimulationPolicy(config, "external", 19999);
   sim_document["application"]["supervision"]["heartbeat_period_us"] = 21001;
   {
-    const TemporaryConfig changed(sim_document, sim_instance);
+    const TemporaryConfig changed(sim_document, sim_instance, DefaultModel(),
+                                  sim_layer);
     try {
       static_cast<void>(LoadApplicationConfig(changed.path()));
       CHECK(false);

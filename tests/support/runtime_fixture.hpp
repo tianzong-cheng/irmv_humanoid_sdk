@@ -32,7 +32,7 @@ using runtime::Received;
 using runtime::TickInput;
 using runtime::TickResult;
 
-inline constexpr const char *kFixtureConfigPath = "config/sdk.json";
+inline constexpr const char *kFixtureConfigPath = "config/fake/run.json";
 
 // Sentinel for "let the fixture derive this value": the next request id, the
 // next epoch, the next command sequence or the automatically increasing

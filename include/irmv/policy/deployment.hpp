@@ -22,7 +22,7 @@
 //
 // The single source of the deployed values is the model; the single source of
 // the deployment's own facts (hardware joint table, wiring, limits,
-// initialization gains, fallback damping) is config/sdk.json. Nothing here
+// initialization gains, fallback damping) is config/fake/run.json. Nothing here
 // overrides a runtime safety boundary.
 namespace irmv::policy {
 

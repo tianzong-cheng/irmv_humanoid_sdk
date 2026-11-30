@@ -1,10 +1,10 @@
-"""Helpers for tests that move a three-layer deployment into a workspace.
+"""Helpers for tests that move a layered run configuration into a workspace.
 
-A deployment references its robot instance by a relative file name, and the
-instance references its robot model the same way, so a test that copies or
-rewrites the deployment must carry both referenced files along. Everything here
-keeps those references relative and resolves them against the declaring file,
-exactly as the runtime does.
+A run names its robot instance by a relative file name, the instance names its
+robot model the same way, and a Sim instance names its simulation document the
+same way, so a test that copies or rewrites the run must carry every referenced
+file along. Everything here keeps those references relative and resolves them
+against the declaring file, exactly as the runtime does.
 """
 
 from __future__ import annotations
@@ -24,17 +24,38 @@ def write_json(path: Path, document: dict) -> None:
     path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 
 
-def resolve_model(config_path: Path) -> dict:
-    """The model layer reached from a deployment through its instance."""
+def resolve_instance(config_path: Path) -> dict:
+    """The instance layer reached from a run."""
 
     config_path = Path(config_path)
-    deployment = load_json(config_path)
-    instance = load_json(config_path.parent / deployment["robot_instance"])
+    run = load_json(config_path)
+    return load_json(config_path.parent / run["robot_instance"])
+
+
+def resolve_model(config_path: Path) -> dict:
+    """The model layer reached from a run through its instance."""
+
+    config_path = Path(config_path)
+    instance = resolve_instance(config_path)
     return load_json(config_path.parent / instance["robot_model"])
+
+
+def resolve_simulation(config_path: Path) -> dict | None:
+    """The simulation layer reached from a run through its instance."""
+
+    config_path = Path(config_path)
+    instance = resolve_instance(config_path)
+    name = instance.get("simulation")
+    if not isinstance(name, str):
+        return None
+    return load_json(config_path.parent / name)
 
 
 def _copy_reference(base: Path, destination: Path, name: str | None) -> None:
     if not name:
+        return
+    if Path(name).is_absolute():
+        # An absolute reference already names its file wherever it is read.
         return
     source = Path(base) / name
     target = Path(destination) / name
@@ -43,6 +64,9 @@ def _copy_reference(base: Path, destination: Path, name: str | None) -> None:
         shutil.copyfile(source, target)
     document = load_json(source)
     _copy_reference(source.parent, destination, document.get("robot_model"))
+    simulation = document.get("simulation")
+    if isinstance(simulation, str):
+        _copy_reference(source.parent, destination, simulation)
 
 
 def write_deployment(
@@ -50,9 +74,9 @@ def write_deployment(
 ) -> dict:
     """Writes `document` (or the source document) to `target` with its layers.
 
-    The referenced instance and model are copied under their original relative
-    names next to the target, so the document keeps describing the same robot
-    wherever it is installed.
+    The referenced instance, model and simulation document are copied under
+    their original relative names next to the target, so the document keeps
+    describing the same run wherever it is installed.
     """
 
     source_config = Path(source_config)
@@ -66,25 +90,36 @@ def write_deployment(
 
 def write_robot(
     target_config: Path,
-    deployment: dict,
+    run: dict,
     model: dict,
     instance: dict,
+    simulation: dict | None = None,
 ) -> dict:
-    """Writes all three layers of a generated deployment under one prefix.
+    """Writes all layers of a generated run under one prefix.
 
-    The deployment's `robot_instance` and the instance's `robot_model` are
-    rewritten to the generated file names; every other field is left alone.
+    The run's `robot_instance`, the instance's `robot_model` and (when a
+    simulation document is given) the instance's `simulation` are rewritten to
+    the generated file names; every other field is left alone.
     """
 
     target_config = Path(target_config)
     prefix = target_config.name
     model_name = prefix + ".model.json"
     instance_name = prefix + ".instance.json"
-    deployment = json.loads(json.dumps(deployment))
+    simulation_name = prefix + ".simulation.json"
+    run = json.loads(json.dumps(run))
     instance = json.loads(json.dumps(instance))
-    deployment["robot_instance"] = instance_name
+    run["robot_instance"] = instance_name
     instance["robot_model"] = model_name
     write_json(target_config.parent / model_name, model)
+    if simulation is not None:
+        instance["simulation"] = simulation_name
+        write_json(target_config.parent / simulation_name, simulation)
+    elif isinstance(instance.get("simulation"), dict):
+        raise ValueError(
+            "a Sim instance must reference a simulation file; pass the "
+            "document as the `simulation` argument"
+        )
     write_json(target_config.parent / instance_name, instance)
-    write_json(target_config, deployment)
-    return deployment
+    write_json(target_config, run)
+    return run

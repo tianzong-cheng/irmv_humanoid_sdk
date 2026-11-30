@@ -3,7 +3,7 @@
   "description": "A stop preempts a pending request: the application's tracking request is on the wire (pending=Tracking, no confirmation yet) when the ZeroTorque key replaces it with a strictly larger request id. The upper layer then ends in Standby on a confirmed fresh ZeroTorque and never reaches Ready, and the runtime reports the stop it was asked for rather than a target deadline.",
   "domain": 216,
   "runtime": {
-    "config": "config/sdk.json",
+    "config": "config/fake/run.json",
     "fake_scenario": "tests/support/fake_static.json",
     "output_trace": "trace_run%d.jsonl"
   },

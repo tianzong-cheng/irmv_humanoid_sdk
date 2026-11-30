@@ -3,7 +3,7 @@
   "description": "The runtime's own guarded stop is the only path out of this run: a supervisor holds a granted tracking authorization on a live session and never asks for a stop, and a producer keeps the target fresh, until SIGTERM arrives. The runtime has to reach ZeroTorque by itself, accept that torque write and leave with a clean shutdown line - the operator's signal must not need a supervisor to be reachable, and it must not be possible to leave without the stop having happened.",
   "domain": 212,
   "runtime": {
-    "config": "config/sdk.json",
+    "config": "config/fake/run.json",
     "fake_scenario": "tests/support/fake_ramp.json",
     "output_trace": "trace_run%d.jsonl"
   },

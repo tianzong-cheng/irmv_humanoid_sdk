@@ -123,7 +123,7 @@ struct LowerState {
 class Harness {
  public:
   explicit Harness(LocomotionSource source = LocomotionSource::None)
-      : config_(LoadApplicationConfig("config/sdk.json")),
+      : config_(LoadApplicationConfig("config/fake/run.json")),
         client_(sink_, config_, MakeId(0x10)),
         fsm_(config_, client_, source) {}
 
