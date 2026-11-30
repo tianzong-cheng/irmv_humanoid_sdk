@@ -32,6 +32,7 @@ def run_launcher(
     application: Path,
     timeout: str = "2",
     config: Path | None = None,
+    extra: tuple[str, ...] = (),
 ):
     environment = dict(os.environ)
     environment["IRMV_LAUNCH_TIMEOUT_S"] = timeout
@@ -45,6 +46,7 @@ def run_launcher(
             str(runtime),
             "--application",
             str(application),
+            *extra,
         ],
         text=True,
         capture_output=True,
@@ -281,6 +283,164 @@ def main() -> int:
                 return 1
         finally:
             kill_reported_runtime(single.stdout + single.stderr)
+
+        # --arm-real is forwarded to the runtime only, never to the
+        # application.
+        runtime_argv = workspace / "runtime-argv.json"
+        app_argv = workspace / "app-argv.json"
+        argv_runtime = workspace / "argv_runtime.py"
+        write(
+            argv_runtime,
+            f"""\
+            #!/usr/bin/env python3
+            import json, sys, time
+            from pathlib import Path
+            Path({str(runtime_argv)!r}).write_text(json.dumps(sys.argv[1:]))
+            print("INFO BootCompleted {{event=1}}", flush=True)
+            time.sleep(30)
+        """,
+        )
+        argv_app = workspace / "argv_app.py"
+        app_mask = workspace / "app-signal-mask.json"
+        write(
+            argv_app,
+            f"""\
+            #!/usr/bin/env python3
+            import json, signal, sys
+            from pathlib import Path
+            Path({str(app_argv)!r}).write_text(json.dumps(sys.argv[1:]))
+            blocked = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+            Path({str(app_mask)!r}).write_text(
+                json.dumps(sorted(int(signum) for signum in blocked))
+            )
+        """,
+        )
+        armed = run_launcher(
+            source, workspace, argv_runtime, argv_app, extra=("--arm-real",)
+        )
+        try:
+            runtime_received = json.loads(runtime_argv.read_text("utf-8"))
+            application_received = json.loads(app_argv.read_text("utf-8"))
+            application_mask = json.loads(app_mask.read_text("utf-8"))
+            if "--arm-real" not in runtime_received:
+                print(
+                    "FAIL: --arm-real was not forwarded to the runtime\n"
+                    + armed.stdout
+                    + armed.stderr
+                )
+                return 1
+            if "--arm-real" in application_received:
+                print(
+                    "FAIL: --arm-real leaked to the application\n"
+                    + armed.stdout
+                    + armed.stderr
+                )
+                return 1
+            if "--config" not in application_received:
+                print(
+                    "FAIL: the application lost the shared arguments\n"
+                    + armed.stdout
+                    + armed.stderr
+                )
+                return 1
+            if signal.SIGINT in application_mask or signal.SIGTERM in application_mask:
+                print(
+                    "FAIL: the application inherited the launcher's blocked "
+                    "signal mask\n" + armed.stdout + armed.stderr
+                )
+                return 1
+        finally:
+            kill_reported_runtime(armed.stdout + armed.stderr)
+
+        # A cancellation during an armed startup reaches the detached runtime
+        # (its own handlers are installed before device access), the application
+        # is never started, and the launcher does not claim a physical stop.
+        runtime_started = workspace / "armed-runtime-started"
+        runtime_stopped = workspace / "armed-runtime-stopped"
+        armed_runtime = workspace / "armed_runtime.py"
+        write(
+            armed_runtime,
+            f"""\
+            #!/usr/bin/env python3
+            import signal, sys, time
+            from pathlib import Path
+            def stop(signum, frame):
+                Path({str(runtime_stopped)!r}).write_text(str(signum))
+                sys.exit(0)
+            signal.signal(signal.SIGTERM, stop)
+            print("INFO armed runtime started", flush=True)
+            Path({str(runtime_started)!r}).write_text("1")
+            time.sleep(30)
+        """,
+        )
+        armed_app_marker = workspace / "armed-app-started"
+        armed_app = workspace / "armed_app.py"
+        write(
+            armed_app,
+            f"""\
+            #!/usr/bin/env python3
+            from pathlib import Path
+            Path({str(armed_app_marker)!r}).write_text("1")
+        """,
+        )
+        environment = dict(os.environ)
+        environment["IRMV_LAUNCH_TIMEOUT_S"] = "20"
+        armed_launcher = subprocess.Popen(
+            [
+                sys.executable,
+                str(source / "tools/sdk_launch.py"),
+                "--config",
+                str(source / "config/fake/run.json"),
+                "--runtime",
+                str(armed_runtime),
+                "--application",
+                str(armed_app),
+                "--arm-real",
+            ],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=environment,
+        )
+        deadline = time.monotonic() + 10
+        while not runtime_started.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        if not runtime_started.exists():
+            armed_launcher.kill()
+            print("FAIL: the armed runtime never started")
+            return 1
+        armed_launcher.send_signal(signal.SIGTERM)
+        try:
+            output, errors = armed_launcher.communicate(timeout=40)
+        except subprocess.TimeoutExpired:
+            armed_launcher.kill()
+            output, errors = armed_launcher.communicate()
+            print(
+                "FAIL: the armed launcher did not return after cancellation\n"
+                + output
+                + errors
+            )
+            return 1
+        combined = output + errors
+        if armed_launcher.returncode == 0:
+            print(
+                "FAIL: an armed startup cancellation exited successfully\n" + combined
+            )
+            return 1
+        if not runtime_stopped.exists():
+            print(
+                "FAIL: the cancellation did not reach the detached runtime\n" + combined
+            )
+            return 1
+        if armed_app_marker.exists():
+            print("FAIL: the application started after the cancellation\n" + combined)
+            return 1
+        if "a physical stop is not confirmed" not in combined:
+            print(
+                "FAIL: the launcher claimed or omitted the physical stop state\n"
+                + combined
+            )
+            return 1
 
         if (
             real_runtime

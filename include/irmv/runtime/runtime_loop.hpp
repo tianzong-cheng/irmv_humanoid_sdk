@@ -12,20 +12,21 @@
 #include "irmv/hardware/fake_backend.hpp"
 #include "irmv/protocol/types.hpp"
 
-// Standalone fake deployment: `robot_runtime` runs the guarded execution state
-// machine against the fake hardware backend, with the bounded DDS transport and
-// the asynchronous structured logger of this phase. No other backend exists in
-// this phase, so the binary refuses every configuration that does not select
-// the fake backend before it touches a device or DDS.
+// The standalone deployment binary. It runs the guarded execution state
+// machine against the configured backend (fake, sim or real) with the bounded
+// DDS transport and the asynchronous structured logger.
 //
-//   robot_runtime --config PATH [--domain N] [--fake-scenario PATH]
-//                 [--output-trace PATH]
+//   robot_runtime --config PATH [--domain N] [--arm-real]
+//                 [--fake-scenario PATH] [--output-trace PATH]
 //
 // `--config` is mandatory. `--domain` overrides the configured DDS domain and
 // accepts the same inclusive 0..configuration::kMaxDdsDomain range the
 // configuration parser enforces for `dds.domain`; the override is applied by
 // the configuration layer, so the published `config_id` describes the
-// configuration in effect, domain included. `--fake-scenario` is only
+// configuration in effect, domain included. `--arm-real` is the operator's
+// authorization for the real backend: a Real configuration is refused without
+// it and it is refused for Fake/Sim, in both cases before a device, a log
+// directory or a DDS participant exists. `--fake-scenario` is only
 // meaningful for the fake backend and injects scripted feedback and write
 // acceptance into the backend; it never adds a protocol topic.
 // `--output-trace` is the test-only per-tick output trace: one JSON-lines
@@ -34,10 +35,13 @@
 // entirely when it is absent.
 //
 // Startup order is fixed: parse the command line, load and validate the
-// configuration (with the command line overrides), build the runtime identity,
-// initialize the fake backend, construct the state machine and the logger,
-// start the logger, then create and start the transport. Every failure before
-// the loop reports on stderr and exits non-zero without starting DDS.
+// configuration (with the command line overrides), check the backend
+// authorization, build the runtime identity and construct the backend. Fake
+// and Sim initialize immediately; Real defers initialization until the logger,
+// recorder, signal handlers and transport are running, so a failure there has
+// a complete teardown and a stop observed in time does not arm the device.
+// Every failure before the loop reports on stderr and exits non-zero without
+// leaving DDS or a device open.
 //
 // The control loop applies the fake scenario entries that became due, drains
 // the transport input (adding its own stop request when a stop was signalled),
@@ -66,6 +70,10 @@ protocol::TimeUs MonotonicUs();
 struct RuntimeOptions {
   std::filesystem::path config_path;
   std::optional<std::uint32_t> dds_domain;
+  // Operator authorization for the real backend. It is required for a Real
+  // configuration and refused for every other backend; without it the runtime
+  // stops before a device, a log directory or a DDS participant exists.
+  bool arm_real{false};
   std::optional<std::filesystem::path> fake_scenario_path;
   // Test-only per-tick output trace. The file is created before the control
   // loop starts and is refused when it cannot be opened; nothing else about the

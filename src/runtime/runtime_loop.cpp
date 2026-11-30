@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <exception>
 #include <fstream>
+#include <functional>
 #include <initializer_list>
 #include <limits>
 #include <memory>
@@ -24,6 +25,7 @@
 
 #include "irmv/build_identity.hpp"
 #include "irmv/hardware/backend_factory.hpp"
+#include "irmv/hardware/real_backend.hpp"
 #include "irmv/hardware/sim_backend.hpp"
 #include "irmv/protocol/validation.hpp"
 #include "irmv/runtime/execution_fsm.hpp"
@@ -1677,7 +1679,7 @@ protocol::TimeUs MonotonicUs() {
 }
 
 const char *UsageLine() {
-  return "usage: robot_runtime --config PATH [--domain N] "
+  return "usage: robot_runtime --config PATH [--domain N] [--arm-real] "
          "[--fake-scenario PATH] [--output-trace PATH]";
 }
 
@@ -1692,6 +1694,10 @@ CommandLine ParseCommandLine(int argc, char **argv) {
         return result;
       }
       result.options.config_path = argv[++index];
+      continue;
+    }
+    if (argument == "--arm-real") {
+      result.options.arm_real = true;
       continue;
     }
     if (argument == "--fake-scenario") {
@@ -1765,6 +1771,22 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
     StderrFormat("robot_runtime: configuration error: %s\n", error.what());
     return kExitStartupError;
   }
+  // The operator authorization is decided before anything can touch a device,
+  // create a log directory or start DDS: a Real configuration requires
+  // --arm-real, and the flag is refused for every other backend.
+  const bool real_selected = config.backend == "real";
+  if (real_selected && !options.arm_real) {
+    StderrLine(
+        "robot_runtime: the real backend requires --arm-real from the "
+        "operator; no device was opened\n");
+    return kExitStartupError;
+  }
+  if (!real_selected && options.arm_real) {
+    StderrLine(
+        "robot_runtime: --arm-real is only valid for the real backend\n");
+    return kExitStartupError;
+  }
+
   // The fake-only options are refused before a device is opened, a log
   // directory is created or DDS starts: a real deployment has no scenario and
   // no fake output history to trace.
@@ -1904,7 +1926,13 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
     } else {
       backend = hardware::MakeBackend(config);
     }
-    backend->Initialize();
+    // Fake and Sim keep their immediate initialization. Real is initialized
+    // only after the logger, recorder, signal handlers and transport are
+    // running, so its bring-up has a complete teardown and a stop observed in
+    // time never arms the device.
+    if (!real_selected) {
+      backend->Initialize();
+    }
   } catch (const std::exception &error) {
     StderrFormat("robot_runtime: backend start failed: %s\n", error.what());
     if (backend) {
@@ -2019,6 +2047,42 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
     trace.reset();
     backend->Close();
     return kExitStartupError;
+  }
+
+  // Real arming is the last startup step: the logger, recorder, signal
+  // handlers and transport are already running, so a failure can be torn down
+  // completely and a stop observed in time leaves the device unarmed.
+  if (real_selected) {
+    if (auto *real_backend =
+            dynamic_cast<hardware::RealBackend *>(backend.get());
+        real_backend != nullptr) {
+      real_backend->SetStopRequested([]() noexcept {
+        return g_stop_requested.load(std::memory_order_relaxed);
+      });
+    }
+    const auto abort_arming = [&]() {
+      transport.Stop();
+      if (recorder) {
+        static_cast<void>(recorder->Stop());
+        recorder.reset();
+      }
+      logger.Stop();
+      trace.reset();
+      backend->Close();
+      return kExitStartupError;
+    };
+    if (g_stop_requested.load(std::memory_order_relaxed)) {
+      StderrLine(
+          "robot_runtime: a stop was requested during startup; the real "
+          "device was not armed\n");
+      return abort_arming();
+    }
+    try {
+      backend->Initialize();
+    } catch (const std::exception &error) {
+      StderrFormat("robot_runtime: backend start failed: %s\n", error.what());
+      return abort_arming();
+    }
   }
 
   std::optional<ScenarioApplier> applier;

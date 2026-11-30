@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -236,6 +237,22 @@ RealBackend::RealBackend(const configuration::RuntimeConfig &config,
 
 RealBackend::~RealBackend() { Close(); }
 
+void RealBackend::SetStopRequested(std::function<bool()> stop_requested) {
+  stop_requested_ = std::move(stop_requested);
+}
+
+bool RealBackend::StopRequested() const noexcept {
+  if (!stop_requested_) {
+    return false;
+  }
+  try {
+    return stop_requested_();
+  } catch (...) {
+    // An unknown answer must not keep arming: treat it as a stop.
+    return true;
+  }
+}
+
 void RealBackend::ClearPairStates() noexcept {
   for (std::size_t index = 0; index < pair_count_; ++index) {
     pair_states_[index] = PairState{};
@@ -246,6 +263,90 @@ void RealBackend::ResetPairStates() noexcept {
   for (PairState &state : pair_states_) {
     state = PairState{};
   }
+}
+
+std::string RealBackend::CleanupAfterEnableAttempts(std::size_t attempted) {
+  enum class Outcome { Accepted, Refused, Threw, Unknown };
+  struct Result {
+    Outcome outcome{Outcome::Unknown};
+    std::uint32_t code{0};
+    std::array<char, 128> error{};
+  };
+
+  const auto &joints = config_.hardware->joints;
+  const std::size_t count = std::min(attempted, joints.size());
+
+  // Zero first, then disable. Each submission is independent: one refusal or
+  // exception must not prevent the remaining axes from being cleaned up. No
+  // allocation happens inside these blocks.
+  Result zero;
+  TorqueOutput zero_output;
+  zero_output.count = config_.joint_count();
+  try {
+    const WriteResult sent = port_->SendTorque(zero_output);
+    zero.outcome = sent.accepted ? Outcome::Accepted : Outcome::Refused;
+    zero.code = sent.error_code;
+  } catch (const std::exception &error) {
+    zero.outcome = Outcome::Threw;
+    std::snprintf(zero.error.data(), zero.error.size(), "%s", error.what());
+  } catch (...) {
+    zero.outcome = Outcome::Threw;
+    std::snprintf(zero.error.data(), zero.error.size(), "%s",
+                  "unknown exception");
+  }
+
+  std::array<Result, protocol::kMaxJoints> disables{};
+  for (std::size_t index = 0; index < count; ++index) {
+    Result &result = disables[index];
+    try {
+      const WriteResult sent = port_->SendMotorCommand(
+          joints[index].bus, joints[index].motor_id, kDisableMotorCommand);
+      result.outcome = sent.accepted ? Outcome::Accepted : Outcome::Refused;
+      result.code = sent.error_code;
+    } catch (const std::exception &error) {
+      result.outcome = Outcome::Threw;
+      std::snprintf(result.error.data(), result.error.size(), "%s",
+                    error.what());
+    } catch (...) {
+      result.outcome = Outcome::Threw;
+      std::snprintf(result.error.data(), result.error.size(), "%s",
+                    "unknown exception");
+    }
+  }
+
+  // Formatting happens only after every submission, so a message allocation
+  // failure cannot skip an axis.
+  auto describe = [](const std::string &name, const Result &result) {
+    switch (result.outcome) {
+      case Outcome::Accepted:
+        return name + " accepted";
+      case Outcome::Refused:
+        return name + " refused (code " + std::to_string(result.code) + ")";
+      case Outcome::Threw:
+        return name + " threw: " + std::string(result.error.data());
+      case Outcome::Unknown:
+        break;
+    }
+    return name + " unknown";
+  };
+
+  std::string summary = "cleanup under lease: ";
+  bool first = true;
+  auto append = [&summary, &first](std::string text) {
+    if (!first) {
+      summary += "; ";
+    }
+    summary += std::move(text);
+    first = false;
+  };
+  append(describe("zero", zero));
+  for (std::size_t index = 0; index < count; ++index) {
+    append(describe(joints[index].bus + ":" +
+                        std::to_string(joints[index].motor_id) + " disable",
+                    disables[index]));
+  }
+  append("physical state unconfirmed");
+  return summary;
 }
 
 void RealBackend::Initialize() {
@@ -283,6 +384,12 @@ void RealBackend::Initialize() {
     }
   }
 
+  // A stop requested before any device work must not open the port at all.
+  if (StopRequested()) {
+    throw std::runtime_error(
+        "the real backend arming was cancelled before opening the device");
+  }
+
   // Lease first: no device is opened and no frame is sent while another process
   // owns the hardware.
   DeviceLease lease = DeviceLease::Acquire(*config_.hardware);
@@ -292,28 +399,83 @@ void RealBackend::Initialize() {
     port_->Close();
     throw;
   }
-  // Enable is explicit and per motor; opening a device never enables anything.
-  // A refused enable rolls the whole start back.
-  for (const configuration::HardwareJointConfig &joint :
-       config_.hardware->joints) {
-    const WriteResult enabled = port_->EnableMotor(joint.bus, joint.motor_id);
-    if (!enabled.accepted) {
-      port_->Close();
-      throw std::runtime_error("the backend could not enable motor " +
-                               std::to_string(joint.motor_id) + " on " +
-                               joint.bus);
-    }
-  }
-  // The first command is an explicit all-zero frame, never a cached non-zero
-  // target.
+
+  // Arming is ordered: zero, then explicit per-motor enable, then zero again.
+  // Opening a device enables nothing. A stop observed between submissions, a
+  // refused enable or a refused zero frame rolls the start back; after the
+  // first enable attempt that includes a best-effort zero and a per-motor
+  // disable of every attempted motor, under the lease.
   TorqueOutput zero;
   zero.count = config_.joint_count();
-  const WriteResult written = port_->SendTorque(zero);
-  if (!written.accepted) {
+  std::size_t attempted = 0;
+  const auto append_cleanup = [&](std::string *message) {
+    if (attempted == 0) {
+      return;
+    }
+    *message += "; ";
+    try {
+      *message += CleanupAfterEnableAttempts(attempted);
+    } catch (...) {
+      // Every submission already happened before formatting; only the report
+      // of it is lost.
+      *message += "cleanup summary unavailable";
+    }
+  };
+  try {
+    if (StopRequested()) {
+      throw std::runtime_error(
+          "the real backend arming was cancelled before the initial zero "
+          "frame");
+    }
+    // The first command is an explicit all-zero frame, never a cached non-zero
+    // target, and it precedes every enable.
+    const WriteResult initial = port_->SendTorque(zero);
+    if (!initial.accepted) {
+      throw std::runtime_error(
+          "the backend could not send the initial zero frame");
+    }
+    for (const configuration::HardwareJointConfig &joint :
+         config_.hardware->joints) {
+      if (StopRequested()) {
+        throw std::runtime_error(
+            "the real backend arming was cancelled before enabling every "
+            "motor");
+      }
+      // Counted before the submission: a throwing enable is an attempted,
+      // uncertain motor and still must be disabled during cleanup.
+      ++attempted;
+      const WriteResult enabled = port_->EnableMotor(joint.bus, joint.motor_id);
+      if (!enabled.accepted) {
+        throw std::runtime_error("the backend could not enable motor " +
+                                 std::to_string(joint.motor_id) + " on " +
+                                 joint.bus);
+      }
+    }
+    if (StopRequested()) {
+      throw std::runtime_error(
+          "the real backend arming was cancelled before the zero frame after "
+          "enabling");
+    }
+    // Zero again after every enable: a drive that latched a non-zero command
+    // during the enable sequence is not left holding it.
+    const WriteResult written = port_->SendTorque(zero);
+    if (!written.accepted) {
+      throw std::runtime_error(
+          "the backend could not send the zero frame after enabling");
+    }
+  } catch (const std::exception &error) {
+    std::string message = error.what();
+    append_cleanup(&message);
     port_->Close();
-    throw std::runtime_error(
-        "the backend could not send the initial zero frame");
+    throw std::runtime_error(message);
+  } catch (...) {
+    std::string message =
+        "the backend failed while arming with an unknown exception";
+    append_cleanup(&message);
+    port_->Close();
+    throw std::runtime_error(message);
   }
+
   pair_count_ = pairs.size();
   lease_ = std::move(lease);
   initialized_ = true;

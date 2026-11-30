@@ -133,6 +133,12 @@ def main():
     parser.add_argument("--config", type=Path, help="override the run configuration")
     parser.add_argument("--domain", type=int, help="override the configured DDS domain")
     parser.add_argument(
+        "--arm-real",
+        action="store_true",
+        help="authorize the Real backend for this run; it is forwarded to the "
+        "runtime only and is refused for Fake/Sim",
+    )
+    parser.add_argument(
         "--web",
         action="store_true",
         help="start Studio, print its URL, and open it on a desktop if available",
@@ -167,6 +173,10 @@ def main():
             raise ValueError(f"{instance_path}: expected backend fake, real, or sim")
         if backend == "real" and not REAL_ENABLED:
             raise ValueError("this SDK installation does not include the Real backend")
+        if backend == "real" and not args.arm_real:
+            raise ValueError("a Real run requires --arm-real from the operator")
+        if backend != "real" and args.arm_real:
+            raise ValueError("--arm-real is only valid for the real backend")
         if REAL_ENABLED and args.config is None and backend != "real":
             raise ValueError(
                 "configure a Real run or choose a config explicitly with --config"
@@ -188,6 +198,10 @@ def main():
         ]
         if args.domain is not None:
             common += ["--domain", str(args.domain)]
+        if args.arm_real:
+            # Runtime-only: sdk_launch forwards this to robot_runtime and never
+            # to the application.
+            common += ["--arm-real"]
         if backend == "sim":
             launcher = executable(BIN / "sim_launch.py")
             if not SIMULATION_PYTHON:

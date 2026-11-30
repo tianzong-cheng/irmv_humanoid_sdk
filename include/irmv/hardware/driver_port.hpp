@@ -10,6 +10,12 @@
 
 namespace irmv::hardware {
 
+// Per-motor disable command of the pinned driver protocol. It is a raw motor
+// command byte, not a torque frame, and the host receives no acknowledgement
+// that the drive changed state: an accepted submission is not physical proof.
+// Maintenance calls the same opcode through SendMotorCommand.
+inline constexpr std::uint8_t kDisableMotorCommand = 0x00;
+
 // The SDK-side boundary to the vendor driver. Everything the upper layers see
 // is the protocol's canonical joint order; the adapter owns the conversion from
 // motor-side quantities and the sparse (bus, motor_id) addressing.

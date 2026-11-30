@@ -29,14 +29,17 @@ def check(condition, message):
 
 
 class Runtime:
-    def __init__(self, helper, config, workspace, script):
+    def __init__(self, helper, config, workspace, script, arm=True):
         environment = dict(os.environ)
         environment["IRMV_TEST_SCRIPT"] = script
         environment["IRMV_LOCK_DIR"] = str(workspace / "locks")
         environment["IRMV_TEST_SEND_LOG"] = str(workspace / f"{script}.jsonl")
         self.log_path = Path(environment["IRMV_TEST_SEND_LOG"])
+        command = [str(helper), "--config", str(config), "--domain", str(DOMAIN)]
+        if arm:
+            command.append("--arm-real")
         self.process = subprocess.Popen(
-            [str(helper), "--config", str(config), "--domain", str(DOMAIN)],
+            command,
             cwd=str(workspace),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -105,6 +108,29 @@ def main() -> int:
         (workspace / "locks").mkdir()
         config = make_config(source, workspace)
         imu_config = make_config(source, workspace, imu_required=True)
+
+        # A Real run without the operator authorization must refuse before the
+        # scripted port is constructed: no open, no send, no DDS participant.
+        unauthorized = Runtime(helper, config, workspace, "normal", arm=False)
+        try:
+            status = unauthorized.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            status = unauthorized.stop()
+        unauthorized.reader.join(timeout=5)
+        check(
+            status not in (0, None),
+            f"unauthorized start: expected a non-zero exit, got {status}\n"
+            f"{unauthorized.output()}",
+        )
+        check(
+            unauthorized.wait_for("requires --arm-real", timeout=5),
+            "unauthorized start: the refusal does not name --arm-real\n"
+            + unauthorized.output(),
+        )
+        check(
+            not (workspace / "normal.jsonl").exists(),
+            "unauthorized start: the scripted port was opened",
+        )
 
         cases = [
             ("normal", config, None, None),

@@ -5,7 +5,7 @@
 // feedback with host receive stamps and records every torque frame. Nothing
 // here is installed or selected by the production factory.
 //
-//   real_backend_runtime --config PATH [--domain N]
+//   real_backend_runtime --config PATH [--domain N] --arm-real
 //
 // The behaviour comes from IRMV_TEST_SCRIPT: normal, near-future, far-future,
 // write-refused, driver-error, overspeed, imu-missing.
@@ -150,6 +150,8 @@ int main(int argc, char **argv) {
     } else if (argument == "--domain" && index + 1 < argc) {
       options.dds_domain =
           static_cast<std::uint32_t>(std::stoul(argv[++index]));
+    } else if (argument == "--arm-real") {
+      options.arm_real = true;
     } else {
       return 2;
     }

@@ -216,7 +216,7 @@ def test_startup_rejections(workspace):
     cases = [
         ("missing config", workspace / "absent.json", "cannot open configuration"),
         ("malformed config", workspace / "malformed.json", "invalid JSON"),
-        ("real backend", workspace / "real.json", "real backend"),
+        ("real backend without authorization", workspace / "real.json", "--arm-real"),
     ]
     for name, config_path, expected in cases:
         with Runtime(
@@ -239,12 +239,50 @@ def test_startup_rejections(workspace):
                 failure_report(name, runtime, "the runtime started anyway"),
             )
 
+    # The missing authorization refusal precedes the telemetry directory of the
+    # Real instance, so no log artifact is created either.
+    check(
+        not (workspace / "logs").exists(),
+        "real authorization: a log directory was created before the refusal",
+    )
+
+    # --arm-real is a Real-only option; Fake must reject it without starting.
+    with Runtime(
+        [
+            "--config",
+            str(workspace / "config.json"),
+            "--domain",
+            str(DOMAIN),
+            "--arm-real",
+        ],
+        workspace,
+    ) as runtime:
+        code = runtime.wait_exit(EXIT_WAIT_S)
+        check(
+            code is not None and code != 0,
+            failure_report(
+                "arm-real on fake",
+                runtime,
+                "expected a non-zero exit, got %s" % code,
+            ),
+        )
+        output = runtime.output()
+        check(
+            "only valid for the real backend" in output,
+            failure_report("arm-real on fake", runtime, "the option was not rejected"),
+        )
+        check(
+            "[runtime]" not in output,
+            failure_report("arm-real on fake", runtime, "the runtime started anyway"),
+        )
+
     with Runtime(
         [
             "--config",
             str(workspace / "real.json"),
             "--domain",
             str(DOMAIN),
+            "--arm-real",
             "--fake-scenario",
             str(workspace / "normal.json"),
         ],

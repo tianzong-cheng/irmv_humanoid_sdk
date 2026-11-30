@@ -3,7 +3,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <string>
 
 #include "irmv/configuration/config.hpp"
 #include "irmv/hardware/backend.hpp"
@@ -44,9 +46,20 @@ class RealBackend final : public Backend {
   RealBackend &operator=(const RealBackend &) = delete;
 
   // Throws when the configuration carries no hardware table, when the lease is
-  // held elsewhere, or when the port cannot open. A partial start closes the
-  // port and releases the lease before the exception leaves.
+  // held elsewhere, when the port cannot open or when arming is cancelled.
+  // Arming opens the port, submits an all-zero frame, enables every motor
+  // individually and submits zero again. A failure after the first enable
+  // attempt submits zero and disables every attempted motor best effort under
+  // the lease; the port is closed and the lease released before the exception
+  // leaves. Those are host submissions, never proof of physical state.
   void Initialize() override;
+
+  // Composition-level cancellation seam consulted only while Initialize arms
+  // the device: before opening it, before the initial zero frame, before every
+  // per-motor enable and before the zero frame after enabling. A signal cannot
+  // interrupt a synchronous vendor submission, so a check happens only between
+  // submissions. A null callback means no cancellation.
+  void SetStopRequested(std::function<bool()> stop_requested);
   protocol::FeedbackSnapshot Read(protocol::TimeUs now_us) override;
   WriteResult Write(protocol::TimeUs now_us,
                     const TorqueOutput &output) override;
@@ -71,9 +84,22 @@ class RealBackend final : public Backend {
   void ClearPairStates() noexcept;
   void ResetPairStates() noexcept;
 
+  // True when the composition layer asked to stop. A callback that throws is
+  // treated as a stop request: arming must not continue on an unknown answer.
+  bool StopRequested() const noexcept;
+
+  // Best-effort rollback under the lease after at least one enable attempt.
+  // Submits zero, then disables every attempted motor individually; one
+  // refusal or exception never prevents the remaining motors from being
+  // cleaned up. All submissions run before any message is formatted. Returns
+  // one human-readable line naming every outcome; the caller appends it to the
+  // exception and closes the port.
+  std::string CleanupAfterEnableAttempts(std::size_t attempted);
+
   configuration::RuntimeConfig config_;
   std::unique_ptr<DriverPort> port_;
   DeviceLease lease_;
+  std::function<bool()> stop_requested_;
   bool initialized_{false};
   std::array<PairState, protocol::kMaxJoints> pair_states_{};
   std::size_t pair_count_{0};

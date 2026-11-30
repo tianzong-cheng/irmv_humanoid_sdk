@@ -1,11 +1,15 @@
 #include "irmv/hardware/real_backend.hpp"
 
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "irmv/hardware/device_lease.hpp"
 #include "irmv/hardware/joint_conversion.hpp"
@@ -178,6 +182,102 @@ bool InitializeThrows(RealBackend &backend, std::string_view expected) {
   return false;
 }
 
+bool InitializeFails(RealBackend &backend, std::string *message) {
+  try {
+    backend.Initialize();
+  } catch (const std::exception &error) {
+    *message = error.what();
+    return true;
+  }
+  return false;
+}
+
+// Records lifecycle calls in one ordered stream and scripts a failure at a
+// chosen submission. It is local to this test: the shared ScriptedDriverPort
+// cannot script a later enable or the second zero frame.
+class ArmingScriptPort final : public irmv::hardware::DriverPort {
+ public:
+  struct Event {
+    std::string name;
+    std::uint8_t command{0};
+  };
+
+  void Open(const irmv::configuration::HardwareConfig &hardware) override {
+    opened_hardware = hardware;
+    events.push_back(Event{"open", 0});
+  }
+
+  irmv::protocol::FeedbackSnapshot ReadLatest() override { return {}; }
+
+  WriteResult SendTorque(const TorqueOutput &output) override {
+    ++send_calls;
+    events.push_back(Event{"torque", 0});
+    sends.push_back(output);
+    if (refuse_torque_call != 0 && send_calls == refuse_torque_call) {
+      return WriteResult{false, 0x80000002u};
+    }
+    return WriteResult{true, 0};
+  }
+
+  WriteResult EnableMotor(const std::string &bus_name,
+                          std::uint32_t motor_id) override {
+    ++enable_calls;
+    events.push_back(
+        Event{"enable:" + bus_name + ":" + std::to_string(motor_id), 0});
+    if (fail_enable_call != 0 && enable_calls == fail_enable_call) {
+      return WriteResult{false, 0x80000003u};
+    }
+    if (throw_enable_call != 0 && enable_calls == throw_enable_call) {
+      throw std::runtime_error("scripted enable exception");
+    }
+    return WriteResult{true, 0};
+  }
+
+  WriteResult SendMotorCommand(const std::string &bus_name,
+                               std::uint32_t motor_id,
+                               std::uint8_t command) override {
+    ++command_calls;
+    events.push_back(Event{"command:" + bus_name + ":" +
+                               std::to_string(motor_id) + ":" +
+                               std::to_string(command),
+                           command});
+    if (refuse_disable_motor == motor_id) {
+      return WriteResult{false, 0x80000004u};
+    }
+    if (throw_disable_motor == motor_id) {
+      throw std::runtime_error("scripted disable exception");
+    }
+    return WriteResult{true, 0};
+  }
+
+  void Close() noexcept override { events.push_back(Event{"close", 0}); }
+
+  std::vector<Event> events;
+  std::vector<TorqueOutput> sends;
+  irmv::configuration::HardwareConfig opened_hardware;
+  int send_calls{0};
+  int enable_calls{0};
+  int command_calls{0};
+  int refuse_torque_call{0};
+  int fail_enable_call{0};
+  int throw_enable_call{0};
+  std::uint32_t refuse_disable_motor{0};
+  std::uint32_t throw_disable_motor{0};
+};
+
+std::vector<std::string> EventNames(const ArmingScriptPort &port) {
+  std::vector<std::string> names;
+  names.reserve(port.events.size());
+  for (const ArmingScriptPort::Event &event : port.events) {
+    names.push_back(event.name);
+  }
+  return names;
+}
+
+bool Contains(const std::string &text, std::string_view needle) {
+  return text.find(needle) != std::string::npos;
+}
+
 }  // namespace
 
 int main() {
@@ -267,10 +367,13 @@ int main() {
     CHECK(script->enable_calls == 2);
     CHECK(script->enabled[0] == "can0:1");
     CHECK(script->enabled[1] == "can0:7");
-    CHECK(script->sends.size() == 1);
-    CHECK(script->sends[0].output.count == 2);
-    CHECK(script->sends[0].output.torque[0] == 0.0);
-    CHECK(script->sends[0].output.torque[1] == 0.0);
+    // Arming submits zero before the enables and zero again after them.
+    CHECK(script->sends.size() == 2);
+    for (const auto &send : script->sends) {
+      CHECK(send.output.count == 2);
+      CHECK(send.output.torque[0] == 0.0);
+      CHECK(send.output.torque[1] == 0.0);
+    }
     for (const irmv::protocol::TimeUs now : {1u, 50u, 5000u}) {
       const auto snapshot = backend.Read(now);
       CHECK(snapshot.joints[0].rx_stamp_us == 1200);
@@ -339,6 +442,137 @@ int main() {
     RealBackend backend(config, std::move(port));
     CHECK(InitializeThrows(backend, "initial zero"));
     CHECK(script->close_calls >= 1);
+  }
+
+  // Arming order: open, an all-zero frame, every enable in configuration
+  // order, then zero again. An accepted host submission proves no physical
+  // state.
+  {
+    auto port = std::make_unique<ArmingScriptPort>();
+    ArmingScriptPort *script = port.get();
+    RealBackend backend(config, std::move(port));
+    backend.Initialize();
+    const std::vector<std::string> expected = {
+        "open", "torque", "enable:can0:1", "enable:can0:7", "torque"};
+    CHECK(EventNames(*script) == expected);
+    CHECK(script->command_calls == 0);
+    CHECK(script->sends.size() == 2);
+    backend.Close();
+    CHECK(EventNames(*script).back() == "close");
+  }
+
+  // A later enable that is refused still submits zero and disables every
+  // attempted motor, the refused one included, while the lease is held.
+  {
+    auto port = std::make_unique<ArmingScriptPort>();
+    ArmingScriptPort *script = port.get();
+    script->fail_enable_call = 2;
+    RealBackend backend(config, std::move(port));
+    std::string message;
+    CHECK(InitializeFails(backend, &message));
+    CHECK(Contains(message, "could not enable motor 7"));
+    CHECK(Contains(message, "cleanup under lease"));
+    CHECK(Contains(message, "zero accepted"));
+    CHECK(Contains(message, "can0:1 disable accepted"));
+    CHECK(Contains(message, "can0:7 disable accepted"));
+    CHECK(Contains(message, "physical state unconfirmed"));
+    const std::vector<std::string> expected = {
+        "open",   "torque",           "enable:can0:1",    "enable:can0:7",
+        "torque", "command:can0:1:0", "command:can0:7:0", "close"};
+    CHECK(EventNames(*script) == expected);
+    for (const ArmingScriptPort::Event &event : script->events) {
+      if (event.name.rfind("command:", 0) == 0) {
+        CHECK(event.command == irmv::hardware::kDisableMotorCommand);
+      }
+    }
+    DeviceLease lease = DeviceLease::Acquire(*config.hardware);
+    CHECK(lease.held());
+  }
+
+  // An enable that throws is uncertain and still disabled; later motors that
+  // were never attempted are not named.
+  {
+    auto port = std::make_unique<ArmingScriptPort>();
+    ArmingScriptPort *script = port.get();
+    script->throw_enable_call = 1;
+    RealBackend backend(config, std::move(port));
+    std::string message;
+    CHECK(InitializeFails(backend, &message));
+    CHECK(Contains(message, "scripted enable exception"));
+    CHECK(Contains(message, "can0:1 disable accepted"));
+    CHECK(!Contains(message, "can0:7"));
+    const std::vector<std::string> expected = {
+        "open",   "torque",           "enable:can0:1",
+        "torque", "command:can0:1:0", "close"};
+    CHECK(EventNames(*script) == expected);
+  }
+
+  // A refused zero after the enables rolls back with zero and per-motor
+  // disable for every enabled axis.
+  {
+    auto port = std::make_unique<ArmingScriptPort>();
+    ArmingScriptPort *script = port.get();
+    script->refuse_torque_call = 2;
+    RealBackend backend(config, std::move(port));
+    std::string message;
+    CHECK(InitializeFails(backend, &message));
+    CHECK(Contains(message, "zero frame after enabling"));
+    CHECK(Contains(message, "can0:1 disable accepted"));
+    CHECK(Contains(message, "can0:7 disable accepted"));
+    const std::vector<std::string> expected = {
+        "open",   "torque", "enable:can0:1",    "enable:can0:7",
+        "torque", "torque", "command:can0:1:0", "command:can0:7:0",
+        "close"};
+    CHECK(EventNames(*script) == expected);
+    CHECK(script->sends.size() == 3);
+  }
+
+  // Every cleanup refusal or exception is visible and never stops the other
+  // axes from getting their own cleanup attempt.
+  {
+    auto port = std::make_unique<ArmingScriptPort>();
+    ArmingScriptPort *script = port.get();
+    script->fail_enable_call = 2;
+    script->refuse_torque_call = 2;
+    script->refuse_disable_motor = 1;
+    script->throw_disable_motor = 7;
+    RealBackend backend(config, std::move(port));
+    std::string message;
+    CHECK(InitializeFails(backend, &message));
+    CHECK(Contains(message, "zero refused (code"));
+    CHECK(Contains(message, "can0:1 disable refused (code"));
+    CHECK(
+        Contains(message, "can0:7 disable threw: scripted disable exception"));
+    CHECK(script->command_calls == 2);
+  }
+
+  // A stop requested before arming opens nothing; a stop observed between
+  // enables finishes cleanup for the motors already attempted.
+  {
+    auto port = std::make_unique<ArmingScriptPort>();
+    ArmingScriptPort *script = port.get();
+    RealBackend backend(config, std::move(port));
+    backend.SetStopRequested([] { return true; });
+    std::string message;
+    CHECK(InitializeFails(backend, &message));
+    CHECK(Contains(message, "cancelled before opening the device"));
+    CHECK(script->events.empty());
+  }
+  {
+    auto port = std::make_unique<ArmingScriptPort>();
+    ArmingScriptPort *script = port.get();
+    int consultations = 0;
+    RealBackend backend(config, std::move(port));
+    backend.SetStopRequested([&consultations] { return ++consultations == 4; });
+    std::string message;
+    CHECK(InitializeFails(backend, &message));
+    CHECK(Contains(message, "cancelled before enabling every motor"));
+    CHECK(Contains(message, "can0:1 disable accepted"));
+    CHECK(!Contains(message, "can0:7"));
+    const std::vector<std::string> expected = {
+        "open",   "torque",           "enable:can0:1",
+        "torque", "command:can0:1:0", "close"};
+    CHECK(EventNames(*script) == expected);
   }
 
   // Another owner blocks the start before the port is opened.

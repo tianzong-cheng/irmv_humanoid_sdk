@@ -12,7 +12,7 @@ The launcher owns only the start-up order:
    runtime may end it.
 
 Usage:
-  sdk_launch.py --config PATH [--domain N]
+  sdk_launch.py --config PATH [--domain N] [--arm-real]
                 [--locomotion-source none|local|external]
                 [--runtime PATH] [--application PATH]
                 [--web-telemetry-socket PATH]
@@ -25,6 +25,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 START_TIMEOUT_S = float(os.environ.get("IRMV_LAUNCH_TIMEOUT_S", "20"))
@@ -154,9 +155,16 @@ def render_key_legend(config_path: str) -> list[str]:
     return lines
 
 
-def wait_ready(log_path: Path, process: subprocess.Popen, timeout: float) -> bool:
+def wait_ready(
+    log_path: Path,
+    process: subprocess.Popen,
+    timeout: float,
+    cancelled: Callable[[], bool] | None = None,
+) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if cancelled is not None and cancelled():
+            return False
         try:
             with log_path.open("r", encoding="utf-8", errors="replace") as log:
                 for line in log:
@@ -179,6 +187,12 @@ def main(argv: list[str]) -> int:
     )
     parser.add_argument("--runtime", default=None)
     parser.add_argument("--application", default=None)
+    parser.add_argument(
+        "--arm-real",
+        action="store_true",
+        help="forward the operator's Real arming authorization to the runtime "
+        "only; the application never receives it",
+    )
     parser.add_argument(
         "--web-telemetry-socket",
         default=None,
@@ -205,6 +219,33 @@ def main(argv: list[str]) -> int:
         # processes. The launcher does not start or supervise the web service.
         child_environment["IRMV_WEB_TELEMETRY_SOCKET"] = options.web_telemetry_socket
 
+    # The authorization belongs to the runtime only. The application sees the
+    # same configuration but never the arming flag.
+    runtime_arguments = [runtime, *common]
+    if options.arm_real:
+        runtime_arguments.append("--arm-real")
+
+    # An explicitly armed Real start is the one case where a launcher signal
+    # during startup must reach the detached runtime: otherwise the launcher
+    # dies while the runtime keeps arming. Forwarding only requests the runtime's
+    # own stop; it does not claim the physical stop happened, and it cannot
+    # interrupt a synchronous vendor call that is already in progress.
+    runtime_process = None
+    cancelled_signum = None
+
+    def stop_before_application(signum, _frame):
+        nonlocal cancelled_signum
+        cancelled_signum = signum
+        if runtime_process is not None:
+            try:
+                runtime_process.send_signal(signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+    if options.arm_real:
+        signal.signal(signal.SIGINT, stop_before_application)
+        signal.signal(signal.SIGTERM, stop_before_application)
+
     # The runtime lives in its own session and process group: a terminal Ctrl+C
     # reaches the launcher and the application, never the lower layer. Its
     # diagnostics go to a file, not a pipe: when this launcher exits, a pipe's
@@ -212,7 +253,7 @@ def main(argv: list[str]) -> int:
     log_path = runtime_log_path()
     with log_path.open("w", encoding="utf-8") as runtime_log:
         runtime_process = subprocess.Popen(
-            [runtime, *common],
+            runtime_arguments,
             stdin=subprocess.DEVNULL,
             stdout=runtime_log,
             stderr=subprocess.STDOUT,
@@ -222,8 +263,41 @@ def main(argv: list[str]) -> int:
             env=child_environment,
         )
     print("sdk_launch: runtime diagnostics: %s" % log_path)
+    if options.arm_real and cancelled_signum is not None:
+        try:
+            runtime_process.send_signal(signal.SIGTERM)
+        except ProcessLookupError:
+            pass
 
-    if not wait_ready(log_path, runtime_process, START_TIMEOUT_S):
+    def abort_armed_start() -> int:
+        print(
+            "sdk_launch: startup cancelled before the application started; the "
+            "runtime stop was requested, a physical stop is not confirmed",
+            file=sys.stderr,
+        )
+        try:
+            runtime_status = runtime_process.wait(timeout=30)
+            print(
+                "sdk_launch: runtime exited with %s" % runtime_status,
+                file=sys.stderr,
+            )
+        except subprocess.TimeoutExpired:
+            print(
+                "sdk_launch: runtime did not stop within 30 s; pid %d is still "
+                "running" % runtime_process.pid,
+                file=sys.stderr,
+            )
+        return 128 + int(cancelled_signum)
+
+    ready = wait_ready(
+        log_path,
+        runtime_process,
+        START_TIMEOUT_S,
+        (lambda: cancelled_signum is not None) if options.arm_real else None,
+    )
+    if not ready:
+        if options.arm_real and cancelled_signum is not None:
+            return abort_armed_start()
         state = (
             "exited with %s" % runtime_process.poll()
             if runtime_process.poll() is not None
@@ -244,28 +318,65 @@ def main(argv: list[str]) -> int:
     app_arguments = [application, *common]
     if options.locomotion_source is not None:
         app_arguments += ["--locomotion-source", options.locomotion_source]
-    for line in render_key_legend(options.config):
-        print(line, flush=True)
-    try:
-        application_process = subprocess.Popen(app_arguments, env=child_environment)
-    except OSError as error:
-        print("sdk_launch: the application did not start: %s" % error, file=sys.stderr)
-        print(
-            "sdk_launch: runtime is still running, pid %d" % runtime_process.pid,
-            file=sys.stderr,
-        )
-        return 1
+
+    application_process = None
 
     def forward(signum, _frame):
         # Signals for the upper layer only. The runtime is never stopped by the
         # launcher's own termination path.
+        if application_process is None:
+            return
         try:
             application_process.send_signal(signum)
         except ProcessLookupError:
             pass
 
-    signal.signal(signal.SIGINT, forward)
-    signal.signal(signal.SIGTERM, forward)
+    def start_application(preexec_fn=None) -> bool:
+        nonlocal application_process
+        for line in render_key_legend(options.config):
+            print(line, flush=True)
+        try:
+            application_process = subprocess.Popen(
+                app_arguments, env=child_environment, preexec_fn=preexec_fn
+            )
+        except OSError as error:
+            print(
+                "sdk_launch: the application did not start: %s" % error,
+                file=sys.stderr,
+            )
+            print(
+                "sdk_launch: runtime is still running, pid %d" % runtime_process.pid,
+                file=sys.stderr,
+            )
+            return False
+        signal.signal(signal.SIGINT, forward)
+        signal.signal(signal.SIGTERM, forward)
+        return True
+
+    if options.arm_real:
+        # Close the re-check -> legend -> Popen -> handler-swap window. A signal
+        # that arrives here stays pending until the forwarding handler above is
+        # installed, so it follows the post-start path instead of being lost
+        # between the pre-application cancellation and the running application.
+        # The child must not inherit the blocked mask: preexec_fn restores the
+        # pre-block mask before exec.
+        blocked = {signal.SIGINT, signal.SIGTERM}
+        previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, blocked)
+        try:
+            if cancelled_signum is not None:
+                return abort_armed_start()
+            started = start_application(
+                preexec_fn=lambda: signal.pthread_sigmask(
+                    signal.SIG_SETMASK, previous_mask
+                )
+            )
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+        if not started:
+            return 1
+    else:
+        if not start_application():
+            return 1
 
     try:
         application_status = application_process.wait()
