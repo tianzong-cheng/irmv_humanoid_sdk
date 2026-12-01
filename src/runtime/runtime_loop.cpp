@@ -1970,6 +1970,7 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
     metadata["joint_count"] = config.joint_count();
     metadata["joints"] = config.joint_names;
     metadata["sdk_git_sha"] = std::string(irmv::SdkGitSha());
+    metadata["build_manifest"] = Json::parse(irmv::SdkBuildManifestJson());
     metadata["clock"] = Json::parse(telemetry::EncodeRecordClock(record_clock));
     if (!record_clock.available) {
       metadata["clock"]["diagnostic"] = record_clock_error;

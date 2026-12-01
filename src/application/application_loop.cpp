@@ -538,6 +538,8 @@ std::string BuildVelocityMetadata(
   metadata["schema"] = std::string(telemetry::kVelocitySchema);
   metadata["version"] = telemetry::kVelocitySchemaVersion;
   metadata["sdk_git_sha"] = std::string(irmv::SdkGitSha());
+  metadata["build_manifest"] =
+      nlohmann::json::parse(irmv::SdkBuildManifestJson());
   metadata["application_config_id"] = config.application_config_id;
   metadata["config_id"] = config.runtime_config_id();
   metadata["layout_id"] = config.layout_id();

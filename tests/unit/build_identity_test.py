@@ -17,6 +17,7 @@ not a reimplementation of the generator. It then proves:
 Every temporary directory is removed in the finally block.
 """
 
+import json
 import os
 import re
 import shutil
@@ -47,7 +48,11 @@ FIXTURE_MAIN = """\
 
 int main() {
   const std::string_view sha = irmv::SdkGitSha();
+  const std::string_view dirty = irmv::SdkBuildSourceDirty();
+  const std::string_view manifest = irmv::SdkBuildManifestJson();
   std::printf("%.*s\\n", static_cast<int>(sha.size()), sha.data());
+  std::printf("%.*s\\n", static_cast<int>(dirty.size()), dirty.data());
+  std::printf("%.*s\\n", static_cast<int>(manifest.size()), manifest.data());
   return 0;
 }
 """
@@ -107,14 +112,42 @@ def generated_sha(build_dir):
 
 def probe_sha(build_dir):
     completed = run([build_dir / "identity_probe"])
-    return completed.stdout.strip() if completed.returncode == 0 else None
+    if completed.returncode != 0:
+        return None
+    lines = completed.stdout.splitlines()
+    return lines[0].strip() if lines else None
 
 
-def configure_and_build(source, build, env):
-    configured = run(
-        ["cmake", "-S", source, "-B", build, "-DCMAKE_BUILD_TYPE=Debug"],
+def probe_manifest(build_dir):
+    completed = run([build_dir / "identity_probe"])
+    if completed.returncode != 0:
+        return None
+    lines = completed.stdout.splitlines()
+    if len(lines) < 3:
+        return None
+    try:
+        return json.loads(lines[2])
+    except json.JSONDecodeError:
+        return None
+
+
+def probe_dirty(build_dir):
+    completed = run([build_dir / "identity_probe"])
+    if completed.returncode != 0:
+        return None
+    lines = completed.stdout.splitlines()
+    return lines[1].strip() if len(lines) > 1 else None
+
+
+def configure(source, build, env, extra=()):
+    return run(
+        ["cmake", "-S", source, "-B", build, "-DCMAKE_BUILD_TYPE=Debug", *extra],
         env=env,
     )
+
+
+def configure_and_build(source, build, env, extra=()):
+    configured = configure(source, build, env, extra)
     if not check(configured.returncode == 0, "configure " + str(source)):
         return False
     built = run(["cmake", "--build", build, "-j2"], env=env)
@@ -184,6 +217,38 @@ def main():
             return 1
         check(generated_sha(build) == sha_a, "the generated source carries commit A")
         check(probe_sha(build) == sha_a, "the linked probe reports commit A")
+        manifest = probe_manifest(build)
+        check(manifest is not None, "the probe reports a JSON build manifest")
+        if manifest is not None:
+            check(
+                manifest.get("sdk_git_sha") == sha_a,
+                "the manifest carries commit A",
+            )
+            check(
+                manifest.get("source_dirty") == "FALSE",
+                "a clean checkout is recorded as clean",
+            )
+            check(
+                manifest.get("build_type") == "Debug",
+                "the manifest names the build type",
+            )
+            check(
+                bool(manifest.get("compiler")),
+                "the manifest names the compiler",
+            )
+
+        # A release configure accepts a clean commit and refuses a dirty one or
+        # a source with no Git identity.
+        clean_release = configure(
+            repository,
+            temporary_root / "release-clean",
+            environment,
+            ["-DIRMV_REQUIRE_CLEAN_BUILD=ON"],
+        )
+        check(
+            clean_release.returncode == 0,
+            "a clean commit configures a release build",
+        )
 
         # A build with unchanged HEAD must not rewrite the generated source.
         generated = build / "generated" / "build_identity.cpp"
@@ -202,6 +267,22 @@ def main():
             "an unchanged SHA leaves the embedded revision at A",
         )
 
+        # An uncommitted tracked edit changes the manifest, not the revision:
+        # the same commit is built, but the build says it is dirty.
+        (repository / "tracked.txt").write_text("dirty\n", encoding="utf-8")
+        check(
+            run(["cmake", "--build", build, "-j2"], env=environment).returncode == 0,
+            "build from a dirty tree",
+        )
+        check(probe_sha(build) == sha_a, "a dirty tree keeps commit A")
+        check(probe_dirty(build) == "TRUE", "a dirty tree is recorded as dirty")
+        dirty_manifest = probe_manifest(build)
+        if dirty_manifest is not None:
+            check(
+                dirty_manifest.get("source_dirty") == "TRUE",
+                "the manifest records a dirty source tree",
+            )
+
         # A new commit reaches the generated source through the build alone:
         # no reconfigure is run between the two builds.
         sha_b = commit(repository, "B\n", "B", environment)
@@ -216,6 +297,8 @@ def main():
         )
         check(generated_sha(build) == sha_b, "the next build picks commit B up")
         check(probe_sha(build) == sha_b, "the relinked probe reports commit B")
+        check(probe_dirty(build) == "FALSE", "commit B is recorded as clean")
+        check(probe_dirty(build) == "FALSE", "commit B is recorded as clean")
 
         # The generator must not touch this repository's HEAD.
         check(
@@ -255,6 +338,39 @@ def main():
             probe_sha(no_git_build) == "unknown",
             "the probe of a source without .git reports unknown",
         )
+        check(
+            probe_dirty(no_git_build) == "unknown",
+            "a source without .git does not claim cleanliness",
+        )
+        no_git_manifest = probe_manifest(no_git_build)
+        if no_git_manifest is not None:
+            check(
+                no_git_manifest.get("sdk_git_sha") == "unknown"
+                and no_git_manifest.get("source_dirty") == "unknown",
+                "the no-Git manifest does not invent an identity",
+            )
+        no_git_release = configure(
+            no_git,
+            temporary_root / "no-git-release",
+            environment,
+            ["-DIRMV_REQUIRE_CLEAN_BUILD=ON"],
+        )
+        check(
+            no_git_release.returncode != 0
+            and "IRMV_REQUIRE_CLEAN_BUILD" in no_git_release.stdout,
+            "a source without .git cannot configure a release build",
+        )
+        check(
+            probe_dirty(no_git_build) == "unknown",
+            "a source without .git does not claim cleanliness",
+        )
+        no_git_manifest = probe_manifest(no_git_build)
+        if no_git_manifest is not None:
+            check(
+                no_git_manifest.get("sdk_git_sha") == "unknown"
+                and no_git_manifest.get("source_dirty") == "unknown",
+                "the no-Git manifest does not invent an identity",
+            )
         check(
             head(source_root) == original_head,
             "the no-Git copy leaves this repository's HEAD unchanged",

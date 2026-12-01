@@ -543,8 +543,8 @@ digest belongs to the application and travels in the application's own sidecar.
 ### Application run: velocity schema 1
 
 The application's `meta.json` declares `schema` = `irmv.application_velocity`,
-`version` = `1`, `sdk_git_sha`, the application and runtime configuration
-digests, the layout, the sample rate, the loop period and whether sampling was
+`version` = `1`, `sdk_git_sha`, `build_manifest`, the application and runtime
+configuration digests, the layout, the sample rate, the loop period and whether sampling was
 paced by the deadline, the clock identity, the units and an explicit model
 block. `model.status` is `loaded` (local model: the actual file name, path and
 SHA-256), `external` (a producer process supplied the stream), `none` (no
@@ -677,9 +677,13 @@ runtime archive and names the reason.
 ### What a run does not prove
 
 * `sdk_git_sha` identifies the commit `HEAD` of the build's source tree when
-  that tree is the Git root; it does **not** describe a clean or exact source
-  tree. Uncommitted changes are not captured. Without Git, a repository root or a
-  commit, the value is `unknown`, never a guessed hash.
+  that tree is the Git root. Without Git, a repository root or a commit, the
+  value is `unknown`, never a guessed hash.
+* `build_manifest` names `sdk_git_sha`, `source_dirty` (`TRUE`, `FALSE` or
+  `unknown`, ignoring untracked files), the build type, the compiler, the
+  pinned CycloneDDS/nlohmann/ONNX revisions and the IRMVControl, YIS IMU and
+  vendor-library pins. A `robot` preset configure refuses an unknown revision or
+  a dirty tree, so a release binary names its inputs.
 * No write is fsynced. A crash can lose recent lines and leaves the completion
   marker false; durability is not promised.
 * The recorder and the exported stamps describe this host and this boot. They
