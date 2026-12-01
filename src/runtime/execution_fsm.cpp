@@ -47,6 +47,8 @@ TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
   TickScope scope;
   scope.now_us = now_us;
   scope.feedback = &feedback;
+  scope.unprocessed_heartbeats = &input;
+  scope.backend = &backend;
   scope.out = &out;
 
   // 1. Tick identity; the initial state is entered on the first tick, which is
@@ -101,8 +103,10 @@ TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
   // 3. Safety decision first: an observed fault is latched before any request
   // is
   //    considered, so a fault and a motion request in the same tick can never
-  //    let the request win.
-  if (report.fault && state_ != protocol::ExecutionState::Fault) {
+  //    let the request win. The bench latch outlives every fault: its state and
+  //    output stay terminal while the observations still reach the logs.
+  if (report.fault && !bench_latched_ &&
+      state_ != protocol::ExecutionState::Fault) {
     LatchFault(scope, report.reason, EventCode::FaultLatched,
                DampingEligible(report), report.details);
   }
@@ -113,6 +117,7 @@ TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
   }
 
   // 5. and 6. Stop requests first, then ordinary requests.
+  scope.bench_from_zero_torque = state_ == protocol::ExecutionState::ZeroTorque;
   ProcessRequests(scope, input);
 
   // 6b. Joint commands only feed the gate while a motion epoch is authorized.
@@ -126,10 +131,33 @@ TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
   }
 
   // 8. Supervision lease.
-  ProcessHeartbeats(scope, input);
+  ProcessHeartbeats(scope);
 
   // 9. Output for the resulting state.
   out.output = ComputeStateOutput(scope);
+  if (bench_latched_) {
+    // The latch is absolute: no torque, damping fallback, zero frame or enable
+    // and no post-latch write of any kind leaves this runtime. The output is
+    // the explicit no-drive action, not a zero-torque command. Results of this
+    // tick are released as if the latch itself were the committed action.
+    output_action_ = protocol::OutputAction::NoDriveOutput;
+    out.output = ZeroTorqueOutput();
+    out.output_valid = false;
+    out.write_attempted = false;
+    out.write_result =
+        hardware::WriteResult{false, hardware::kBenchLatchedError};
+    bench_status_ = backend.BenchEvidence(now_us);
+    out.bench_latched = true;
+    out.bench_ready = bench_status_.ready;
+    CommitPendingResults(scope, true);
+    fault_tracker_.SetOutputActionForTick(output_action_);
+    PublishState(scope);
+    fault_tracker_.EndTick();
+    out.new_faults = &fault_tracker_.NewObservations();
+    out.dropped_result_count = dropped_results_;
+    out.dropped_event_count = dropped_events_;
+    return out;
+  }
   out.output_valid = true;
 
   // 10. One write per tick, confirmed before any applied result is released.
@@ -175,11 +203,11 @@ TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
 void ExecutionFsm::ProcessRequests(TickScope &scope, const TickInput &input) {
   const std::size_t stop_count =
       std::min(input.stop_request_count, kStopRequestBatchCapacity);
+  const std::size_t count =
+      std::min(input.request_count, kRequestBatchCapacity);
   for (std::size_t index = 0; index < stop_count; ++index) {
     HandleRequest(scope, input.stop_requests[index]);
   }
-  const std::size_t count =
-      std::min(input.request_count, kRequestBatchCapacity);
   for (std::size_t index = 0; index < count; ++index) {
     HandleRequest(scope, input.requests[index]);
   }
@@ -218,12 +246,17 @@ void ExecutionFsm::ProcessCommands(TickScope &scope, const TickInput &input) {
   }
 }
 
-void ExecutionFsm::ProcessHeartbeats(TickScope &scope, const TickInput &input) {
+void ExecutionFsm::AcceptHeartbeats(TickScope &scope) {
+  const TickInput *input = scope.unprocessed_heartbeats;
+  if (input == nullptr) {
+    return;
+  }
+  scope.unprocessed_heartbeats = nullptr;
   const std::size_t count =
-      std::min(input.heartbeat_count, kHeartbeatBatchCapacity);
+      std::min(input->heartbeat_count, kHeartbeatBatchCapacity);
   for (std::size_t index = 0; index < count; ++index) {
     const Received<protocol::SupervisorHeartbeat> &packet =
-        input.heartbeats[index];
+        input->heartbeats[index];
     const protocol::SupervisorHeartbeat &heartbeat = packet.value;
     if (heartbeat.protocol_version != protocol::kProtocolVersion) {
       RejectHeartbeat(HeartbeatReject::ProtocolVersion);
@@ -280,6 +313,10 @@ void ExecutionFsm::ProcessHeartbeats(TickScope &scope, const TickInput &input) {
     last_accepted_heartbeat_seq_ = heartbeat.heartbeat_seq;
     last_accepted_heartbeat_us_ = scope.now_us;
   }
+}
+
+void ExecutionFsm::ProcessHeartbeats(TickScope &scope) {
+  AcceptHeartbeats(scope);
 
   if (session_id_ != protocol::kNoId && !LeaseValid(scope.now_us)) {
     // The two stamps the lease was judged against, kept before the expiry
@@ -465,6 +502,9 @@ void ExecutionFsm::HandleRequest(
       return;
     case protocol::Operation::Tracking:
       HandleTracking(scope, packet);
+      return;
+    case protocol::Operation::EnterBench:
+      HandleBench(scope, packet);
       return;
     case protocol::Operation::AcquireSession:
       break;
@@ -684,6 +724,69 @@ void ExecutionFsm::HandleTracking(
   QueueApplied(scope, request);
 }
 
+void ExecutionFsm::HandleBench(
+    TickScope &scope, const Received<protocol::ExecutionRequest> &packet) {
+  const protocol::ExecutionRequest &request = packet.value;
+  if (bench_latched_) {
+    // A second latch request cannot re-disable anything; the first answer is
+    // replayed by the request record when it is the same request.
+    QueueRejected(scope, request, protocol::RejectReason::InvalidTransition);
+    return;
+  }
+  if (!scope.bench_from_zero_torque ||
+      state_ != protocol::ExecutionState::ZeroTorque ||
+      scope.backend == nullptr || !scope.backend->SupportsBenchDisable()) {
+    // Real only, and only from the current ZeroTorque state: not Boot, not
+    // Damping, not Tracking and never out of a latched fault.
+    QueueRejected(scope, request, protocol::RejectReason::InvalidTransition);
+    return;
+  }
+  // Do not submit a permanent drive-disable from a session whose lease has
+  // expired on this tick. A valid heartbeat already in the tick can renew it.
+  AcceptHeartbeats(scope);
+  if (!LeaseValid(scope.now_us)) {
+    QueueUnrecordedRejection(scope, request,
+                             protocol::RejectReason::WrongSession);
+    return;
+  }
+  // Revoke before the latch and before any physical write: a tracking
+  // authorization must not survive the operation, and the advanced watermark
+  // makes the revoked epoch unusable. Failure to advance is a protocol fault
+  // and no bench latch is committed.
+  if (!RevokeMotion(scope)) {
+    QueueRejected(scope, request, protocol::RejectReason::EpochMismatch);
+    return;
+  }
+  // The latch precedes the first per-axis disable submission. It is never
+  // cleared, even if every disable is refused or throws.
+  bench_latched_ = true;
+  const protocol::ExecutionState previous = state_;
+  SetState(protocol::ExecutionState::Bench, scope, EventCode::StateChanged);
+  stop_applied_this_tick_ = true;
+  stop_reason_ = protocol::StopReason::None;
+  hardware::BenchBeginResult begin;
+  try {
+    begin = scope.backend->BeginBench(scope.now_us);
+  } catch (...) {
+    // BeginBench's contract already catches per-axis failures. Anything that
+    // still escapes must not undo the latch or change the committed state; the
+    // answer below reports the resulting state as failed.
+    begin = hardware::BenchBeginResult{};
+  }
+  EmitEvent(scope, EventCode::StopApplied, previous,
+            protocol::ExecutionState::Bench, protocol::RejectReason::None,
+            protocol::FaultReason::None, protocol::StopReason::Requested,
+            request.request_id);
+  // The latch is committed either way, but an operation is Applied only when
+  // every configured physical axis accepted its disable submission. A refusal
+  // or a thrown submission is a write failure, never a confirmed disable.
+  if (begin.attempted != 0 && begin.accepted == begin.attempted) {
+    QueueApplied(scope, request);
+  } else {
+    QueueRejected(scope, request, protocol::RejectReason::WriteFailed);
+  }
+}
+
 void ExecutionFsm::QueueApplied(TickScope &scope,
                                 const protocol::ExecutionRequest &request) {
   protocol::ExecutionResult result = MakeResult(request, scope.now_us);
@@ -894,6 +997,9 @@ void ExecutionFsm::EnterState(protocol::ExecutionState state,
     case protocol::ExecutionState::Fault:
       EnterFault(scope);
       return;
+    case protocol::ExecutionState::Bench:
+      EnterBench(scope);
+      return;
   }
 }
 
@@ -914,6 +1020,9 @@ void ExecutionFsm::LeaveState(protocol::ExecutionState state,
       return;
     case protocol::ExecutionState::Fault:
       LeaveFault(scope);
+      return;
+    case protocol::ExecutionState::Bench:
+      LeaveBench(scope);
       return;
   }
 }
@@ -951,6 +1060,9 @@ hardware::TorqueOutput ExecutionFsm::ComputeStateOutput(TickScope &scope) {
     case protocol::ExecutionState::Fault:
       output = StepFault(scope);
       break;
+    case protocol::ExecutionState::Bench:
+      output = StepBench(scope);
+      break;
   }
   if (state_ == protocol::ExecutionState::Fault &&
       before != protocol::ExecutionState::Fault) {
@@ -979,6 +1091,8 @@ protocol::RejectReason ExecutionFsm::CheckStateAllows(
       return TrackingAllows(operation);
     case protocol::ExecutionState::Fault:
       return FaultAllows(operation);
+    case protocol::ExecutionState::Bench:
+      return BenchAllows(operation);
   }
   return protocol::RejectReason::InvalidTransition;
 }
@@ -1142,6 +1256,47 @@ double ExecutionFsm::ExpectedCurrentTorque(
     return -config_.damping_kd[index] * feedback.joints[index].dq;
   }
   return 0.0;
+}
+
+// ---- Bench ----------------------------------------------------------------
+//
+// The latched maintenance state is terminal within the process. Entering it
+// revokes motion and asks the real backend to disable every configured
+// physical axis once; the tick then never writes a torque, zero or damping
+// frame again. Read-only feedback, fault observations and the diagnosis of the
+// per-axis evidence continue.
+
+void ExecutionFsm::EnterBench(TickScope &scope) {
+  static_cast<void>(scope);
+  output_action_ = protocol::OutputAction::NoDriveOutput;
+}
+
+void ExecutionFsm::LeaveBench(TickScope &scope) { static_cast<void>(scope); }
+
+hardware::TorqueOutput ExecutionFsm::StepBench(TickScope &scope) {
+  static_cast<void>(scope);
+  output_action_ = protocol::OutputAction::NoDriveOutput;
+  // This output is never written; the caller skips the backend write in the
+  // latched state.
+  return ZeroTorqueOutput();
+}
+
+protocol::RejectReason ExecutionFsm::BenchAllows(
+    protocol::Operation operation) const {
+  switch (operation) {
+    case protocol::Operation::AcquireSession:
+      // Session bookkeeping carries no device action and keeps the diagnosis
+      // addressable; every control, reset and re-enable operation below is
+      // refused for the rest of the process.
+      return protocol::RejectReason::None;
+    case protocol::Operation::Damping:
+    case protocol::Operation::ZeroTorque:
+    case protocol::Operation::Tracking:
+    case protocol::Operation::Reset:
+    case protocol::Operation::EnterBench:
+      return protocol::RejectReason::InvalidTransition;
+  }
+  return protocol::RejectReason::InvalidTransition;
 }
 
 }  // namespace irmv::runtime

@@ -129,6 +129,26 @@ struct RecordSample {
   // only while `output_valid` holds.
   std::array<double, protocol::kMaxJoints> output_torque{};
 
+  // ---- live-only bench status ---------------------------------------------
+  //
+  // These fields travel with the sample to the live telemetry socket and are
+  // never written into the on-disk row: the current-run view is the only
+  // consumer, and history is not evidence of the machine's present standby
+  // state. `bench_ready` is continuously derived from per-axis disable
+  // acceptance and fresh Mode=0 heartbeat evidence, never from host acceptance
+  // alone. `bench_pose_*` carries the measured logical joints of the current
+  // latched tick, with a paired AB assembly already converted to its PR
+  // coordinates by the same read that produced the torque estimate.
+  bool bench_latched{false};
+  bool bench_ready{false};
+  char bench_key{'b'};
+  std::array<char, 16> backend{};
+  bool bench_pose_available{false};
+  std::uint32_t bench_pose_joint_count{0};
+  std::array<protocol::Text64, protocol::kMaxJoints> bench_pose_joints{};
+  std::array<double, protocol::kMaxJoints> bench_pose_measured_q{};
+  std::array<bool, protocol::kMaxJoints> bench_pose_joint_valid{};
+
   bool operator==(const RecordSample &other) const {
     return schema_version == other.schema_version &&
            stamp_us == other.stamp_us && state_seq == other.state_seq &&
@@ -157,8 +177,29 @@ struct RecordSample {
            measured_q == other.measured_q && measured_dq == other.measured_dq &&
            measured_tau_est == other.measured_tau_est &&
            joint_valid == other.joint_valid &&
-           output_torque == other.output_torque;
+           output_torque == other.output_torque &&
+           bench_latched == other.bench_latched &&
+           bench_ready == other.bench_ready && bench_key == other.bench_key &&
+           backend == other.backend &&
+           bench_pose_available == other.bench_pose_available &&
+           bench_pose_joint_count == other.bench_pose_joint_count &&
+           bench_pose_measured_q == other.bench_pose_measured_q &&
+           bench_pose_joint_valid == other.bench_pose_joint_valid &&
+           SameBenchPoseNames(other);
   }
+
+ private:
+  bool SameBenchPoseNames(const RecordSample &other) const {
+    for (std::size_t index = 0; index < protocol::kMaxJoints; ++index) {
+      if (bench_pose_joints[index].View() !=
+          other.bench_pose_joints[index].View()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+ public:
 };
 
 // One authorization context the runtime adopted, for the recorder's session

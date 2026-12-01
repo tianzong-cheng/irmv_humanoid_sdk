@@ -79,6 +79,7 @@ class IrmvDriverPort final : public DriverPort {
   protocol::FeedbackSnapshot ReadLatest() override {
     protocol::FeedbackSnapshot snapshot;
     snapshot.count = static_cast<std::uint32_t>(joints_.size());
+    last_heartbeats_ = HeartbeatEvidence{};
     if (!opened_) {
       return snapshot;
     }
@@ -99,6 +100,12 @@ class IrmvDriverPort final : public DriverPort {
                                    sample.current_a,    sample.rx_stamp_us,
                                    sample.freq_hz,      sample.error_code};
       snapshot.joints[index] = ToProtocolFeedback(conversion, rotor);
+      // Any decoded frame with this receive stamp can revoke standby, even
+      // when its mode byte is unknown to the SDK.
+      JointHeartbeat &heartbeat = last_heartbeats_[index];
+      heartbeat.observed = sample.rx_stamp_us != 0;
+      heartbeat.mode = sample.heartbeat_mode;
+      heartbeat.rx_stamp_us = sample.rx_stamp_us;
     }
     snapshot.imu.valid = raw.imu.valid;
     snapshot.imu.orientation_rpy = raw.imu.orientation_rpy;
@@ -106,6 +113,10 @@ class IrmvDriverPort final : public DriverPort {
     snapshot.imu.linear_acceleration = raw.imu.linear_acceleration;
     snapshot.imu.rx_stamp_us = raw.imu.rx_stamp_us;
     return snapshot;
+  }
+
+  HeartbeatEvidence ReadHeartbeatEvidence() override {
+    return last_heartbeats_;
   }
 
   WriteResult SendTorque(const TorqueOutput &output) override {
@@ -173,6 +184,7 @@ class IrmvDriverPort final : public DriverPort {
 
   void Close() noexcept override {
     io_.Close();
+    last_heartbeats_ = HeartbeatEvidence{};
     opened_ = false;
   }
 
@@ -180,6 +192,7 @@ class IrmvDriverPort final : public DriverPort {
   upstream::RuntimeIo io_;
   std::vector<configuration::HardwareJointConfig> joints_;
   std::unordered_map<std::string, std::uint32_t> bus_indices_;
+  HeartbeatEvidence last_heartbeats_{};
   bool opened_{false};
 };
 

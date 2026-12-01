@@ -1,6 +1,7 @@
 #include "irmv/hardware/real_backend.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
@@ -9,6 +10,13 @@
 
 namespace irmv::hardware {
 namespace {
+
+protocol::TimeUs SteadyNowUs() {
+  return static_cast<protocol::TimeUs>(
+      std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+}
 
 using configuration::ParallelAnkleConfig;
 using protocol::JointFeedback;
@@ -233,12 +241,16 @@ bool ScalePairToActuatorLimits(const ParallelAnkleConfig &config,
 
 RealBackend::RealBackend(const configuration::RuntimeConfig &config,
                          std::unique_ptr<DriverPort> port)
-    : config_(config), port_(std::move(port)) {}
+    : config_(config), port_(std::move(port)), bench_clock_(SteadyNowUs) {}
 
 RealBackend::~RealBackend() { Close(); }
 
 void RealBackend::SetStopRequested(std::function<bool()> stop_requested) {
   stop_requested_ = std::move(stop_requested);
+}
+
+void RealBackend::SetBenchClock(std::function<protocol::TimeUs()> clock) {
+  bench_clock_ = std::move(clock);
 }
 
 bool RealBackend::StopRequested() const noexcept {
@@ -264,6 +276,129 @@ void RealBackend::ResetPairStates() noexcept {
     state = PairState{};
   }
 }
+
+void RealBackend::UpdateBenchEvidence() noexcept {
+  for (std::size_t index = 0; index < bench_axis_count_; ++index) {
+    BenchAxisEvidence &axis = bench_axes_[index];
+    if (!axis.disable_accepted) {
+      continue;
+    }
+    const JointHeartbeat &heartbeat = bench_heartbeats_[index];
+    if (axis.submit_us == 0 || !heartbeat.observed ||
+        heartbeat.rx_stamp_us <= axis.submit_us) {
+      continue;
+    }
+    // The newest post-submit heartbeat decides. A drive may still have
+    // reported its pre-disable mode in a frame that crossed the submission, so
+    // a non-zero Mode is not permanent: a later fresh Mode=0 qualifies again.
+    if (!axis.last_mode_observed ||
+        heartbeat.rx_stamp_us > axis.last_mode_rx_us) {
+      axis.last_mode_observed = true;
+      axis.last_mode = heartbeat.mode;
+      axis.last_mode_rx_us = heartbeat.rx_stamp_us;
+    }
+  }
+}
+
+BenchBeginResult RealBackend::BeginBench(protocol::TimeUs now_us) {
+  // The latch is process permanence: a second attempt must not re-submit a
+  // disable to a drive this process already latched.
+  if (bench_latched_) {
+    BenchBeginResult existing;
+    existing.latched = true;
+    existing.attempted = static_cast<std::uint32_t>(bench_axis_count_);
+    for (std::size_t index = 0; index < bench_axis_count_; ++index) {
+      if (bench_axes_[index].disable_accepted) {
+        ++existing.accepted;
+      } else {
+        ++existing.refused;
+      }
+    }
+    return existing;
+  }
+
+  // Latch first, before the first physical write. Every configured physical
+  // axis is attempted exactly once even when an earlier one refuses or throws.
+  bench_latched_ = true;
+  bench_axis_count_ = 0;
+  bench_axes_ = {};
+  bench_heartbeats_ = HeartbeatEvidence{};
+  bench_pose_ = BenchPose{};
+
+  BenchBeginResult result;
+  result.latched = true;
+  if (!config_.hardware || !port_) {
+    return result;
+  }
+  bench_axis_count_ =
+      std::min(config_.hardware->joints.size(), protocol::kMaxJoints);
+  result.attempted = static_cast<std::uint32_t>(bench_axis_count_);
+  for (std::size_t index = 0; index < bench_axis_count_; ++index) {
+    const configuration::HardwareJointConfig &joint =
+        config_.hardware->joints[index];
+    BenchAxisEvidence &axis = bench_axes_[index];
+    bool accepted = false;
+    bool threw = false;
+    try {
+      const WriteResult sent = port_->SendMotorCommand(
+          joint.bus, joint.motor_id, kDisableMotorCommand);
+      accepted = sent.accepted;
+    } catch (...) {
+      threw = true;
+    }
+    // The evidence window opens after this axis's own send returned. A single
+    // tick-start stamp would let an earlier axis's heartbeat vouch for a later
+    // axis that had not been submitted yet. With no usable clock, readiness
+    // cannot be established for this axis even if submission succeeded.
+    protocol::TimeUs submit_us = 0;
+    if (bench_clock_) {
+      try {
+        submit_us = bench_clock_();
+      } catch (...) {
+        submit_us = 0;
+      }
+    }
+    axis.submit_us = submit_us >= now_us ? submit_us : 0;
+    axis.disable_accepted = accepted;
+    if (accepted) {
+      ++result.accepted;
+    } else if (threw) {
+      ++result.threw;
+    } else {
+      ++result.refused;
+    }
+  }
+  return result;
+}
+
+BenchStatus RealBackend::BenchEvidence(protocol::TimeUs now_us) const {
+  BenchStatus status;
+  status.latched = bench_latched_;
+  status.axis_count = static_cast<std::uint32_t>(bench_axis_count_);
+  if (!bench_latched_) {
+    return status;
+  }
+  for (std::size_t index = 0; index < bench_axis_count_; ++index) {
+    const BenchAxisEvidence &axis = bench_axes_[index];
+    status.axes[index] = axis;
+    if (!axis.disable_accepted) {
+      continue;
+    }
+    ++status.accepted_count;
+    const bool fresh =
+        axis.last_mode_observed && axis.last_mode_rx_us <= now_us &&
+        now_us - axis.last_mode_rx_us <= config_.timeouts.feedback_us;
+    if (axis.last_mode == 0 && fresh) {
+      ++status.ready_count;
+    }
+  }
+  status.ready = bench_axis_count_ != 0 &&
+                 status.accepted_count == status.axis_count &&
+                 status.ready_count == status.axis_count;
+  return status;
+}
+
+BenchPose RealBackend::BenchPoseLatest() const { return bench_pose_; }
 
 std::string RealBackend::CleanupAfterEnableAttempts(std::size_t attempted) {
   enum class Outcome { Accepted, Refused, Threw, Unknown };
@@ -350,6 +485,10 @@ std::string RealBackend::CleanupAfterEnableAttempts(std::size_t attempted) {
 }
 
 void RealBackend::Initialize() {
+  if (bench_latched_) {
+    throw std::runtime_error(
+        "the bench latch is permanent; re-enabling the device is refused");
+  }
   Close();
   if (!config_.hardware) {
     throw std::runtime_error(
@@ -489,6 +628,19 @@ protocol::FeedbackSnapshot RealBackend::Read(protocol::TimeUs now_us) {
     return snapshot;
   }
   snapshot = port_->ReadLatest();
+  if (bench_latched_) {
+    bench_heartbeats_ = port_->ReadHeartbeatEvidence();
+    UpdateBenchEvidence();
+    bench_pose_ = BenchPose{};
+    bench_pose_.available = true;
+    const std::uint32_t count =
+        std::min<std::uint32_t>(snapshot.count, protocol::kMaxJoints);
+    bench_pose_.joint_count = count;
+    for (std::uint32_t index = 0; index < count; ++index) {
+      bench_pose_.measured_q[index] = snapshot.joints[index].q;
+      bench_pose_.joint_valid[index] = snapshot.joints[index].valid;
+    }
+  }
   if (!config_.hardware) {
     return snapshot;
   }
@@ -514,6 +666,10 @@ protocol::FeedbackSnapshot RealBackend::Read(protocol::TimeUs now_us) {
     if (!AssessPair(pair, a, b, now_us, config_.timeouts.feedback_us, &pr,
                     &state.jacobian)) {
       InvalidatePair(&a, &b, pair.pitch_roll);
+      if (bench_latched_) {
+        bench_pose_.joint_valid[first] = false;
+        bench_pose_.joint_valid[second] = false;
+      }
       continue;
     }
     state.usable = true;
@@ -532,6 +688,23 @@ protocol::FeedbackSnapshot RealBackend::Read(protocol::TimeUs now_us) {
       a.freq_hz = frequency;
       b.freq_hz = frequency;
     }
+    if (bench_latched_) {
+      // An AB-configured pair already solved its PR closure above; the bench
+      // view uses those same scalars, never a second solve. A pitch/roll pair
+      // has already replaced its slots with PR feedback.
+      const bool usable = state.usable;
+      bench_pose_.joint_valid[first] = usable;
+      bench_pose_.joint_valid[second] = usable;
+      if (usable) {
+        if (pair.pitch_roll) {
+          bench_pose_.measured_q[first] = a.q;
+          bench_pose_.measured_q[second] = b.q;
+        } else {
+          bench_pose_.measured_q[first] = pr[0];
+          bench_pose_.measured_q[second] = pr[1];
+        }
+      }
+    }
   }
   return snapshot;
 }
@@ -539,6 +712,12 @@ protocol::FeedbackSnapshot RealBackend::Read(protocol::TimeUs now_us) {
 WriteResult RealBackend::Write(protocol::TimeUs now_us,
                                const TorqueOutput &output) {
   WriteResult result;
+  if (bench_latched_) {
+    // No torque frame may leave this process after the latch, including a zero
+    // or damping fallback. The runtime does not call this path in bench.
+    result.error_code = kBenchLatchedError;
+    return result;
+  }
   if (!initialized_ || !port_) {
     result.error_code = kBackendUnavailableError;
     return result;

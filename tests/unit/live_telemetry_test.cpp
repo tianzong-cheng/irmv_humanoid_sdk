@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
@@ -99,6 +100,18 @@ RecordSample MakeSample(std::uint64_t seq) {
     sample.joint_valid[index] = true;
   }
   sample.measured_tau_est[0] = std::nan("");
+  sample.bench_latched = true;
+  sample.bench_ready = true;
+  sample.bench_key = 'k';
+  std::snprintf(sample.backend.data(), sample.backend.size(), "%s", "real");
+  sample.bench_pose_available = true;
+  sample.bench_pose_joint_count = 2;
+  static_cast<void>(sample.bench_pose_joints[0].Assign("left_pitch"));
+  static_cast<void>(sample.bench_pose_joints[1].Assign("left_roll"));
+  sample.bench_pose_measured_q[0] = 0.125;
+  sample.bench_pose_measured_q[1] = -0.25;
+  sample.bench_pose_joint_valid[0] = true;
+  sample.bench_pose_joint_valid[1] = false;
   return sample;
 }
 
@@ -154,6 +167,17 @@ int main() {
   CHECK(first_sample["payload"]["state_seq"] == "1");
   CHECK(first_sample["payload"]["measured_tau_est"][0] == "NaN");
   CHECK(first_sample["payload"]["q"][0] == 0.5);
+  CHECK(first_sample["payload"]["bench_latched"] == true);
+  CHECK(first_sample["payload"]["bench_ready"] == true);
+  CHECK(first_sample["payload"]["bench_key"] == "k");
+  CHECK(first_sample["payload"]["backend"] == "real");
+  CHECK(first_sample["payload"]["bench_pose_available"] == true);
+  CHECK(first_sample["payload"]["bench_pose_joints"][0] == "left_pitch");
+  CHECK(first_sample["payload"]["bench_pose_joints"][1] == "left_roll");
+  CHECK(first_sample["payload"]["bench_pose_measured_q"][0] == 0.125);
+  CHECK(first_sample["payload"]["bench_pose_measured_q"][1] == -0.25);
+  CHECK(first_sample["payload"]["bench_pose_joint_valid"][0] == true);
+  CHECK(first_sample["payload"]["bench_pose_joint_valid"][1] == false);
 
   // A refused send advances the transport sequence and is counted, but it does
   // not disturb the emitter identity or throw.

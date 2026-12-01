@@ -95,7 +95,14 @@ struct TickResult {
   std::array<RuntimeEvent, kEventCapacity> events{};
   hardware::TorqueOutput output;
   bool output_valid{false};
+  // False when the tick deliberately attempted no device write (the latched
+  // bench state). It is not the same as a refused write: no frame was sent.
+  bool write_attempted{true};
   hardware::WriteResult write_result;
+  // Bench latch and readiness of this tick. A ready flag is evidence of
+  // reported standby, never permission to operate the mechanism.
+  bool bench_latched{false};
+  bool bench_ready{false};
   std::uint64_t dropped_result_count{0};
   std::uint64_t dropped_event_count{0};
   // Fault conditions that newly appeared in this tick's observations; an empty

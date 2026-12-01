@@ -670,6 +670,8 @@ const char *OutputActionText(protocol::OutputAction action) {
       return "Damping";
     case protocol::OutputAction::Tracking:
       return "Tracking";
+    case protocol::OutputAction::NoDriveOutput:
+      return "NoDriveOutput";
     default:
       return "Unknown";
   }

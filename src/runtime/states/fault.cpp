@@ -61,6 +61,17 @@ protocol::RejectReason ExecutionFsm::FaultAllows(
 void ExecutionFsm::LatchFault(TickScope &scope, protocol::FaultReason reason,
                               EventCode code, bool damping_eligible,
                               const protocol::FaultReport &report) {
+  if (bench_latched_) {
+    // The bench latch is terminal: a fault, a lease expiry or a watermark
+    // exhaustion is reported but never replaces the no-drive state.
+    EmitEvent(scope, EventCode::FaultLatched, state_, state_,
+              protocol::RejectReason::None, reason);
+    if (code != EventCode::FaultLatched && code != EventCode::None) {
+      EmitEvent(scope, code, state_, state_, protocol::RejectReason::None,
+                reason);
+    }
+    return;
+  }
   if (state_ == protocol::ExecutionState::Fault) {
     // The first latched fault wins; the new observation is reported but never
     // replaces the latched identity or its recovery window.

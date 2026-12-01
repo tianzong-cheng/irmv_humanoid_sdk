@@ -42,6 +42,8 @@ class ScriptedDriverPort final : public DriverPort {
     return snapshot;
   }
 
+  HeartbeatEvidence ReadHeartbeatEvidence() override { return heartbeats; }
+
   WriteResult SendTorque(const TorqueOutput &output) override {
     ++send_calls;
     WriteResult result = next_result;
@@ -74,6 +76,7 @@ class ScriptedDriverPort final : public DriverPort {
 
   // Script.
   protocol::FeedbackSnapshot snapshot;
+  HeartbeatEvidence heartbeats{};
   std::function<void()> before_read;
   std::function<void(const Command &)> on_command;
   WriteResult next_result{true, 0};

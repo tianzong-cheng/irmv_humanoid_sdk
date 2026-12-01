@@ -270,6 +270,32 @@ std::string EncodeLiveSample(const RecordSample &sample) {
   payload["send_accepted"] = sample.send_accepted;
   payload["output_valid"] = sample.output_valid;
   payload["joint_count"] = sample.joint_count;
+  // The bench latch and its continuously derived readiness. `bench_key` is the
+  // effective deployment binding, never a baked-in hint, and `backend` names
+  // the runtime that produced this sample ("real" is the only bench source).
+  payload["bench_latched"] = sample.bench_latched;
+  payload["bench_ready"] = sample.bench_ready;
+  payload["bench_key"] = sample.bench_key == '\0'
+                             ? std::string("b")
+                             : std::string(1, sample.bench_key);
+  payload["backend"] = std::string(sample.backend.data());
+  payload["bench_pose_available"] = sample.bench_pose_available;
+  const std::uint32_t bench_count =
+      sample.bench_pose_available
+          ? std::min<std::uint32_t>(sample.bench_pose_joint_count,
+                                    protocol::kMaxJoints)
+          : 0;
+  Json bench_joints = Json::array();
+  Json bench_q = Json::array();
+  Json bench_valid = Json::array();
+  for (std::uint32_t index = 0; index < bench_count; ++index) {
+    bench_joints.push_back(std::string(sample.bench_pose_joints[index].View()));
+    bench_q.push_back(EncodeDouble(sample.bench_pose_measured_q[index]));
+    bench_valid.push_back(sample.bench_pose_joint_valid[index]);
+  }
+  payload["bench_pose_joints"] = std::move(bench_joints);
+  payload["bench_pose_measured_q"] = std::move(bench_q);
+  payload["bench_pose_joint_valid"] = std::move(bench_valid);
   const std::uint32_t count =
       std::min<std::uint32_t>(sample.joint_count, protocol::kMaxJoints);
   Json orientations = Json::array();

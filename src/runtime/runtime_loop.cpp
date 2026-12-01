@@ -10,6 +10,7 @@
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <fstream>
 #include <functional>
@@ -158,6 +159,8 @@ const char *StateName(protocol::ExecutionState state) {
       return "Tracking";
     case protocol::ExecutionState::Fault:
       return "Fault";
+    case protocol::ExecutionState::Bench:
+      return "Bench";
   }
   return "Unknown";
 }
@@ -170,6 +173,8 @@ const char *OutputActionName(protocol::OutputAction action) {
       return "Damping";
     case protocol::OutputAction::Tracking:
       return "Tracking";
+    case protocol::OutputAction::NoDriveOutput:
+      return "NoDriveOutput";
   }
   return "Unknown";
 }
@@ -545,14 +550,28 @@ class JsonLine {
   std::array<bool, kMaxDepth + 1> has_field_{};
 };
 
+// Copy a configuration string into a fixed field. Truncation is explicit: the
+// live payload never claims a name that is not the configured one, and the
+// receiver rejects an unmatched layout anyway.
+void CopyFixedName(std::string_view text, char *destination,
+                   std::size_t capacity) {
+  if (capacity == 0) {
+    return;
+  }
+  const std::size_t length = std::min(text.size(), capacity - 1);
+  std::memcpy(destination, text.data(), length);
+  destination[length] = '\0';
+}
+
 // One coherent snapshot of this tick for the run recorder: the state the
 // runtime published, the target that was in force for it - the same frame the
 // trace records, so the two files describe the same run - the feedback the tick
 // used and the host send path's answer. It is built from values the tick
 // already holds; nothing here reads a device, a clock or a file.
-telemetry::RecordSample MakeRecordSample(const ExecutionFsm &fsm,
-                                         const runtime::TickResult &result,
-                                         bool feedback_valid) {
+telemetry::RecordSample MakeRecordSample(
+    const configuration::RuntimeConfig &config,
+    const hardware::Backend &backend, const ExecutionFsm &fsm,
+    const runtime::TickResult &result, bool feedback_valid) {
   telemetry::RecordSample sample;
   sample.stamp_us = result.state.stamp_us;
   sample.state_seq = result.state.state_seq;
@@ -565,16 +584,24 @@ telemetry::RecordSample MakeRecordSample(const ExecutionFsm &fsm,
   sample.feedback_seq = result.state.feedback.snapshot_seq;
   sample.feedback_stamp_us = result.state.feedback.stamp_us;
   sample.feedback_valid = feedback_valid;
-  sample.imu_valid = result.state.feedback.imu.valid;
+  const auto &imu = result.state.feedback.imu;
+  sample.imu_valid = imu.valid;
+  if (result.bench_latched) {
+    // Bench displays this measurement even if IMU is optional for control.
+    // The adapter can retain a value longer than this run's IMU deadline.
+    sample.imu_valid =
+        sample.imu_valid && imu.rx_stamp_us != 0 &&
+        imu.rx_stamp_us <= sample.stamp_us &&
+        sample.stamp_us - imu.rx_stamp_us <= config.timeouts.imu_us;
+  }
   // The IMU snapshot of this tick, meaningful only while the snapshot's own
   // flag holds. A failed read leaves default values behind; the flag, never a
   // zero, tells a reader whether those numbers are a measurement.
   if (sample.imu_valid) {
-    sample.imu_orientation_rpy = result.state.feedback.imu.orientation_rpy;
-    sample.imu_angular_velocity = result.state.feedback.imu.angular_velocity;
-    sample.imu_linear_acceleration =
-        result.state.feedback.imu.linear_acceleration;
-    sample.imu_rx_stamp_us = result.state.feedback.imu.rx_stamp_us;
+    sample.imu_orientation_rpy = imu.orientation_rpy;
+    sample.imu_angular_velocity = imu.angular_velocity;
+    sample.imu_linear_acceleration = imu.linear_acceleration;
+    sample.imu_rx_stamp_us = imu.rx_stamp_us;
   }
   sample.send_accepted = result.write_result.accepted;
   sample.output_valid = result.output_valid;
@@ -599,6 +626,52 @@ telemetry::RecordSample MakeRecordSample(const ExecutionFsm &fsm,
   for (std::uint32_t index = 0;
        index < result.output.count && index < sample.joint_count; ++index) {
     sample.output_torque[index] = result.output.torque[index];
+  }
+
+  // Live-only bench status of this run, in the same sample as the state and the
+  // measured joints. `bench_ready` is never read from history and never grants
+  // permission; it only mirrors the backend's current per-axis evidence.
+  sample.bench_latched = result.bench_latched;
+  sample.bench_ready = result.bench_ready;
+  sample.bench_key = config.bench_key == '\0' ? 'b' : config.bench_key;
+  CopyFixedName(config.backend, sample.backend.data(), sample.backend.size());
+  // No bench frame was attempted at all, so the host send flag must not look
+  // like an accepted submission.
+  sample.send_accepted = result.write_attempted && result.write_result.accepted;
+  if (result.bench_latched) {
+    const hardware::BenchPose pose = backend.BenchPoseLatest();
+    const std::uint32_t count = std::min<std::uint32_t>(
+        pose.joint_count, static_cast<std::uint32_t>(config.joint_count()));
+    if (pose.available && count != 0) {
+      sample.bench_pose_available = true;
+      sample.bench_pose_joint_count = count;
+      for (std::uint32_t index = 0; index < count; ++index) {
+        sample.bench_pose_measured_q[index] = pose.measured_q[index];
+        sample.bench_pose_joint_valid[index] = pose.joint_valid[index];
+        if (index < config.joint_names.size()) {
+          static_cast<void>(sample.bench_pose_joints[index].Assign(
+              config.joint_names[index]));
+        }
+      }
+      // A paired assembly is rendered in its PR coordinates. The configured PR
+      // names belong to the same two slots the backend reported.
+      if (config.hardware) {
+        for (const auto &pair : config.hardware->parallel_ankles) {
+          if (pair.pr_joint_names[0].empty() ||
+              pair.pr_joint_names[1].empty()) {
+            continue;
+          }
+          for (std::size_t side = 0; side < 2; ++side) {
+            const std::size_t slot = pair.slots[side];
+            if (slot >= count) {
+              continue;
+            }
+            static_cast<void>(sample.bench_pose_joints[slot].Assign(
+                pair.pr_joint_names[side]));
+          }
+        }
+      }
+    }
   }
   if (fsm.has_target()) {
     const protocol::JointCommand &target = fsm.current_target();
@@ -904,6 +977,9 @@ void LogStartup(telemetry::Logger &logger,
   LogRecord record(configuration::LogLevel::Info, stamp_us, 0, "runtime",
                    "runtime started");
   record.Field("backend", config.backend);
+  record.Field(
+      "bench_key",
+      std::string(1, config.bench_key == '\0' ? 'b' : config.bench_key));
   char number[32];
   record.Field("control_hz", DoubleText(config.control_hz, number, 32));
   record.UintField("period_us", config.control_period_us);
@@ -995,6 +1071,11 @@ void LogSummary(telemetry::Logger &logger, std::string_view message,
                    "runtime", message);
   record.Field("state", StateName(fsm.execution_state()));
   record.Field("action", OutputActionName(fsm.output_action()));
+  record.Field("bench_latched", fsm.bench_latched() ? "true" : "false");
+  record.Field("bench_ready", fsm.bench_ready() ? "true" : "false");
+  record.UintField("bench_axes", fsm.bench_status().axis_count);
+  record.UintField("bench_axes_accepted", fsm.bench_status().accepted_count);
+  record.UintField("bench_axes_ready", fsm.bench_status().ready_count);
   record.UintField("ticks", counters.ticks);
   record.UintField("overruns", counters.overruns);
   record.UintField("worst_overrun_us", counters.worst_overrun_us);
@@ -1037,7 +1118,7 @@ void ReportCleanStop(const telemetry::Logger &logger,
   std::array<char, 1024> line{};
   const int length = std::snprintf(
       line.data(), line.size(),
-      "robot_runtime: clean shutdown: state=ZeroTorque ticks=%llu "
+      "robot_runtime: clean shutdown: state=%s ticks=%llu "
       "overruns=%llu worst_overrun_us=%llu written=%llu undrained=%llu "
       "dropped=%llu filtered=%llu errors=%llu transport_dropped=%llu "
       "request_dropped=%llu command_dropped=%llu heartbeat_dropped=%llu "
@@ -1046,6 +1127,7 @@ void ReportCleanStop(const telemetry::Logger &logger,
       "worst_accepted_heartbeat_gap_us=%llu heartbeats_late_count=%llu "
       "trace_active=%d trace_written=%llu trace_dropped=%llu "
       "trace_failures=%llu\n",
+      StateName(fsm.execution_state()),
       static_cast<unsigned long long>(counters.ticks),
       static_cast<unsigned long long>(counters.overruns),
       static_cast<unsigned long long>(counters.worst_overrun_us),
@@ -1545,7 +1627,8 @@ class ShutdownPlanner {
     Motion,
     MotionWithoutSession,
     Fault,
-    WriteRefused
+    WriteRefused,
+    Bench
   };
 
   // Returns the input of this tick. A stop signal while motion may still be
@@ -1608,6 +1691,12 @@ class ShutdownPlanner {
       case protocol::ExecutionState::Tracking:
         Record(Notice::Motion);
         return false;
+      case protocol::ExecutionState::Bench:
+        // There is no in-process exit to control and no write is needed to
+        // leave: the latched no-drive state already owns every device write.
+        // Exit may close the port, but it must not send a torque or enable.
+        Record(Notice::Bench);
+        return true;
     }
     return false;
   }
@@ -1658,6 +1747,11 @@ class ShutdownPlanner {
         StderrLine(
             "robot_runtime: exit requested but the torque write of "
             "this tick was not accepted; not exiting\n");
+        return;
+      case Notice::Bench:
+        StderrLine(
+            "robot_runtime: bench latch is permanent; exiting without a "
+            "torque or enable frame\n");
         return;
     }
   }
@@ -2232,8 +2326,8 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
              index < result.state.feedback.count && feedback_valid; ++index) {
           feedback_valid = result.state.feedback.joints[index].valid;
         }
-        static_cast<void>(
-            recorder->TryRecord(MakeRecordSample(fsm, result, feedback_valid)));
+        static_cast<void>(recorder->TryRecord(
+            MakeRecordSample(config, *backend, fsm, result, feedback_valid)));
       }
       ++record_tick;
     }

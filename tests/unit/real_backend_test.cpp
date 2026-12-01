@@ -1052,5 +1052,212 @@ int main() {
     CHECK(std::abs(script->sends[0].output.torque[1] - expected_ab[1]) < 1e-8);
   }
 
+  // Bench: one disable per configured physical axis survives a refusal, and no
+  // torque frame can leave afterwards.
+  {
+    RuntimeConfig bench_config = TwoJointConfig();
+    bench_config.timeouts.feedback_us = 2000;
+    auto port = std::make_unique<ScriptedDriverPort>();
+    ScriptedDriverPort *script = port.get();
+    RealBackend backend(bench_config, std::move(port));
+    backend.Initialize();
+    script->on_command = [script](const ScriptedDriverPort::Command &command) {
+      script->next_command_result =
+          command.motor_id == 7 ? WriteResult{false, 9} : WriteResult{true, 0};
+    };
+    const irmv::hardware::BenchBeginResult begin = backend.BeginBench(2000);
+    CHECK(begin.latched);
+    CHECK(begin.attempted == 2);
+    CHECK(begin.accepted == 1);
+    CHECK(begin.refused == 1);
+    CHECK(begin.threw == 0);
+    CHECK(script->command_calls == 2);
+    CHECK(script->commands[0].command == irmv::hardware::kDisableMotorCommand);
+    CHECK(script->commands[1].command == irmv::hardware::kDisableMotorCommand);
+    CHECK(script->commands[0].motor_id == 1);
+    CHECK(script->commands[1].motor_id == 7);
+
+    const int sends_before = script->send_calls;
+    const WriteResult refused =
+        backend.Write(2000, TorqueOutput{2, {1.0, 2.0}});
+    CHECK(!refused.accepted);
+    CHECK(refused.error_code == irmv::hardware::kBenchLatchedError);
+    CHECK(script->send_calls == sends_before);
+
+    // A second latch attempt never re-submits a disable.
+    const irmv::hardware::BenchBeginResult again = backend.BeginBench(2010);
+    CHECK(again.latched);
+    CHECK(again.attempted == 2);
+    CHECK(again.accepted == 1);
+    CHECK(script->command_calls == 2);
+
+    // Close sends nothing after the latch.
+    backend.Close();
+    CHECK(script->send_calls == sends_before);
+  }
+
+  // A throwing disable is counted and the remaining axis is still attempted.
+  {
+    RuntimeConfig bench_config = TwoJointConfig();
+    auto port = std::make_unique<ScriptedDriverPort>();
+    ScriptedDriverPort *script = port.get();
+    RealBackend backend(bench_config, std::move(port));
+    backend.Initialize();
+    script->on_command = [](const ScriptedDriverPort::Command &command) {
+      if (command.motor_id == 1) {
+        throw std::runtime_error("scripted disable exception");
+      }
+    };
+    const irmv::hardware::BenchBeginResult begin = backend.BeginBench(2000);
+    CHECK(begin.latched);
+    CHECK(begin.attempted == 2);
+    CHECK(begin.accepted == 1);
+    CHECK(begin.threw == 1);
+    CHECK(script->command_calls == 2);
+  }
+
+  // Readiness needs a fresh Mode=0 heartbeat after each accepted disable.
+  {
+    RuntimeConfig bench_config = TwoJointConfig();
+    bench_config.timeouts.feedback_us = 2000;
+    auto port = std::make_unique<ScriptedDriverPort>();
+    ScriptedDriverPort *script = port.get();
+    RealBackend backend(bench_config, std::move(port));
+    backend.Initialize();
+    // The submission stamp is taken after each send; this deterministic clock
+    // keeps the evidence window at the same instant the test models.
+    backend.SetBenchClock([] { return 1000; });
+    CHECK(backend.BeginBench(1000).latched);
+
+    // Heartbeats received before the submission are not evidence.
+    script->heartbeats[0] = {true, 0, 900};
+    script->heartbeats[1] = {true, 0, 900};
+    backend.Read(1000);
+    CHECK(!backend.BenchEvidence(1000).ready);
+
+    // Fresh Mode=0 after both submissions is evidence.
+    script->heartbeats[0] = {true, 0, 1200};
+    script->heartbeats[1] = {true, 0, 1300};
+    backend.Read(1400);
+    irmv::hardware::BenchStatus status = backend.BenchEvidence(1400);
+    CHECK(status.latched);
+    CHECK(status.ready);
+    CHECK(status.axis_count == 2);
+    CHECK(status.accepted_count == 2);
+    CHECK(status.ready_count == 2);
+
+    // A stale heartbeat loses readiness without forgetting the accepted
+    // disable submission.
+    status = backend.BenchEvidence(4001);
+    CHECK(!status.ready);
+    CHECK(status.accepted_count == 2);
+    CHECK(status.ready_count == 0);
+
+    // A non-standby Mode after the submission loses readiness; a later fresh
+    // Mode=0 qualifies again because the drive may not have processed the
+    // disable yet when the crossing frame was sampled.
+    script->heartbeats[0] = {true, 1, 1500};
+    script->heartbeats[1] = {true, 0, 1500};
+    backend.Read(1500);
+    CHECK(!backend.BenchEvidence(1500).ready);
+    script->heartbeats[0] = {true, 0, 1600};
+    backend.Read(1600);
+    status = backend.BenchEvidence(1600);
+    CHECK(status.ready);
+    CHECK(status.axes[0].last_mode_observed);
+    CHECK(status.axes[0].last_mode == 0);
+  }
+
+  // Each axis opens its evidence window after its own send returns: a heartbeat
+  // after the tick instant but before that axis's submission is not evidence.
+  {
+    RuntimeConfig bench_config = TwoJointConfig();
+    bench_config.timeouts.feedback_us = 2000;
+    auto port = std::make_unique<ScriptedDriverPort>();
+    ScriptedDriverPort *script = port.get();
+    RealBackend backend(bench_config, std::move(port));
+    backend.Initialize();
+    std::size_t clock_calls = 0;
+    backend.SetBenchClock([&clock_calls] {
+      // First axis submits at 1050, second at 1250; both after the tick 1000.
+      return clock_calls++ == 0 ? 1050 : 1250;
+    });
+    CHECK(backend.BeginBench(1000).latched);
+    script->heartbeats[0] = {true, 0, 1100};
+    script->heartbeats[1] = {true, 0, 1200};
+    backend.Read(1300);
+    irmv::hardware::BenchStatus status = backend.BenchEvidence(1300);
+    CHECK(status.axes[0].disable_accepted);
+    CHECK(status.axes[1].disable_accepted);
+    CHECK(status.axes[1].submit_us == 1250);
+    CHECK(!status.ready);
+    CHECK(status.ready_count == 1);
+    script->heartbeats[1] = {true, 0, 1260};
+    backend.Read(1300);
+    CHECK(backend.BenchEvidence(1300).ready);
+  }
+
+  // A failed submission clock never substitutes the earlier tick time.
+  {
+    RuntimeConfig bench_config = TwoJointConfig();
+    bench_config.timeouts.feedback_us = 2000;
+    auto port = std::make_unique<ScriptedDriverPort>();
+    ScriptedDriverPort *script = port.get();
+    RealBackend backend(bench_config, std::move(port));
+    backend.Initialize();
+    backend.SetBenchClock([]() -> irmv::protocol::TimeUs {
+      throw std::runtime_error("scripted clock failure");
+    });
+    CHECK(backend.BeginBench(1000).accepted == 2);
+    script->heartbeats[0] = {true, 0, 1100};
+    script->heartbeats[1] = {true, 0, 1100};
+    backend.Read(1200);
+    CHECK(!backend.BenchEvidence(1200).ready);
+  }
+
+  // The AB bench pose is the PR value the same read already solved.
+  {
+    RuntimeConfig pair_config = PairConfig(false);
+    pair_config.timeouts.feedback_us = 20000;
+    auto port = std::make_unique<ScriptedDriverPort>();
+    ScriptedDriverPort *script = port.get();
+    script->snapshot.count = 2;
+    SetObserved(&script->snapshot, 0, 0.02, 0.0, 0.0, 900);
+    SetObserved(&script->snapshot, 1, -0.01, 0.0, 0.0, 900);
+    RealBackend backend(pair_config, std::move(port));
+    backend.Initialize();
+    CHECK(backend.BeginBench(1000).latched);
+    script->heartbeats[0] = {true, 0, 1100};
+    script->heartbeats[1] = {true, 0, 1100};
+    const auto feedback = backend.Read(1100);
+    CHECK(feedback.joints[0].valid);
+    const irmv::hardware::BenchPose pose = backend.BenchPoseLatest();
+    CHECK(pose.available);
+    CHECK(pose.joint_count == 2);
+    CHECK(pose.joint_valid[0]);
+    CHECK(pose.joint_valid[1]);
+    const auto expected = irmv::hardware::SolveAnkleForward(
+        pair_config.hardware->parallel_ankles[0].geometry, {0.02, -0.01},
+        pair_config.hardware->parallel_ankles[0].seed);
+    CHECK(expected.has_value());
+    CHECK(std::abs(pose.measured_q[0] - expected->pr[0]) < 1e-8);
+    CHECK(std::abs(pose.measured_q[1] - expected->pr[1]) < 1e-8);
+  }
+
+  // Re-enabling after the latch is refused before any device call.
+  {
+    RuntimeConfig bench_config = TwoJointConfig();
+    auto port = std::make_unique<ScriptedDriverPort>();
+    ScriptedDriverPort *script = port.get();
+    RealBackend backend(bench_config, std::move(port));
+    backend.Initialize();
+    CHECK(backend.BeginBench(2000).latched);
+    const int opens_before = script->open_calls;
+    const int enables_before = script->enable_calls;
+    CHECK(InitializeThrows(backend, "bench latch"));
+    CHECK(script->open_calls == opens_before);
+    CHECK(script->enable_calls == enables_before);
+  }
+
   return 0;
 }

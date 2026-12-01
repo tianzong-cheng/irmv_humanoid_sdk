@@ -71,6 +71,13 @@ class ExecutionFsm {
 
   protocol::Sequence tick() const { return tick_; }
 
+  // The bench latch is process permanence: once accepted it is never cleared,
+  // not by a fault, a reset or an exit. Readiness is the backend's continuously
+  // derived evidence of per-axis standby, never a control permission.
+  bool bench_latched() const { return bench_latched_; }
+  bool bench_ready() const { return bench_status_.ready; }
+  const hardware::BenchStatus &bench_status() const { return bench_status_; }
+
   // Read-only view of the accepted target the command gate holds: the frame the
   // Tracking output is recomputed from on every tick, and the transport receive
   // stamp of that frame. The test-only output trace reads them; nothing in the
@@ -152,6 +159,11 @@ class ExecutionFsm {
     protocol::TimeUs now_us{0};
     const protocol::FeedbackSnapshot *feedback{nullptr};
     const SafetyReport *report{nullptr};
+    const TickInput *unprocessed_heartbeats{nullptr};
+    bool bench_from_zero_torque{false};
+    // The backend of this tick, used only by the bench latch request. Ordinary
+    // output is written by Tick itself, outside this scope.
+    hardware::Backend *backend{nullptr};
     TickResult *out{nullptr};
   };
 
@@ -196,11 +208,12 @@ class ExecutionFsm {
 
   void ProcessCommands(TickScope &scope, const TickInput &input);
 
-  // Stop requests (Damping, ZeroTorque, Reset) first, then normal requests
-  // (AcquireSession, Tracking), each in receive order.
+  // Stop requests (Damping, ZeroTorque, Reset, EnterBench) first, then normal
+  // requests (AcquireSession, Tracking), each in receive order.
   void ProcessRequests(TickScope &scope, const TickInput &input);
 
-  void ProcessHeartbeats(TickScope &scope, const TickInput &input);
+  void AcceptHeartbeats(TickScope &scope);
+  void ProcessHeartbeats(TickScope &scope);
 
   // Counts one discarded heartbeat under its reason.
   void RejectHeartbeat(HeartbeatReject reason);
@@ -222,6 +235,12 @@ class ExecutionFsm {
                    const Received<protocol::ExecutionRequest> &packet);
   void HandleTracking(TickScope &scope,
                       const Received<protocol::ExecutionRequest> &packet);
+
+  // The permanent Real-only latch: accepted only from ZeroTorque, after motion
+  // authority is revoked and before the backend's physical disables. Every
+  // later control, reset or re-enable request is refused.
+  void HandleBench(TickScope &scope,
+                   const Received<protocol::ExecutionRequest> &packet);
 
   // The runtime's own stop: no supervisor identity, no request record, no
   // answer, and never a way out of a latched fault. It reaches zero torque from
@@ -355,6 +374,12 @@ class ExecutionFsm {
   hardware::TorqueOutput StepFault(TickScope &scope);
   protocol::RejectReason FaultAllows(protocol::Operation operation) const;
 
+  // execution_fsm.cpp (the latch is terminal, so it owns no separate file)
+  void EnterBench(TickScope &scope);
+  void LeaveBench(TickScope &scope);
+  hardware::TorqueOutput StepBench(TickScope &scope);
+  protocol::RejectReason BenchAllows(protocol::Operation operation) const;
+
   // Latches a fault from a non-faulting state. An already latched fault is
   // never overwritten: the attempt is still reported as an event.
   void LatchFault(TickScope &scope, protocol::FaultReason reason,
@@ -408,6 +433,11 @@ class ExecutionFsm {
 
   protocol::ExecutionState state_{protocol::ExecutionState::Boot};
   protocol::OutputAction output_action_{protocol::OutputAction::ZeroTorque};
+
+  // Permanent within the process. Set before the first per-axis disable
+  // submission and never cleared; it outlives every fault, reset and exit.
+  bool bench_latched_{false};
+  hardware::BenchStatus bench_status_{};
 
   bool boot_started_{false};
   protocol::TimeUs boot_start_us_{0};

@@ -60,10 +60,20 @@ class RealBackend final : public Backend {
   // interrupt a synchronous vendor submission, so a check happens only between
   // submissions. A null callback means no cancellation.
   void SetStopRequested(std::function<bool()> stop_requested);
+
+  // Host monotonic clock used to stamp a per-axis disable submission after its
+  // send returns. It must share the receive-stamp domain (steady_clock). The
+  // default is the host steady clock; a test substitutes a deterministic one.
+  void SetBenchClock(std::function<protocol::TimeUs()> clock);
   protocol::FeedbackSnapshot Read(protocol::TimeUs now_us) override;
   WriteResult Write(protocol::TimeUs now_us,
                     const TorqueOutput &output) override;
   void Close() override;
+
+  bool SupportsBenchDisable() const noexcept override { return true; }
+  BenchBeginResult BeginBench(protocol::TimeUs now_us) override;
+  BenchStatus BenchEvidence(protocol::TimeUs now_us) const override;
+  BenchPose BenchPoseLatest() const override;
 
  private:
   // What the most recent Read established for one configured pair. Every
@@ -84,6 +94,11 @@ class RealBackend final : public Backend {
   void ClearPairStates() noexcept;
   void ResetPairStates() noexcept;
 
+  // Applies the heartbeat evidence of the last port read to the latched bench
+  // axes. A non-zero Mode after the submission permanently revokes that axis;
+  // a fresh Mode=0 after the submission is the only standby evidence.
+  void UpdateBenchEvidence() noexcept;
+
   // True when the composition layer asked to stop. A callback that throws is
   // treated as a stop request: arming must not continue on an unknown answer.
   bool StopRequested() const noexcept;
@@ -100,9 +115,20 @@ class RealBackend final : public Backend {
   std::unique_ptr<DriverPort> port_;
   DeviceLease lease_;
   std::function<bool()> stop_requested_;
+  std::function<protocol::TimeUs()> bench_clock_;
   bool initialized_{false};
   std::array<PairState, protocol::kMaxJoints> pair_states_{};
   std::size_t pair_count_{0};
+
+  // Bench latch and its evidence. The latch is set before the first disable
+  // submission and never cleared. Heartbeats are copied from the same port read
+  // that produced Read's snapshot; readiness uses the newest post-submit Mode,
+  // and the pose view keeps the PR values the pair read already solved.
+  bool bench_latched_{false};
+  std::size_t bench_axis_count_{0};
+  std::array<BenchAxisEvidence, protocol::kMaxJoints> bench_axes_{};
+  HeartbeatEvidence bench_heartbeats_{};
+  BenchPose bench_pose_{};
 };
 
 }  // namespace irmv::hardware

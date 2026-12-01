@@ -19,9 +19,13 @@ namespace {
 
 using irmv::configuration::RuntimeConfig;
 using irmv::hardware::Backend;
+using irmv::hardware::BenchBeginResult;
+using irmv::hardware::BenchPose;
+using irmv::hardware::BenchStatus;
 using irmv::hardware::TorqueOutput;
 using irmv::hardware::WriteResult;
 using irmv::protocol::ExecutionRequest;
+using irmv::protocol::ExecutionResult;
 using irmv::protocol::ExecutionState;
 using irmv::protocol::FaultCondition;
 using irmv::protocol::FaultDetail;
@@ -51,10 +55,12 @@ const ExecutionState kZeroTorque = ExecutionState::ZeroTorque;
 const ExecutionState kDamping = ExecutionState::Damping;
 const ExecutionState kTracking = ExecutionState::Tracking;
 const ExecutionState kFault = ExecutionState::Fault;
+const ExecutionState kBench = ExecutionState::Bench;
 
 const OutputAction kActionZeroTorque = OutputAction::ZeroTorque;
 const OutputAction kActionDamping = OutputAction::Damping;
 const OutputAction kActionTracking = OutputAction::Tracking;
+const OutputAction kActionNoDriveOutput = OutputAction::NoDriveOutput;
 
 // The damping torque of the default feedback template: -kd * dq.
 constexpr double kDampingTorque0 = -2.0 * 0.2;
@@ -2684,6 +2690,143 @@ class ScriptedWriteBackend final : public Backend {
   std::size_t script_index_{0};
 };
 
+// A backend that can prove bench evidence. It is deliberately not the Fake
+// backend: the latch must be refused unless the backend explicitly supports
+// physical disables.
+class BenchScriptedBackend final : public Backend {
+ public:
+  void Initialize() override {}
+
+  irmv::protocol::FeedbackSnapshot Read(TimeUs) override { return feedback; }
+
+  WriteResult Write(TimeUs, const TorqueOutput &output) override {
+    ++write_calls;
+    last_output = output;
+    WriteResult result;
+    result.accepted = accept_writes;
+    return result;
+  }
+
+  void Close() override {}
+
+  bool SupportsBenchDisable() const noexcept override { return supports_bench; }
+
+  BenchBeginResult BeginBench(TimeUs) override {
+    ++begin_calls;
+    return begin_result;
+  }
+
+  BenchStatus BenchEvidence(TimeUs) const override { return status; }
+
+  BenchPose BenchPoseLatest() const override { return pose; }
+
+  irmv::protocol::FeedbackSnapshot feedback;
+  bool supports_bench{true};
+  bool accept_writes{true};
+  int write_calls{0};
+  int begin_calls{0};
+  BenchBeginResult begin_result{true, 2, 2, 0, 0};
+  BenchStatus status{};
+  BenchPose pose{};
+  TorqueOutput last_output{};
+};
+
+// Drives the public Tick interface with coherent two-joint feedback until Boot
+// completes, then through the request paths the bench cases need.
+struct BenchHarness {
+  BenchHarness() : fsm(config, irmv::test::FixtureRuntimeId()) {
+    feedback.count = static_cast<std::uint32_t>(config.joint_count());
+    ResetFeedback();
+  }
+
+  void ResetFeedback() {
+    feedback = irmv::protocol::FeedbackSnapshot{};
+    feedback.count = static_cast<std::uint32_t>(config.joint_count());
+    for (std::size_t index = 0; index < config.joint_count(); ++index) {
+      irmv::protocol::JointFeedback &joint = feedback.joints[index];
+      joint.valid = true;
+      joint.connected = true;
+      joint.q = irmv::test::kFixtureQ[index];
+      joint.dq = irmv::test::kFixtureDq[index];
+      joint.freq_hz = irmv::test::kFixtureFrequencyHz;
+      joint.rx_stamp_us = now;
+    }
+    feedback.imu.valid = true;
+    feedback.imu.rx_stamp_us = now;
+    feedback.stamp_us = now;
+    backend.feedback = feedback;
+  }
+
+  TickResult Step(const TickInput &input) {
+    now += config.control_period_us;
+    feedback.stamp_us = now;
+    for (std::size_t index = 0; index < config.joint_count(); ++index) {
+      feedback.joints[index].rx_stamp_us = now;
+    }
+    feedback.imu.rx_stamp_us = now;
+    backend.feedback = feedback;
+    return fsm.Tick(now, feedback, input, backend);
+  }
+
+  TickResult Step() { return Step(TickInput{}); }
+
+  void BootToZeroTorque() {
+    for (std::size_t tick = 0; tick < 4096; ++tick) {
+      if (fsm.execution_state() == kZeroTorque) {
+        return;
+      }
+      Step();
+    }
+  }
+
+  ExecutionRequest MakeRequest(Operation operation) {
+    ExecutionRequest request;
+    request.protocol_version = irmv::protocol::kProtocolVersion;
+    request.supervisor_id = irmv::test::FixtureSupervisorId();
+    request.request_id = ++next_request;
+    request.session_id = operation == Operation::AcquireSession
+                             ? irmv::protocol::kNoId
+                             : fsm.session_id();
+    request.runtime_id = irmv::test::FixtureRuntimeId();
+    request.expected_epoch = fsm.epoch();
+    request.proposed_epoch = fsm.epoch() + 1;
+    request.producer_id = irmv::test::FixtureProducerId();
+    request.fault_id = fsm.fault_id();
+    request.operation = operation;
+    return request;
+  }
+
+  TickResult Send(Operation operation, bool stop_lane = false) {
+    TickInput input;
+    const ExecutionRequest request = MakeRequest(operation);
+    if (stop_lane) {
+      input.stop_requests[0] = {request, now};
+      input.stop_request_count = 1;
+    } else {
+      input.requests[0] = {request, now};
+      input.request_count = 1;
+    }
+    return Step(input);
+  }
+
+  static const ExecutionResult *ResultFor(const TickResult &tick,
+                                          Sequence request_id) {
+    for (std::uint32_t index = 0; index < tick.result_count; ++index) {
+      if (tick.results[index].request_id == request_id) {
+        return &tick.results[index];
+      }
+    }
+    return nullptr;
+  }
+
+  RuntimeConfig config{RuntimeFixture::LoadFixtureConfig()};
+  BenchScriptedBackend backend;
+  ExecutionFsm fsm;
+  irmv::protocol::FeedbackSnapshot feedback{};
+  TimeUs now{irmv::test::kFixtureStartUs};
+  Sequence next_request{0};
+};
+
 // Minimal direct driver for the FSM: a healthy feedback template and the
 // scripted write backend, advanced on the configured control period.
 struct WriteFaultHarness {
@@ -2889,6 +3032,256 @@ int CheckCompleteObservationBatchBeyondPublishedCapacity() {
 
 }  // namespace
 
+int CheckBenchRequiresRealZeroTorque() {
+  {  // Fake/Sim-like backends never support the latch.
+    BenchHarness h;
+    h.BootToZeroTorque();
+    h.backend.supports_bench = false;
+    h.Send(Operation::AcquireSession);
+    const TickResult tick = h.Send(Operation::EnterBench);
+    CHECK(h.fsm.execution_state() == kZeroTorque);
+    CHECK(!h.fsm.bench_latched());
+    CHECK(h.backend.begin_calls == 0);
+    const ExecutionResult *result =
+        BenchHarness::ResultFor(tick, h.next_request);
+    CHECK(result != nullptr);
+    CHECK(result->status == ResultStatus::Rejected);
+    CHECK(result->reason == RejectReason::InvalidTransition);
+  }
+  {  // Boot is not a current ZeroTorque state.
+    BenchHarness h;
+    h.Send(Operation::AcquireSession);
+    const TickResult tick = h.Send(Operation::EnterBench);
+    CHECK(h.fsm.execution_state() == kBoot);
+    CHECK(!h.fsm.bench_latched());
+    CHECK(h.backend.begin_calls == 0);
+    const ExecutionResult *result =
+        BenchHarness::ResultFor(tick, h.next_request);
+    CHECK(result != nullptr);
+    CHECK(result->status == ResultStatus::Rejected);
+  }
+  {  // Damping is not ZeroTorque even with a live session.
+    BenchHarness h;
+    h.BootToZeroTorque();
+    h.Send(Operation::AcquireSession);
+    h.Send(Operation::Damping, true);
+    CHECK(h.fsm.execution_state() == kDamping);
+    const TickResult tick = h.Send(Operation::EnterBench);
+    CHECK(h.fsm.execution_state() == kDamping);
+    CHECK(!h.fsm.bench_latched());
+    CHECK(h.backend.begin_calls == 0);
+    const ExecutionResult *result =
+        BenchHarness::ResultFor(tick, h.next_request);
+    CHECK(result != nullptr);
+    CHECK(result->status == ResultStatus::Rejected);
+  }
+  {  // A latched fault is not an entry path.
+    BenchHarness h;
+    h.BootToZeroTorque();
+    h.Send(Operation::AcquireSession);
+    for (std::size_t index = 0; index < h.config.joint_count(); ++index) {
+      h.feedback.joints[index].valid = false;
+      h.feedback.joints[index].connected = false;
+    }
+    h.Step();
+    CHECK(h.fsm.execution_state() == kFault);
+    const TickResult tick = h.Send(Operation::EnterBench);
+    CHECK(h.fsm.execution_state() == kFault);
+    CHECK(!h.fsm.bench_latched());
+    CHECK(h.backend.begin_calls == 0);
+    const ExecutionResult *result =
+        BenchHarness::ResultFor(tick, h.next_request);
+    CHECK(result != nullptr);
+    CHECK(result->status == ResultStatus::Rejected);
+  }
+  return 0;
+}
+
+int CheckBenchLatchPrecedesSameTickTracking() {
+  BenchHarness h;
+  h.BootToZeroTorque();
+  h.Send(Operation::AcquireSession);
+  const Sequence epoch_before = h.fsm.epoch();
+  const int writes_before = h.backend.write_calls;
+
+  TickInput input;
+  const ExecutionRequest bench = h.MakeRequest(Operation::EnterBench);
+  // Even if Tracking arrived first, the stop lane commits Bench first.
+  const ExecutionRequest tracking = h.MakeRequest(Operation::Tracking);
+  input.stop_requests[0] = {bench, h.now};
+  input.stop_request_count = 1;
+  input.requests[0] = {tracking, h.now};
+  input.request_count = 1;
+  const TickResult tick = h.Step(input);
+
+  CHECK(h.fsm.execution_state() == kBench);
+  CHECK(h.fsm.bench_latched());
+  CHECK(h.fsm.output_action() == kActionNoDriveOutput);
+  CHECK(h.fsm.epoch() == epoch_before + 1);
+  CHECK(h.backend.begin_calls == 1);
+  CHECK(h.backend.write_calls == writes_before);
+  CHECK(!tick.write_attempted);
+  CHECK(tick.bench_latched);
+
+  const ExecutionResult *bench_result =
+      BenchHarness::ResultFor(tick, bench.request_id);
+  const ExecutionResult *tracking_result =
+      BenchHarness::ResultFor(tick, tracking.request_id);
+  CHECK(bench_result != nullptr);
+  CHECK(bench_result->status == ResultStatus::Applied);
+  CHECK(tracking_result != nullptr);
+  CHECK(tracking_result->status == ResultStatus::Rejected);
+  CHECK(tracking_result->reason == RejectReason::InvalidTransition);
+  return 0;
+}
+
+int CheckBenchCannotSupersedeAnEarlierZeroTorqueStop() {
+  BenchHarness h;
+  h.BootToZeroTorque();
+  h.Send(Operation::AcquireSession);
+  h.Send(Operation::Damping, true);
+  CHECK(h.fsm.execution_state() == kDamping);
+  const ExecutionRequest stop = h.MakeRequest(Operation::ZeroTorque);
+  const ExecutionRequest bench = h.MakeRequest(Operation::EnterBench);
+  TickInput input;
+  input.stop_requests[0] = {stop, h.now};
+  input.stop_requests[1] = {bench, h.now};
+  input.stop_request_count = 2;
+  const TickResult result = h.Step(input);
+  CHECK(result.state.execution_state == kZeroTorque);
+  CHECK(IsZeroTorque(result.output));
+  CHECK(h.backend.begin_calls == 0);
+  const auto *stopped = BenchHarness::ResultFor(result, stop.request_id);
+  CHECK(stopped != nullptr);
+  CHECK(stopped->status == ResultStatus::Applied);
+  const auto *refused = BenchHarness::ResultFor(result, bench.request_id);
+  CHECK(refused != nullptr);
+  CHECK(refused->reason == RejectReason::InvalidTransition);
+  return 0;
+}
+
+int CheckBenchRequiresLiveLeaseOnItsCommitTick() {
+  for (bool renew : {false, true}) {
+    BenchHarness h;
+    h.BootToZeroTorque();
+    h.Send(Operation::AcquireSession);
+    const ExecutionRequest bench = h.MakeRequest(Operation::EnterBench);
+    h.now += h.config.timeouts.supervisor_us;
+    TickInput input;
+    input.stop_requests[0] = {bench, h.now};
+    input.stop_request_count = 1;
+    if (renew) {
+      auto &packet = input.heartbeats[0];
+      packet.value.runtime_id = bench.runtime_id;
+      packet.value.supervisor_id = bench.supervisor_id;
+      packet.value.session_id = bench.session_id;
+      packet.value.heartbeat_seq = 1;
+      packet.rx_us = h.now;
+      input.heartbeat_count = 1;
+    }
+    const TickResult result = h.Step(input);
+    CHECK(result.state.execution_state == (renew ? kBench : kZeroTorque));
+    CHECK(h.backend.begin_calls == (renew ? 1 : 0));
+    const auto *answer = BenchHarness::ResultFor(result, bench.request_id);
+    CHECK(answer != nullptr);
+    if (renew) {
+      CHECK(answer->status == ResultStatus::Applied);
+    } else {
+      CHECK(answer->reason == RejectReason::WrongSession);
+    }
+  }
+  return 0;
+}
+
+int CheckBenchIsPermanentAndWritesNothing() {
+  BenchHarness h;
+  h.BootToZeroTorque();
+  h.Send(Operation::AcquireSession);
+  h.Send(Operation::EnterBench);
+  CHECK(h.fsm.bench_latched());
+  const int writes_before = h.backend.write_calls;
+  const int begins_before = h.backend.begin_calls;
+
+  for (const Operation operation :
+       {Operation::Reset, Operation::Tracking, Operation::Damping,
+        Operation::ZeroTorque, Operation::EnterBench}) {
+    const TickResult tick =
+        h.Send(operation, operation != Operation::Tracking &&
+                              operation != Operation::EnterBench);
+    CHECK(h.fsm.execution_state() == kBench);
+    CHECK(h.fsm.output_action() == kActionNoDriveOutput);
+    CHECK(!tick.write_attempted);
+    CHECK(h.backend.write_calls == writes_before);
+    const ExecutionResult *result =
+        BenchHarness::ResultFor(tick, h.next_request);
+    CHECK(result != nullptr);
+    CHECK(result->status == ResultStatus::Rejected);
+    CHECK(result->reason == RejectReason::InvalidTransition);
+  }
+  CHECK(h.backend.begin_calls == begins_before);
+
+  // A safety fault after the latch keeps the terminal state and never degrades
+  // into damping, zero torque or a re-enable.
+  for (std::size_t index = 0; index < h.config.joint_count(); ++index) {
+    h.feedback.joints[index].valid = false;
+    h.feedback.joints[index].connected = false;
+  }
+  const TickResult faulty = h.Step();
+  CHECK(h.fsm.execution_state() == kBench);
+  CHECK(h.fsm.output_action() == kActionNoDriveOutput);
+  CHECK(!faulty.write_attempted);
+  CHECK(h.backend.write_calls == writes_before);
+
+  // The runtime's own stop is not a request and cannot leave the latch either.
+  TickInput stop;
+  stop.local_stop_requested = true;
+  const TickResult stopped = h.Step(stop);
+  CHECK(h.fsm.execution_state() == kBench);
+  CHECK(!stopped.write_attempted);
+  CHECK(h.backend.write_calls == writes_before);
+  return 0;
+}
+
+int CheckBenchDisableRefusalIsReported() {
+  BenchHarness h;
+  h.BootToZeroTorque();
+  h.Send(Operation::AcquireSession);
+  h.backend.begin_result = BenchBeginResult{true, 2, 1, 1, 0};
+  const TickResult tick = h.Send(Operation::EnterBench);
+  // The latch is still committed, but the operation did not confirm a disable
+  // on every axis.
+  CHECK(h.fsm.execution_state() == kBench);
+  CHECK(h.fsm.bench_latched());
+  CHECK(h.backend.begin_calls == 1);
+  const ExecutionResult *result = BenchHarness::ResultFor(tick, h.next_request);
+  CHECK(result != nullptr);
+  CHECK(result->status == ResultStatus::Rejected);
+  CHECK(result->reason == RejectReason::WriteFailed);
+  return 0;
+}
+
+int CheckBenchReadinessIsTheBackendsContinuouslyDerivedEvidence() {
+  BenchHarness h;
+  h.BootToZeroTorque();
+  h.Send(Operation::AcquireSession);
+  h.backend.status.latched = true;
+  h.backend.status.ready = true;
+  h.backend.status.axis_count = 2;
+  h.backend.status.accepted_count = 2;
+  h.backend.status.ready_count = 2;
+  const TickResult latched = h.Send(Operation::EnterBench);
+  CHECK(latched.bench_latched);
+  CHECK(latched.bench_ready);
+
+  h.backend.status.ready = false;
+  h.backend.status.ready_count = 1;
+  const TickResult lost = h.Step();
+  CHECK(lost.bench_latched);
+  CHECK(!lost.bench_ready);
+  CHECK(!h.fsm.bench_ready());
+  return 0;
+}
+
 int main() {
   CHECK(CheckPlanExample() == 0);
   CHECK(CheckIncompleteSnapshotFaults() == 0);
@@ -2942,5 +3335,12 @@ int main() {
   CHECK(CheckFaultNewObservations() == 0);
   CHECK(CheckWriteFailureObservations() == 0);
   CHECK(CheckCompleteObservationBatchBeyondPublishedCapacity() == 0);
+  CHECK(CheckBenchRequiresRealZeroTorque() == 0);
+  CHECK(CheckBenchLatchPrecedesSameTickTracking() == 0);
+  CHECK(CheckBenchCannotSupersedeAnEarlierZeroTorqueStop() == 0);
+  CHECK(CheckBenchRequiresLiveLeaseOnItsCommitTick() == 0);
+  CHECK(CheckBenchIsPermanentAndWritesNothing() == 0);
+  CHECK(CheckBenchDisableRefusalIsReported() == 0);
+  CHECK(CheckBenchReadinessIsTheBackendsContinuouslyDerivedEvidence() == 0);
   return 0;
 }

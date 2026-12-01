@@ -10,6 +10,21 @@
 
 namespace irmv::hardware {
 
+// One decoded drive heartbeat of a configured physical actuator. `observed`
+// distinguishes "no heartbeat seen yet" from a real Mode=0 frame, because Mode
+// 0 is itself a valid standby value. The stamp is the host monotonic receive
+// time of the frame, never a re-stamp of a cached sample.
+struct JointHeartbeat {
+  bool observed{false};
+  std::uint8_t mode{0};
+  protocol::TimeUs rx_stamp_us{0};
+};
+
+// Per-axis heartbeat evidence in the port's configured physical order. A port
+// that cannot expose decoded heartbeats leaves every entry unobserved; it never
+// fabricates a standby mode.
+using HeartbeatEvidence = std::array<JointHeartbeat, protocol::kMaxJoints>;
+
 // Per-motor disable command of the pinned driver protocol. It is a raw motor
 // command byte, not a torque frame, and the host receives no acknowledgement
 // that the drive changed state: an accepted submission is not physical proof.
@@ -38,6 +53,11 @@ class DriverPort {
   // quantities. Never blocks on a device read and never advances a receive
   // stamp by itself.
   virtual protocol::FeedbackSnapshot ReadLatest() = 0;
+
+  // Heartbeat evidence from the same coherent upstream snapshot the last
+  // ReadLatest copied. The default reports every axis unobserved: a port that
+  // cannot decode heartbeats never claims standby.
+  virtual HeartbeatEvidence ReadHeartbeatEvidence() { return {}; }
 
   // Sends one canonical torque request, in the same physical actuator order.
   // Acceptance covers every bus the request touches; a partial submission is
