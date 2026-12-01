@@ -150,8 +150,9 @@ The deployment may narrow, never widen them:
   feed-forward torque exceeds `tau_ff` is rejected as `InvalidCommand`; it is
   never clamped or partially applied. `tau_ff` may not exceed the joint's
   `torque_limits`.
-- Continuity bounds remain `runtime.continuity.{position,velocity,torque}_delta`
-  and are checked between accepted frames.
+- `runtime.continuity.{position,velocity,torque}_delta` applies to the first
+  frame when entering Tracking or changing authorization. Subsequent frames
+  are subject to the per-command limits above, not a frame-to-frame slew limit.
 - For a PR pair, the PR joint bounds also define the allowed PR workspace. AB
   actuator position, velocity and torque limits come from the `ab` joints and
   are kept separately; neither space substitutes for the other.
@@ -189,12 +190,17 @@ by model bus name and each binding supplies `device_index` and `channel`.
 Its `actuators` object is keyed by physical actuator name and each entry supplies
 `encoder_offset` in **rotor-side radians**. If an IMU is configured, the instance
 supplies `imu.hardware_id` and the model supplies `imu.baudrate`.
-`imu.hardware_id` must be the complete operating-system identity including
-`VID:PID=` and `SNR=<serial>` (for example
-`USB VID:PID=0483:5740 SNR=399037573137`); a substring can match another
-device. A Real deployment that runs the local policy must set
-`runtime.imu_required: true`, because the policy's projected-gravity and
-base-angular-velocity observations come from the IMU.
+Use the full Linux USB selector, for example
+`USB VID:PID=0483:5740 SNR=399037573137`. VID and PID are four lowercase hex
+digits each, and the serial is nonempty printable ASCII without spaces. The
+pinned driver still selects the first substring match; this syntax check is
+not a uniqueness guarantee. Do not deploy with ambiguous IMU identities. A
+Real run that selects the local policy must set `runtime.imu_required: true`:
+the projected-gravity and base-angular-velocity observations use the IMU.
+The local ONNX policy must also declare the checkpoint and training
+environment configuration SHA-256 values, training repository, and full Git
+commit. These metadata checks do not verify the original training artifacts
+or replace a signed policy acceptance record.
 
 The Real model defines each bus's vendor type, bit rates, ISO mode and
 termination. The model's `actuators` object defines each motor's `bus`,
@@ -244,11 +250,15 @@ assumption of the host code.
 The runtime and `irmv_maintenance` take an exclusive `flock` before opening a
 device. The lock identity is the physical device `(device_type, device_index)`
 and the IMU hardware id, not the configuration bus name. The default directory
-is `/run/lock/irmv`; `IRMV_LOCK_DIR` overrides it. The lease refuses a lock
-directory that is a symlink or not a directory, is not owned by the current
-user, or is group- or world-writable. Each lock file must be a regular file
-owned by the current user, with one hard link and no group/other write bit;
-`O_NOFOLLOW` refuses a planted symlink. Create the directory owner-only:
+is `/run/lock/irmv`. An `IRMV_LOCK_DIR` override must be an absolute path
+without symbolic links or `.`/`..` components. Use the same directory on the
+same filesystem mount for runtime and maintenance. The directory must be owned
+by the effective user and must not be group- or world-writable. Ancestors must
+be owned by the effective user or root; writable ancestors must be sticky, as
+on a typical `/run/lock`. Unsafe existing paths are refused, not repaired.
+Locks are opened relative to the checked directory; each must be a regular
+file owned by the effective user, with one hard link and no group/other write
+bit. Provision the owner-only directory:
 
 ```
 sudo install -d -m 0700 -o irmv -g irmv /run/lock/irmv

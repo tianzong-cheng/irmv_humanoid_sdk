@@ -209,6 +209,35 @@ int main() {
   CHECK(two_axis.source.missing.empty());
   CHECK(two_axis.source.software.size() == 5);
 
+  // A Real policy must identify the training inputs even though the generic
+  // parser accepts an explainably incomplete provenance block.
+  irmv::policy::RequireRealPolicyProvenance(two_axis.source);
+  const auto real_provenance_rejected = [&](const char *field, auto mutate) {
+    auto source = two_axis.source;
+    mutate(source);
+    try {
+      irmv::policy::RequireRealPolicyProvenance(source);
+    } catch (const DeploymentError &error) {
+      return error.field_path() == field;
+    }
+    return false;
+  };
+  CHECK(real_provenance_rejected("source.checkpoint_sha256", [](auto &source) {
+    source.checkpoint_sha256.reset();
+  }));
+  CHECK(real_provenance_rejected("source.env_config_sha256", [](auto &source) {
+    source.env_config_sha256.reset();
+  }));
+  CHECK(real_provenance_rejected("source.training_repo", [](auto &source) {
+    source.training_repo.reset();
+  }));
+  CHECK(real_provenance_rejected("source.training_commit", [](auto &source) {
+    source.training_commit.reset();
+  }));
+  CHECK(real_provenance_rejected("source.training_commit", [](auto &source) {
+    source.training_commit = "deadbeef";
+  }));
+
   const JointMapping two_axis_mapping =
       irmv::policy::BuildJointMapping(two_axis, kRobotTwo);
   CHECK(two_axis_mapping.action == std::vector<std::uint32_t>({1, 0}));

@@ -80,6 +80,10 @@ set(
   "Default config of irmv-sdk, relative to the installed bin directory"
 )
 if(TARGET application)
+  # The ordinary launcher is a separate install component from the packaging
+  # assets below: a staging install can select irmv-launcher alone, and the
+  # packaging component never pulls these Python files in with the unit. The
+  # simulation launcher and its package are a third, opt-in set.
   configure_file(
     "${PROJECT_SOURCE_DIR}/tools/irmv_sdk.py"
     "${CMAKE_CURRENT_BINARY_DIR}/irmv_sdk.py"
@@ -109,21 +113,67 @@ endif()
 # Deployment integration assets. They are opt-in because a development install
 # must not write service managers or device rules; the robot preset enables
 # them. The unit is installed unarmed for real motion on purpose.
+#
+# The unit starts irmv-sdk, an ordinary launcher artifact that is installed with
+# the application target and in the irmv-launcher component. Packaging without
+# that target would install a unit that cannot start, so the combination is
+# refused instead of shipping a dead asset.
+if(IRMV_INSTALL_PACKAGING AND NOT TARGET application)
+  message(
+    FATAL_ERROR
+      "IRMV_INSTALL_PACKAGING=ON requires the application target: the service "
+      "unit starts the installed irmv-sdk launcher")
+endif()
+# The unit is rendered at install time, not at configure time, because the two
+# prefixes are not the same thing: `cmake --install --prefix P` installs a final
+# tree at P, while DESTDIR stages that same tree elsewhere. A unit configured
+# with the build-tree CMAKE_INSTALL_PREFIX would name a path that this install
+# never writes, so it would silently point at a directory of another prefix.
+# The renderer receives the install-time prefix (P, without DESTDIR) and the
+# same relative/absolute directory variables GNUInstallDirs uses for the
+# install rules; packaging/README.md states the rule for operators.
 if(IRMV_INSTALL_PACKAGING)
-  set(IRMV_BINDIR "${CMAKE_INSTALL_FULL_BINDIR}")
-  set(IRMV_SYSCONFDIR "${CMAKE_INSTALL_FULL_SYSCONFDIR}")
-  set(IRMV_DATADIR "${CMAKE_INSTALL_FULL_DATADIR}")
-  set(IRMV_STATEDIR "/var/lib/irmv")
-  configure_file(
-    "${PROJECT_SOURCE_DIR}/packaging/systemd/irmv-sdk.service.in"
-    "${CMAKE_CURRENT_BINARY_DIR}/packaging/irmv-sdk.service"
-    @ONLY
-  )
-  install(
-    FILES "${CMAKE_CURRENT_BINARY_DIR}/packaging/irmv-sdk.service"
-    DESTINATION "${CMAKE_INSTALL_LIBDIR}/systemd/system"
-    COMPONENT irmv-packaging
-  )
+  set(_irmv_service_unit_template
+      "${PROJECT_SOURCE_DIR}/packaging/systemd/irmv-sdk.service.in")
+  set(_irmv_service_unit_renderer
+      "${PROJECT_SOURCE_DIR}/packaging/render_unit.cmake")
+  set(_irmv_service_unit_output
+      "${CMAKE_CURRENT_BINARY_DIR}/packaging/irmv-sdk.service")
+  install(CODE "
+    string(RANDOM LENGTH 16 _irmv_unit_nonce)
+    string(MD5 _irmv_unit_scope \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}\")
+    set(_irmv_unit_output
+        \"${_irmv_service_unit_output}.\${_irmv_unit_scope}.\${_irmv_unit_nonce}\")
+    if(IS_ABSOLUTE \"${CMAKE_INSTALL_LIBDIR}\")
+      set(_irmv_unit_destination
+          \"${CMAKE_INSTALL_LIBDIR}/systemd/system\")
+    else()
+      set(_irmv_unit_destination
+          \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/systemd/system\")
+    endif()
+    message(STATUS
+      \"irmv install: rendering the service unit for prefix \${CMAKE_INSTALL_PREFIX}\")
+    execute_process(
+      COMMAND
+        \"${CMAKE_COMMAND}\"
+        \"-DIRMV_UNIT_TEMPLATE=${_irmv_service_unit_template}\"
+        \"-DIRMV_UNIT_OUTPUT=\${_irmv_unit_output}\"
+        \"-DIRMV_INSTALL_PREFIX=\${CMAKE_INSTALL_PREFIX}\"
+        \"-DIRMV_BINDIR=${CMAKE_INSTALL_BINDIR}\"
+        \"-DIRMV_SYSCONFDIR=${CMAKE_INSTALL_SYSCONFDIR}\"
+        \"-DIRMV_DATADIR=${CMAKE_INSTALL_DATADIR}\"
+        \"-DIRMV_STATEDIR=/var/lib/irmv\"
+        -P \"${_irmv_service_unit_renderer}\"
+      RESULT_VARIABLE _irmv_unit_result
+    )
+    if(NOT _irmv_unit_result EQUAL 0)
+      message(FATAL_ERROR
+        \"irmv install: cannot render the service unit for \${CMAKE_INSTALL_PREFIX}\")
+    endif()
+    file(INSTALL DESTINATION \"\${_irmv_unit_destination}\" TYPE FILE
+         RENAME irmv-sdk.service FILES \"\${_irmv_unit_output}\")
+    file(REMOVE \"\${_irmv_unit_output}\")
+  " COMPONENT irmv-packaging)
   install(
     FILES "${PROJECT_SOURCE_DIR}/packaging/tmpfiles.d/irmv.conf"
     DESTINATION "${CMAKE_INSTALL_LIBDIR}/tmpfiles.d"
@@ -239,11 +289,29 @@ set(_irmv_install_executables_arg "\"${_irmv_install_executables_arg}\"")
 set(_irmv_install_directories_arg "\"${_irmv_install_directories_arg}\"")
 install(
   CODE "
-set(_irmv_libdir \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}\")
+# file(INSTALL) applies $ENV{DESTDIR} to a logical destination by itself, but
+# RPATH_SET and RPATH_CHECK read files that are already on disk. Those reads
+# must use the physical staged path, or a full DESTDIR install would inspect
+# \$ENV{DESTDIR}-less paths that this install never wrote. The two names are
+# kept apart instead of being joined twice.
+if(IS_ABSOLUTE \"${CMAKE_INSTALL_LIBDIR}\")
+  set(_irmv_libdir \"${CMAKE_INSTALL_LIBDIR}\")
+  set(_irmv_libdir_staged \"\$ENV{DESTDIR}${CMAKE_INSTALL_LIBDIR}\")
+else()
+  set(_irmv_libdir \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}\")
+  set(_irmv_libdir_staged
+      \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}\")
+endif()
+if(IS_ABSOLUTE \"${CMAKE_INSTALL_BINDIR}\")
+  set(_irmv_bindir_staged \"\$ENV{DESTDIR}${CMAKE_INSTALL_BINDIR}\")
+else()
+  set(_irmv_bindir_staged
+      \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}\")
+endif()
 foreach(_irmv_bundled IN ITEMS libyis_imu_driver.so libserial.so)
-  if(EXISTS \"\${_irmv_libdir}/\${_irmv_bundled}\")
-    file(RPATH_SET FILE \"\${_irmv_libdir}/\${_irmv_bundled}\"
-         NEW_RPATH \"\\$ORIGIN\")
+  if(EXISTS \"\${_irmv_libdir_staged}/\${_irmv_bundled}\")
+    file(RPATH_SET FILE \"\${_irmv_libdir_staged}/\${_irmv_bundled}\"
+         NEW_RPATH \"\$ORIGIN\")
   endif()
 endforeach()
 file(
@@ -284,21 +352,21 @@ endforeach()
 # of producing a tree that only works next to the source it was built from.
 file(
   RPATH_CHECK
-  FILE \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/robot_runtime\"
+  FILE \"\${_irmv_bindir_staged}/robot_runtime\"
   RPATH \"\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}\"
 )
-if(EXISTS \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/irmv_maintenance\")
+if(EXISTS \"\${_irmv_bindir_staged}/irmv_maintenance\")
   file(
     RPATH_CHECK
-    FILE \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/irmv_maintenance\"
+    FILE \"\${_irmv_bindir_staged}/irmv_maintenance\"
     RPATH \"\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}\"
   )
 endif()
 foreach(_irmv_optional_binary IN ITEMS application external_producer verify_policy_sample)
-  if(EXISTS \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/\${_irmv_optional_binary}\")
+  if(EXISTS \"\${_irmv_bindir_staged}/\${_irmv_optional_binary}\")
     file(
       RPATH_CHECK
-      FILE \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/\${_irmv_optional_binary}\"
+      FILE \"\${_irmv_bindir_staged}/\${_irmv_optional_binary}\"
       RPATH \"\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}\"
     )
   endif()

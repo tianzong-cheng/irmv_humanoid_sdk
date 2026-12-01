@@ -2,6 +2,7 @@
 """Process level contract of the standalone fake application (application).
 
 Usage: application_cli_test.py <application> <robot_runtime> <source directory>
+                                  <simulation_normalize>
 
 The application is the supervising upper process: it owns the terminal, drives
 the frozen protocol through ClientTransport/RobotClient/BehaviorFsm, and never
@@ -30,7 +31,9 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
-from config_layers import write_deployment  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support" / "simulation"))
+from config_layers import write_deployment, write_robot  # noqa: E402
+from launch_fixture import prepare  # noqa: E402
 
 # 1..19, derived from the process id: a band of its own, and one that is below
 # the band the runtime CLI test and application_client_test share
@@ -54,6 +57,7 @@ STOP_BOUND_S = 4.0
 STATUS_LINES_AFTER_EXIT = 2
 
 FAILURES = []
+SIMULATION_NORMALIZE_BINARY = None
 
 
 def check(condition, message):
@@ -333,6 +337,69 @@ def build_workspace(source_dir):
         ),
         "utf-8",
     )
+    # A Real configuration with a local policy whose file does not exist and a
+    # DDS interface that cannot start the transport. The model is loaded before
+    # the transport, so the missing file must be the reported startup error.
+    fixture = source_dir / "tests/support/hardware"
+    real_run = json.loads((fixture / "real_two_joint.json").read_text("utf-8"))
+    real_instance = json.loads(
+        (fixture / "real_two_joint.instance.json").read_text("utf-8")
+    )
+    real_model = json.loads((fixture / "real_two_joint.model.json").read_text("utf-8"))
+    real_run.pop("_comment", None)
+    real_run["runtime"]["imu_required"] = True
+    real_run["dds"]["domain"] = CONFIG_DOMAIN
+    real_run["dds"]["interface"] = "irmv-no-such-interface"
+    real_run["telemetry"]["directory"] = str(workspace / "logs")
+    real_run["application"]["policy"]["model_path"] = str(
+        workspace / "missing-policy.onnx"
+    )
+    real_model["imu"] = {"baudrate": 921600}
+    real_instance["imu"] = {"hardware_id": "USB VID:PID=0483:5740 SNR=399037573137"}
+    write_robot(workspace / "policy-order.json", real_run, real_model, real_instance)
+
+    # A Sim run with a policy period that is not a multiple of the control
+    # period and a DDS interface that cannot start. The period must be named
+    # before the transport exists, so this fails on the policy input instead of
+    # the interface.
+    sim_dir = workspace / "sim-period-order"
+    sim_dir.mkdir()
+    sim_config = prepare(source_dir, workspace, sim_dir)
+    sim_document = json.loads(Path(sim_config).read_text("utf-8"))
+    sim_document["runtime"]["control_hz"] = 125
+    sim_document["runtime"]["boot"]["minimum_frequency_hz"] = 100
+    sim_document["runtime"]["recovery"]["minimum_frequency_hz"] = 100
+    sim_document["application"]["supervision"].update(
+        target_period_us=8000, heartbeat_period_us=40000, request_retry_us=40000
+    )
+    sim_document["telemetry"]["recorder"]["sample_hz"] = 125
+    sim_document["dds"]["interface"] = "irmv-no-such-interface"
+    sim_document["dds"]["domain"] = CONFIG_DOMAIN
+    Path(sim_config).write_text(json.dumps(sim_document), encoding="utf-8")
+    # The application's simulation bootstrap is keyed by the normalized SDK
+    # identities. The normalize tool is the same loader the application uses,
+    # so the fixture reaches the policy check instead of failing on its own
+    # bootstrap.
+    sim_socket = sim_dir / "run"
+    sim_socket.mkdir()
+    sim_socket.chmod(0o700)
+    normalized = json.loads(
+        subprocess.check_output(
+            [str(SIMULATION_NORMALIZE_BINARY), str(sim_config)], text=True
+        )
+    )
+    bootstrap = {
+        "run_id": "12" * 16,
+        "runtime_id": "34" * 16,
+        "config_digest": normalized["config_digest"],
+        "application_digest": normalized["application_digest"],
+        "engine_digest": normalized["engine_digest"],
+        "physics_dt_us": normalized["physics_dt_us"],
+        "control_dt_us": normalized["control_dt_us"],
+        "phase_timeout_us": normalized["phase_timeout_us"],
+    }
+    (sim_socket / "bootstrap.json").write_text(json.dumps(bootstrap), encoding="utf-8")
+    (sim_socket / "bootstrap.json").chmod(0o600)
     return workspace
 
 
@@ -378,6 +445,23 @@ def test_startup_rejections(workspace):
             ["--config", str(workspace / "malformed.json")],
             1,
             "invalid JSON",
+        ),
+        # The model is checked before the transport exists, so a DDS interface
+        # that cannot start must not mask the missing local policy file.
+        (
+            "local policy before transport",
+            ["--config", str(workspace / "policy-order.json")],
+            1,
+            "missing-policy.onnx",
+        ),
+        (
+            "simulation policy period before transport",
+            [
+                "--config",
+                str(workspace / "sim-period-order" / "run with spaces.json"),
+            ],
+            1,
+            "must be a positive multiple of the control period",
         ),
         (
             "unknown argument",
@@ -922,20 +1006,28 @@ def main():
     global APPLICATION_BINARY
     global RUNTIME_BINARY
     global SOURCE_DIR
-    if len(sys.argv) != 4:
+    global SIMULATION_NORMALIZE_BINARY
+    if len(sys.argv) != 5:
         print(
             "usage: application_cli_test.py <application> <robot_runtime> "
-            "<source directory>"
+            "<source directory> <simulation_normalize>"
         )
         return 2
     APPLICATION_BINARY = Path(sys.argv[1]).resolve()
     RUNTIME_BINARY = Path(sys.argv[2]).resolve()
     SOURCE_DIR = Path(sys.argv[3]).resolve()
+    SIMULATION_NORMALIZE_BINARY = Path(sys.argv[4]).resolve()
     if not APPLICATION_BINARY.is_file():
         print("FAIL: application binary %s does not exist" % APPLICATION_BINARY)
         return 1
     if not RUNTIME_BINARY.is_file():
         print("FAIL: robot_runtime binary %s does not exist" % RUNTIME_BINARY)
+        return 1
+    if not SIMULATION_NORMALIZE_BINARY.is_file():
+        print(
+            "FAIL: simulation_normalize binary %s does not exist"
+            % SIMULATION_NORMALIZE_BINARY
+        )
         return 1
 
     print(

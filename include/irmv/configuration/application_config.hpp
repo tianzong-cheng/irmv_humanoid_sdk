@@ -175,6 +175,16 @@ void ValidateSimulationPolicy(const ApplicationConfig &config,
                               const std::string &source,
                               protocol::TimeUs policy_period_us);
 
+// The effective locomotion source decides whether this process runs the local
+// policy, not the mere presence of `application.policy.model_path`: with an
+// explicit none/external source a Real deployment may carry a model for later
+// use without running it. When the effective source is local and a model is
+// configured, the projected-gravity and base-angular-velocity observations are
+// built from IMU feedback, so `runtime.imu_required=false` is refused before
+// the model loads.
+void ValidateRealLocomotionImu(const ApplicationConfig &config,
+                               const std::string &source);
+
 // Parses the runtime section through LoadConfig and validates `application` and
 // `input` from the same document. Configuration errors carry the JSON field
 // path in ConfigError.

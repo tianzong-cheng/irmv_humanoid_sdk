@@ -28,6 +28,43 @@ def check(condition, message):
     return condition
 
 
+def heartbeat_lines(output):
+    return [line for line in output.splitlines() if "drive_mode_" in line]
+
+
+def log_field(line, name):
+    marker = " " + name + '="'
+    start = line.find(marker)
+    if start < 0:
+        return None
+    start += len(marker)
+    end = line.find('"', start)
+    return line[start:end] if end >= 0 else None
+
+
+def wait_until(predicate, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return predicate()
+
+
+def heartbeat_joints(output, kind):
+    return {
+        log_field(line, "joint") for line in heartbeat_lines(output) if kind in line
+    }
+
+
+def receive_stamp_is_before_tick(line):
+    stamp = log_field(line, "rx_stamp_us")
+    try:
+        return stamp is not None and int(stamp) < int(line.split()[1])
+    except (IndexError, TypeError, ValueError):
+        return False
+
+
 class Runtime:
     def __init__(self, helper, config, workspace, script, arm=True):
         environment = dict(os.environ)
@@ -140,31 +177,206 @@ def main() -> int:
             ("driver-error", config, "DriverError", None),
             ("overspeed", config, "JointVelocityExceeded", None),
             ("imu-missing", imu_config, "ImuInvalid", None),
+            ("heartbeat", config, None, None),
+            ("heartbeat-stale", config, "FeedbackInvalid", None),
         ]
+        expected_heartbeat = {
+            "test_left": ("can0", "1"),
+            "test_right": ("can1", "7"),
+        }
         for script, case_config, fault, _ in cases:
             runtime = Runtime(helper, case_config, workspace, script)
-            if fault is None:
-                time.sleep(2.5)
-                output = runtime.output()
-                check("Fault" not in output, f"{script}: unexpected fault\n{output}")
-                check(
-                    "runtime started" in output, f"{script}: the runtime did not start"
-                )
-                status = runtime.stop()
-                check(
-                    status == 0,
-                    f"{script}: clean stop returned {status}\n{runtime.output()}",
-                )
-            else:
-                check(
-                    runtime.wait_for('state="Fault"', timeout=12),
-                    f"{script}: no Fault state\n{runtime.output()}",
-                )
-                check(
-                    runtime.wait_for(fault, timeout=5) or fault in runtime.output(),
-                    f"{script}: missing fault reason {fault}\n{runtime.output()}",
-                )
-                runtime.stop()
+            try:
+                if fault is None:
+                    time.sleep(2.5)
+                    output = runtime.output()
+                    check(
+                        "Fault" not in output, f"{script}: unexpected fault\n{output}"
+                    )
+                    check(
+                        "runtime started" in output,
+                        f"{script}: the runtime did not start",
+                    )
+                    if script == "heartbeat":
+                        check(
+                            wait_until(
+                                lambda: (
+                                    set(expected_heartbeat)
+                                    <= heartbeat_joints(
+                                        runtime.output(), "drive_mode_changed"
+                                    )
+                                ),
+                                timeout=5,
+                            ),
+                            "heartbeat: the two transition records did not "
+                            "appear\n" + runtime.output(),
+                        )
+                    # Check exact final counts only after the reader has
+                    # consumed the stopped process's remaining output.
+                    status = runtime.stop()
+                    runtime.reader.join(timeout=5)
+                    output = runtime.output()
+                    if script == "heartbeat":
+                        lines = heartbeat_lines(output)
+                        observed = [
+                            line for line in lines if "drive_mode_observed" in line
+                        ]
+                        changed = [
+                            line for line in lines if "drive_mode_changed" in line
+                        ]
+                        check(
+                            len(observed) == len(expected_heartbeat),
+                            "heartbeat: expected one first observation per joint\n"
+                            + output,
+                        )
+                        check(
+                            len(changed) == len(expected_heartbeat),
+                            "heartbeat: expected one Mode change per joint and no "
+                            "duplicate\n" + output,
+                        )
+                        for joint, (bus, motor) in expected_heartbeat.items():
+                            first = [
+                                line
+                                for line in observed
+                                if log_field(line, "joint") == joint
+                            ]
+                            transition = [
+                                line
+                                for line in changed
+                                if log_field(line, "joint") == joint
+                            ]
+                            check(
+                                len(first) == 1,
+                                f"heartbeat: {joint} did not have exactly one "
+                                "first observation\n" + output,
+                            )
+                            check(
+                                len(transition) == 1,
+                                f"heartbeat: {joint} did not have exactly one "
+                                "Mode change\n" + output,
+                            )
+                            if first:
+                                check(
+                                    log_field(first[0], "bus") == bus
+                                    and log_field(first[0], "motor_id") == motor,
+                                    f"heartbeat: {joint} first observation does "
+                                    "not name its physical actuator\n" + output,
+                                )
+                            if transition:
+                                check(
+                                    log_field(transition[0], "bus") == bus
+                                    and log_field(transition[0], "motor_id") == motor,
+                                    f"heartbeat: {joint} change does not name its "
+                                    "physical actuator\n" + output,
+                                )
+                                check(
+                                    log_field(transition[0], "mode") == "2"
+                                    and log_field(transition[0], "previous_mode")
+                                    == "3",
+                                    f"heartbeat: {joint} change does not name both "
+                                    "Modes\n" + output,
+                                )
+                        check(
+                            all(log_field(line, "fresh") == "true" for line in lines),
+                            "heartbeat: a fresh snapshot was not logged fresh\n"
+                            + output,
+                        )
+                        check(
+                            all(log_field(line, "rx_stamp_us") for line in lines),
+                            "heartbeat: the original receive stamp is missing\n"
+                            + output,
+                        )
+                        check(
+                            all(receive_stamp_is_before_tick(line) for line in lines),
+                            "heartbeat: the receive stamp was replaced by the tick "
+                            "clock\n" + output,
+                        )
+                        check(
+                            all(log_field(line, "age_us") for line in lines),
+                            "heartbeat: the sample age is missing\n" + output,
+                        )
+                        check(
+                            not any(
+                                "drive_mode_observed" in line
+                                and log_field(line, "mode") == "2"
+                                for line in lines
+                            ),
+                            "heartbeat: a repeated Mode was reported again\n" + output,
+                        )
+                    check(
+                        status == 0,
+                        f"{script}: clean stop returned {status}\n{runtime.output()}",
+                    )
+                else:
+                    check(
+                        runtime.wait_for('state="Fault"', timeout=12),
+                        f"{script}: no Fault state\n{runtime.output()}",
+                    )
+                    check(
+                        runtime.wait_for(fault, timeout=5) or fault in runtime.output(),
+                        f"{script}: missing fault reason {fault}\n" + runtime.output(),
+                    )
+                    if script == "heartbeat-stale":
+                        check(
+                            wait_until(
+                                lambda: (
+                                    set(expected_heartbeat)
+                                    <= heartbeat_joints(
+                                        runtime.output(), "drive_mode_observed"
+                                    )
+                                ),
+                                timeout=5,
+                            ),
+                            "heartbeat-stale: the two first observations did not "
+                            "appear\n" + runtime.output(),
+                        )
+                    # Stop and join before asserting the exact occurrence count.
+                    runtime.stop()
+                    runtime.reader.join(timeout=5)
+                    if script == "heartbeat-stale":
+                        output = runtime.output()
+                        lines = heartbeat_lines(output)
+                        check(
+                            len(lines) == len(expected_heartbeat),
+                            "heartbeat-stale: expected one first observation per "
+                            "joint and no duplicate\n" + output,
+                        )
+                        check(
+                            all(log_field(line, "fresh") == "false" for line in lines),
+                            "heartbeat-stale: the stale snapshot was not marked "
+                            "stale\n" + output,
+                        )
+                        check(
+                            all(log_field(line, "mode") == "1" for line in lines),
+                            "heartbeat-stale: the injected Mode is missing\n" + output,
+                        )
+                        check(
+                            all(receive_stamp_is_before_tick(line) for line in lines),
+                            "heartbeat-stale: the receive stamp was replaced by "
+                            "the tick clock\n" + output,
+                        )
+                        for joint, (bus, motor) in expected_heartbeat.items():
+                            records = [
+                                line
+                                for line in lines
+                                if log_field(line, "joint") == joint
+                            ]
+                            check(
+                                len(records) == 1,
+                                f"heartbeat-stale: {joint} did not have exactly "
+                                "one first observation\n" + output,
+                            )
+                            if records:
+                                check(
+                                    log_field(records[0], "bus") == bus
+                                    and log_field(records[0], "motor_id") == motor,
+                                    f"heartbeat-stale: {joint} does not name its "
+                                    "physical actuator\n" + output,
+                                )
+            finally:
+                if runtime.process.poll() is None:
+                    runtime.stop()
+                runtime.reader.join(timeout=5)
 
         # The real DDS handshake enters Tracking and a nonzero target reaches
         # the port. The closing stop sends a zero frame after it.

@@ -333,15 +333,24 @@ int main() {
           "USB VID:PID=0483:5740 SNR=399037573137");
   }
   {
-    // A substring id can select another serial device; only the complete USB
-    // identity with its serial number is accepted.
+    // Only the full Linux USB selector syntax is accepted. Device selection
+    // itself still depends on the pinned driver's matching behavior.
     Json imu = Deployment();
     imu["runtime"]["imu_required"] = true;
     Json model = HardwareModel();
     model["imu"] = {{"baudrate", 921600}};
     Json instance = RealInstance();
-    instance["imu"] = {{"hardware_id", "yis-0"}};
-    CHECK(ThrowsAt(imu, instance, model, "robot_instance.imu.hardware_id"));
+    for (const char *selector : {
+             "yis-0",
+             "VID:PID=0483:5740 SNR=399037573137",
+             "USB VID:PID=xyz SNR=399037573137",
+             "USB VID:PID=0483:5740 SNR=",
+             "USB VID:PID=0483:5740 SNR=399037573137 SNR=other",
+             "USB VID:PID=0483:5740 SNR=\t399037573137",
+         }) {
+      instance["imu"] = {{"hardware_id", selector}};
+      CHECK(ThrowsAt(imu, instance, model, "robot_instance.imu.hardware_id"));
+    }
   }
   {
     Json model = HardwareModel();

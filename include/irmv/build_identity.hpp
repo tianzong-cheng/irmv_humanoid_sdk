@@ -13,15 +13,13 @@ inline constexpr std::string_view kUnknownSdkGitSha{"unknown"};
 
 std::string_view SdkGitSha() noexcept;
 
-// True only when the generated identity proves the source tree was clean
-// (`git status --porcelain --untracked-files=no` was empty); false when it was
-// dirty, and unknown when Git or the repository was unavailable.
+// "FALSE" if the tracked source tree was clean, "TRUE" if it was dirty, or
+// "unknown" if Git or the repository was unavailable.
 std::string_view SdkBuildSourceDirty() noexcept;
 
-// A single JSON object with the build revision, source cleanliness, build type,
-// compiler, pinned dependency revisions and the vendor library digest. It is a
-// compile-time literal; callers parse it into their own metadata. A value the
-// build could not establish is the string "unknown".
+// The versioned JSON build manifest: revision, clean gate, build options and
+// dependency identities, including the verified hardware inputs for Real.
+// It is an embedded literal; callers can parse or print it without I/O.
 std::string_view SdkBuildManifestJson() noexcept;
 
 }  // namespace irmv

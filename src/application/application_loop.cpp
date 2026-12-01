@@ -644,6 +644,27 @@ int RunApplication(const ApplicationOptions &options,
     return load_error;
   }
 
+  // The source of this run is decided before the transport exists: what the
+  // operator asked for, or - with no explicit request - the local model this
+  // configuration carries. A deployment that configures no model therefore runs
+  // without a locomotion source, exactly as it did before this phase, instead
+  // of refusing to start. The effective source also decides whether the Real
+  // IMU requirement applies: a configuration may carry a model for a later
+  // run while this one explicitly selects none/external and never loads it.
+  const LocomotionSource source = options.locomotion_source.value_or(
+      config.policy.model_path.empty() ? LocomotionSource::None
+                                       : LocomotionSource::Local);
+  try {
+    configuration::ValidateRealLocomotionImu(
+        config,
+        source == LocomotionSource::Local
+            ? "local"
+            : (source == LocomotionSource::External ? "external" : "none"));
+  } catch (const std::exception &error) {
+    std::fprintf(stderr, "application: %s\n", error.what());
+    return kExitStartupError;
+  }
+
   // The transport is the first thing of this process that touches DDS, and
   // after this point every decision of the loop is a decision about a live
   // link.
@@ -662,6 +683,101 @@ int RunApplication(const ApplicationOptions &options,
       return kExitStartupError;
     }
   }
+
+  // The local policy source: its model, the gains its frames are sent with and
+  // the worker that runs it. Everything that could refuse the model is decided
+  // before the transport exists, so a deployment that cannot run its policy
+  // never depends on DDS success and never starts supervising a link.
+  std::shared_ptr<policy::OnnxModel> model;
+  std::unique_ptr<policy::InferenceWorker> worker;
+  policy::ResolvedGains gains;
+  if (source == LocomotionSource::Local) {
+    if (config.policy.model_path.empty()) {
+      std::fprintf(stderr,
+                   "application: the local locomotion source needs "
+                   "application.policy.model_path\n");
+      return kExitStartupError;
+    }
+    try {
+      model = policy::OnnxModel::Load(config.policy.model_path,
+                                      config.joint_names());
+      if (config.runtime.deployment == "real") {
+        // A Real run needs the artifact's provenance before it may command
+        // hardware; a Fake/Sim run exercises the same model without it.
+        policy::RequireRealPolicyProvenance(model->contract().source);
+      }
+    } catch (const std::exception &error) {
+      std::fprintf(stderr, "application: %s\n", error.what());
+      return kExitStartupError;
+    }
+    if (!policy::CoversEveryJoint(model->contract(), config.joint_count())) {
+      std::fprintf(stderr,
+                   "application: the policy commands %zu joints but the "
+                   "deployment has %zu\n",
+                   model->contract().action.joints.size(),
+                   config.joint_count());
+      return kExitStartupError;
+    }
+    if (model->contract().policy_period_us >
+        config.policy.inference_timeout_us) {
+      // The deadline has to leave room for at least one policy step, or every
+      // step of the model would be latched as a failure before it could finish.
+      std::fprintf(
+          stderr,
+          "application: application.policy.inference_timeout_us (%llu) "
+          "is below the model's policy period (%llu)\n",
+          static_cast<unsigned long long>(config.policy.inference_timeout_us),
+          static_cast<unsigned long long>(model->contract().policy_period_us));
+      return kExitStartupError;
+    }
+    if (!policy::ResolveGains(model->contract(), model->mapping(),
+                              config.joint_names(), config.policy,
+                              model->sha256(), &gains)) {
+      std::fprintf(stderr,
+                   "application: the model's gains cannot be applied to this "
+                   "deployment\n");
+      return kExitStartupError;
+    }
+    worker = std::make_unique<policy::InferenceWorker>(
+        model, simulation_clock != nullptr);
+    std::printf(
+        "[application] policy=%s sha256=%s joints=%zu period_us=%llu "
+        "timeout_us=%llu overrides=%u\n",
+        config.policy.model_path.c_str(), model->sha256().c_str(),
+        model->contract().action.joints.size(),
+        static_cast<unsigned long long>(model->contract().policy_period_us),
+        static_cast<unsigned long long>(config.policy.inference_timeout_us),
+        gains.override_count);
+    for (std::uint32_t index = 0; index < gains.override_count; ++index) {
+      const policy::GainOverride &record = gains.overrides[index];
+      std::printf(
+          "[application] override joint=%.*s kp=%s %.6f->%.6f "
+          "kd=%s %.6f->%.6f\n",
+          static_cast<int>(record.joint.View().size()),
+          record.joint.View().data(), record.kp_overridden ? "yes" : "no",
+          record.model_kp, record.applied_kp,
+          record.kd_overridden ? "yes" : "no", record.model_kd,
+          record.applied_kd);
+    }
+    std::fflush(stdout);
+  }
+  // A simulation policy is checked before DDS exists: its source and period
+  // are properties of the loaded model and the configured clock, not of a live
+  // link. A rejected run therefore names the offending input even when the DDS
+  // interface it was also given cannot start.
+  if (simulation_clock) {
+    try {
+      configuration::ValidateSimulationPolicy(
+          config,
+          source == LocomotionSource::Local
+              ? "local"
+              : (source == LocomotionSource::External ? "external" : "none"),
+          model ? model->contract().policy_period_us : 0);
+    } catch (const std::exception &error) {
+      std::fprintf(stderr, "application: %s\n", error.what());
+      return kExitStartupError;
+    }
+  }
   transport::ClientTransport transport(config);
   std::unique_ptr<simulation::ApplicationDriver> simulation_driver;
   if (simulation_clock) {
@@ -669,6 +785,39 @@ int RunApplication(const ApplicationOptions &options,
       return kExitStartupError;
     simulation_driver = std::make_unique<simulation::ApplicationDriver>(
         *simulation_config, *simulation_clock, transport);
+    try {
+      if (worker->ResponseFd() < 0)
+        throw std::runtime_error(
+            "simulation policy response signal unavailable");
+      // Warm the actual session under the startup host deadline before Hello.
+      // The worker runs on its own thread and the configured simulation
+      // endpoints already exist, so this wait needs no started DDS link; only
+      // the coordinator handshake below waits for the transport.
+      policy::PolicyRequest warmup;
+      warmup.observation.count = model->contract().observation.dimension;
+      worker->Submit(warmup);
+      policy::PolicyResponse warmed;
+      const auto end = simulation::DriverHostUs() +
+                       config.runtime.simulation->host_startup_timeout_us;
+      while (!worker->TryTake(&warmed)) {
+        if (worker->ResponseWakeFailed())
+          throw std::runtime_error("simulation policy response wake failed");
+        const auto now = simulation::DriverHostUs();
+        if (stop_requested.load() || now >= end)
+          throw std::runtime_error(
+              "simulation model warmup cancelled or timed out");
+        // Startup has no input read of its own: the wait stays bounded to the
+        // host slice and does not park on a descriptor it would not drain.
+        WaitSimulationProgress(simulation_driver.get(), worker.get(), -1, -1,
+                               std::min(end - now, kHostWakeSliceUs));
+      }
+      if (!warmed.ok)
+        throw std::runtime_error("simulation model warmup failed");
+    } catch (const std::exception &error) {
+      std::fprintf(stderr, "application: simulation policy/startup: %s\n",
+                   error.what());
+      return kExitStartupError;
+    }
   }
   try {
     transport.Start();
@@ -681,20 +830,6 @@ int RunApplication(const ApplicationOptions &options,
   // The identity, the client, the behaviour and the input router, in that
   // order: the client is the only writer of the protocol, the behaviour is the
   // only decision maker, and the router is the only reader of the keyboard.
-  //
-  // The source of this run is decided before the behaviour exists: what the
-  // operator asked for, or - with no explicit request - the local model this
-  // configuration carries. A deployment that configures no model therefore runs
-  // without a locomotion source, exactly as it did before this phase, instead
-  // of refusing to start.
-  const LocomotionSource source = options.locomotion_source.value_or(
-      config.policy.model_path.empty() ? LocomotionSource::None
-                                       : LocomotionSource::Local);
-  if (simulation_driver && source == LocomotionSource::External) {
-    std::fprintf(stderr,
-                 "application: external simulation source is unsupported\n");
-    return kExitStartupError;
-  }
   StageSink sink(transport, simulation_driver.get());
   RobotClient client(sink, config, MakeSupervisorId());
   BehaviorFsm fsm(config, client, source);
@@ -726,112 +861,10 @@ int RunApplication(const ApplicationOptions &options,
     return router.velocity_intent();
   };
 
-  // The local policy source: its model, the gains its frames are sent with and
-  // the worker that runs it. Everything that could refuse the model is decided
-  // here, before the supervision loop exists, so a deployment that cannot run
-  // its policy never starts supervising a link.
-  std::shared_ptr<policy::OnnxModel> model;
-  std::unique_ptr<policy::InferenceWorker> worker;
-  policy::ResolvedGains gains;
-  if (source == LocomotionSource::Local) {
-    if (config.policy.model_path.empty()) {
-      std::fprintf(stderr,
-                   "application: the local locomotion source needs "
-                   "application.policy.model_path\n");
-      transport.Stop();
-      return kExitStartupError;
-    }
-    try {
-      model = policy::OnnxModel::Load(config.policy.model_path,
-                                      config.joint_names());
-    } catch (const std::exception &error) {
-      std::fprintf(stderr, "application: %s\n", error.what());
-      transport.Stop();
-      return kExitStartupError;
-    }
-    if (!policy::CoversEveryJoint(model->contract(), config.joint_count())) {
-      std::fprintf(stderr,
-                   "application: the policy commands %zu joints but the "
-                   "deployment has %zu\n",
-                   model->contract().action.joints.size(),
-                   config.joint_count());
-      transport.Stop();
-      return kExitStartupError;
-    }
-    if (model->contract().policy_period_us >
-        config.policy.inference_timeout_us) {
-      // The deadline has to leave room for at least one policy step, or every
-      // step of the model would be latched as a failure before it could finish.
-      std::fprintf(
-          stderr,
-          "application: application.policy.inference_timeout_us (%llu) "
-          "is below the model's policy period (%llu)\n",
-          static_cast<unsigned long long>(config.policy.inference_timeout_us),
-          static_cast<unsigned long long>(model->contract().policy_period_us));
-      transport.Stop();
-      return kExitStartupError;
-    }
-    if (!policy::ResolveGains(model->contract(), model->mapping(),
-                              config.joint_names(), config.policy,
-                              model->sha256(), &gains)) {
-      std::fprintf(stderr,
-                   "application: the model's gains cannot be applied to this "
-                   "deployment\n");
-      transport.Stop();
-      return kExitStartupError;
-    }
-    worker = std::make_unique<policy::InferenceWorker>(
-        model, simulation_driver != nullptr);
-    std::printf(
-        "[application] policy=%s sha256=%s joints=%zu period_us=%llu "
-        "timeout_us=%llu overrides=%u\n",
-        config.policy.model_path.c_str(), model->sha256().c_str(),
-        model->contract().action.joints.size(),
-        static_cast<unsigned long long>(model->contract().policy_period_us),
-        static_cast<unsigned long long>(config.policy.inference_timeout_us),
-        gains.override_count);
-    for (std::uint32_t index = 0; index < gains.override_count; ++index) {
-      const policy::GainOverride &record = gains.overrides[index];
-      std::printf(
-          "[application] override joint=%.*s kp=%s %.6f->%.6f "
-          "kd=%s %.6f->%.6f\n",
-          static_cast<int>(record.joint.View().size()),
-          record.joint.View().data(), record.kp_overridden ? "yes" : "no",
-          record.model_kp, record.applied_kp,
-          record.kd_overridden ? "yes" : "no", record.model_kd,
-          record.applied_kd);
-    }
-    std::fflush(stdout);
-  }
+  // The coordinator handshake stays ordered after the warmed worker and the
+  // started transport; only the validation and warmup above moved ahead of DDS.
   if (simulation_driver) {
     try {
-      configuration::ValidateSimulationPolicy(
-          config, source == LocomotionSource::Local ? "local" : "none",
-          model ? model->contract().policy_period_us : 0);
-      if (worker->ResponseFd() < 0)
-        throw std::runtime_error(
-            "simulation policy response signal unavailable");
-      // Warm the actual session under the startup host deadline before Hello.
-      policy::PolicyRequest warmup;
-      warmup.observation.count = model->contract().observation.dimension;
-      worker->Submit(warmup);
-      policy::PolicyResponse warmed;
-      const auto end = simulation::DriverHostUs() +
-                       config.runtime.simulation->host_startup_timeout_us;
-      while (!worker->TryTake(&warmed)) {
-        if (worker->ResponseWakeFailed())
-          throw std::runtime_error("simulation policy response wake failed");
-        const auto now = simulation::DriverHostUs();
-        if (stop_requested.load() || now >= end)
-          throw std::runtime_error(
-              "simulation model warmup cancelled or timed out");
-        // Startup has no input read of its own: the wait stays bounded to the
-        // host slice and does not park on a descriptor it would not drain.
-        WaitSimulationProgress(simulation_driver.get(), worker.get(), -1, -1,
-                               std::min(end - now, kHostWakeSliceUs));
-      }
-      if (!warmed.ok)
-        throw std::runtime_error("simulation model warmup failed");
       simulation_driver->Start();
     } catch (const std::exception &error) {
       std::fprintf(stderr, "application: simulation policy/startup: %s\n",

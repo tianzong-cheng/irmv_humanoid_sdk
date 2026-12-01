@@ -14,6 +14,7 @@
 
 #include "irmv/application/application_loop.hpp"
 #include "irmv/application/locomotion_source.hpp"
+#include "irmv/build_identity.hpp"
 #include "irmv/configuration/config.hpp"
 
 namespace {
@@ -114,7 +115,8 @@ class TerminalGuard {
 constexpr std::string_view kUsageLine =
     "usage: application --config PATH [--domain N]"
     " [--locomotion-source local|external|none]"
-    " [--viewer-input-fd N]";
+    " [--viewer-input-fd N]\n"
+    "       application --build-manifest";
 
 std::string DomainRangeMessage(const std::string &value) {
   return "--domain must be between 0 and " +
@@ -247,6 +249,14 @@ CommandLine ParseCommandLine(int argc, char **argv) {
 }  // namespace
 
 int main(int argc, char **argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--build-manifest") {
+    const auto manifest = irmv::SdkBuildManifestJson();
+    if (std::printf("%.*s\n", static_cast<int>(manifest.size()),
+                    manifest.data()) < 0) {
+      return 1;
+    }
+    return std::fflush(stdout) == 0 ? 0 : 1;
+  }
   // The whole command line is validated before anything else: a rejected
   // invocation touches no terminal, no DDS entity and no device.
   const CommandLine command_line = ParseCommandLine(argc, argv);

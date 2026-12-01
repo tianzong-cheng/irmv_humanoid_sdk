@@ -550,6 +550,7 @@ if(IRMV_BUILD_MAINTENANCE)
   target_compile_features(irmv_maintenance PRIVATE cxx_std_17)
   target_link_libraries(irmv_maintenance
                         PRIVATE irmv_maintenance_commands irmv_hardware)
+  irmv_add_build_identity_gate(irmv_maintenance)
 endif()
 
 add_library(
@@ -846,6 +847,7 @@ target_link_libraries(
     nlohmann_json::nlohmann_json
     Threads::Threads
 )
+irmv_add_build_identity_gate(external_producer)
 
 # The training-side reference sample (§11.1, Task 9): the model the training
 # repository exported, and the state/command/observation/action/target it
@@ -1228,6 +1230,7 @@ target_link_libraries(
     irmv_build_identity
     nlohmann_json::nlohmann_json
 )
+irmv_add_build_identity_gate(robot_runtime)
 
 # The fake-scenario parser is part of the fixture contract: the optional IMU
 # vectors are exactly three finite numbers each, and they reach the injected
@@ -1319,6 +1322,7 @@ target_include_directories(
 target_link_libraries(
   verify_policy_sample PRIVATE irmv_policy nlohmann_json::nlohmann_json
 )
+irmv_add_build_identity_gate(verify_policy_sample)
 install(
   TARGETS verify_policy_sample RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
 )
@@ -1332,6 +1336,7 @@ target_include_directories(
 target_link_libraries(
   read_record PRIVATE irmv_telemetry nlohmann_json::nlohmann_json
 )
+irmv_add_build_identity_gate(read_record)
 
 # The read-only experiment web bridge: a JSONL stdin/stdout process that
 # answers catalog and metadata questions about one records root. It is a pure
@@ -1359,6 +1364,7 @@ target_include_directories(
   web_record_query PRIVATE "${PROJECT_SOURCE_DIR}/include"
 )
 target_link_libraries(web_record_query PRIVATE irmv_web)
+irmv_add_build_identity_gate(web_record_query)
 
 add_executable(web_record_query_test tests/unit/web_record_query_test.cpp)
 target_compile_features(web_record_query_test PRIVATE cxx_std_17)
@@ -1522,6 +1528,7 @@ target_link_libraries(
     # runtime process, which the build verifies afterwards with `ldd`.
     irmv_policy
 )
+irmv_add_build_identity_gate(application)
 
 add_test(
   NAME application_cli_test
@@ -1531,6 +1538,7 @@ add_test(
     "$<TARGET_FILE:application>"
     "$<TARGET_FILE:robot_runtime>"
     "${PROJECT_SOURCE_DIR}"
+    "$<TARGET_FILE:simulation_normalize>"
 )
 set_tests_properties(
   application_cli_test
@@ -1849,6 +1857,7 @@ endif()
 if(TARGET application)
   add_executable(simulation_normalize tools/simulation/normalize_main.cpp)
   target_link_libraries(simulation_normalize PRIVATE irmv_configuration nlohmann_json::nlohmann_json)
+  irmv_add_build_identity_gate(simulation_normalize)
   # The installed simulation package is a deployment choice, not a build-graph
   # change: a robot prefix leaves these files out while the tests above still
   # run against the build tree.

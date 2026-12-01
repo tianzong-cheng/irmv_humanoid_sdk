@@ -211,6 +211,10 @@ struct DeploymentContract {
 // order or normalizer.
 DeploymentContract ParseDeployment(std::string_view json);
 
+// Throws DeploymentError if a Real local policy lacks its training input
+// identities. This checks the metadata contract, not artifact signatures.
+void RequireRealPolicyProvenance(const SourceContract &source);
+
 // Where each element of the model's three ordered joint lists sits in the
 // deployment's canonical joint table. Every index is valid: a model joint the
 // table does not have is an error, not a zero.

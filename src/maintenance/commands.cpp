@@ -36,9 +36,10 @@ constexpr long long kMaxRateHz = 1'000;
 constexpr long long kMaxVerifyTimeoutMs = 60'000;
 constexpr double kMaxPositionToleranceRad = 0.5;
 constexpr double kMaxVelocityToleranceRadS = 5.0;
-// A closing zero frame is the only stop request this tool can submit. A
-// refusal is retried a bounded number of times before the disable; a single
-// accepted submission is still host evidence, never proof of physical state.
+// A closing zero frame is the only stop request this tool can submit. It is
+// submitted at most kZeroCleanupAttempts times in total (the first attempt
+// plus at most two retries) before the disable; a single accepted submission
+// is still host evidence, never proof of physical state.
 constexpr int kZeroCleanupAttempts = 3;
 
 std::atomic<bool> g_stop{false};
@@ -472,18 +473,31 @@ int LoadTest(const configuration::RuntimeConfig &config,
   const configuration::HardwareJointConfig &mapping = hardware.joints[target];
   port.Open(hardware);
 
+  // --duration-ms bounds when a new nonzero submission may start, measured
+  // from the completed open. The feedback preflight and the enable consume
+  // this budget instead of extending it, so a slow start cannot buy a longer
+  // window; it does not cap the elapsed time of a synchronous vendor call that
+  // has already started. A stop request is honored at the next check after
+  // such a call returns. Cleanup is still attempted under the lease; only
+  // nonzero load submissions are bounded by the window.
+  const auto load_deadline = std::chrono::steady_clock::now() +
+                             std::chrono::milliseconds(arguments.duration_ms);
+
   // Torque is sent only after the selected actuator has usable feedback: a
   // sample that is causal, fresh under the deployment timeout, connected,
   // valid, finite and driver-error-free. The wait bound is the deployment's
-  // own feedback timeout, not a new hardware guess.
+  // own feedback timeout, not a new hardware guess, and it can never outlive
+  // the load window.
   {
     const auto age_limit = config.timeouts.feedback_us;
-    const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::microseconds(static_cast<long long>(
-                              std::max<std::uint64_t>(age_limit, 1)));
+    const auto feedback_deadline =
+        std::chrono::steady_clock::now() +
+        std::chrono::microseconds(
+            static_cast<long long>(std::max<std::uint64_t>(age_limit, 1)));
+    const auto wait_deadline = std::min(feedback_deadline, load_deadline);
     bool ready = false;
     std::string problem;
-    while (!g_stop.load() && std::chrono::steady_clock::now() < deadline) {
+    while (!g_stop.load() && std::chrono::steady_clock::now() < wait_deadline) {
       const protocol::FeedbackSnapshot snapshot = port.ReadLatest();
       const std::uint64_t now_us = MonotonicUs();
       problem.clear();
@@ -514,6 +528,21 @@ int LoadTest(const configuration::RuntimeConfig &config,
       port.Close();
       return kExitFailure;
     }
+  }
+
+  // Do not start the load phase after the window is already gone or a stop
+  // was observed in the last preflight read: an enable followed immediately
+  // by a zero and disable would be a write with no useful window.
+  if (g_stop.load() || std::chrono::steady_clock::now() >= load_deadline) {
+    if (g_stop.load()) {
+      out << "motor-load-test: stopped before enabling; no torque was "
+             "written\n";
+    } else {
+      out << "motor-load-test: the load window expired while waiting for "
+             "feedback; no enable or torque was written\n";
+    }
+    port.Close();
+    return kExitFailure;
   }
 
   bool failure = false;
@@ -599,12 +628,11 @@ int LoadTest(const configuration::RuntimeConfig &config,
     }
     const auto period = std::chrono::microseconds(
         1'000'000 / std::max<std::uint32_t>(arguments.rate_hz, 1));
-    auto deadline = std::chrono::steady_clock::now();
-    const auto end =
-        deadline + std::chrono::milliseconds(arguments.duration_ms);
+    auto next_send = std::chrono::steady_clock::now();
     std::uint64_t sends = 0;
+    bool send_refused = false;
     std::string stop_reason;
-    while (!g_stop.load() && std::chrono::steady_clock::now() < end) {
+    while (!g_stop.load() && std::chrono::steady_clock::now() < load_deadline) {
       const protocol::FeedbackSnapshot snapshot = port.ReadLatest();
       if (g_stop.load()) {
         break;
@@ -624,18 +652,40 @@ int LoadTest(const configuration::RuntimeConfig &config,
         failure = true;
         break;
       }
+      // The read is a synchronous vendor call and may have blocked. Re-check
+      // both conditions immediately before the write: once the deadline or a
+      // stop request has been observed, no nonzero submission starts.
+      if (g_stop.load() || std::chrono::steady_clock::now() >= load_deadline) {
+        break;
+      }
       const hardware::WriteResult result = port.SendTorque(output);
       if (!result.accepted) {
         out << "motor-load-test: send refused (0x" << std::hex
             << result.error_code << std::dec
             << "); a partial submission is not accepted by the port contract, "
                "but the physical state is unconfirmed\n";
+        send_refused = true;
         failure = true;
         break;
       }
       ++sends;
-      deadline += period;
-      std::this_thread::sleep_until(deadline);
+      // Count the period from the later of the intended and the actual send
+      // instant. A delayed iteration is not repaid as a catch-up burst, and
+      // the last accepted frame is held until the window expires rather than
+      // submitting cleanup as soon as no full period remains.
+      const auto sent_at = std::chrono::steady_clock::now();
+      next_send = std::max(next_send + period, sent_at + period);
+      const auto wait_until = std::min(next_send, load_deadline);
+      // The send is synchronous and may have blocked, and the next pace point
+      // can be far away. Re-check the stop flag before waiting and bound each
+      // sleep slice to the maintenance poll cadence, so a stop that arrived
+      // while the send was in flight is not turned into a long sleep. The loop
+      // top, not this wait, decides whether another submission starts.
+      while (!g_stop.load() && std::chrono::steady_clock::now() < wait_until) {
+        const auto slice =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
+        std::this_thread::sleep_until(std::min(slice, wait_until));
+      }
     }
     if (g_stop.load()) {
       out << "motor-load-test: stopped by signal after " << sends
@@ -645,6 +695,17 @@ int LoadTest(const configuration::RuntimeConfig &config,
           << " torque frame(s)\n";
     }
     out << "motor-load-test: " << sends << " load frame(s) accepted\n";
+    // A completed load needs at least one accepted nonzero frame. A window
+    // consumed by the preflight or a slow enable is not a successful test;
+    // cleanup still runs first. A stop after an accepted frame keeps its
+    // existing exit semantics.
+    if (sends == 0) {
+      failure = true;
+      if (!g_stop.load() && stop_reason.empty() && !send_refused) {
+        out << "motor-load-test: the load window ended before a load frame "
+               "was accepted\n";
+      }
+    }
     if (!FinishLoad()) {
       failure = true;
     }

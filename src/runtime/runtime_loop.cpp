@@ -1048,18 +1048,22 @@ void LogTickEvents(telemetry::Logger &logger, const ExecutionFsm &fsm,
   }
 }
 
-// Logs the drive Mode transitions the backend reported through feedback. The
-// first observation and every later change are one line each; an unchanged
-// Mode is silent. Mode is the drive's own state-machine value, not a host
-// enable acknowledgement.
+// Attempts an Info record for the drive Mode transitions the backend sampled in
+// this tick's feedback. The first observation and every later change are one
+// attempt each; repeating a snapshot with the same Mode is silent. Each record
+// names the physical CAN mapping, the original frame receive stamp and whether
+// that stamp was fresh at the tick. Mode is the drive's own state-machine
+// value, not a host enable acknowledgement; no wire field carries it. The
+// configured log level or a full queue can drop the attempt, and that costs a
+// diagnostic, never the tick. The collector allocates nothing and never blocks.
 void LogHeartbeatModeChanges(telemetry::Logger &logger,
                              const configuration::RuntimeConfig &config,
                              const TickResult &result,
                              HeartbeatModeState *state) {
   HeartbeatModeChange changes[protocol::kMaxJoints];
-  const std::size_t count =
-      CollectHeartbeatModeChanges(result.state.feedback, config.joint_count(),
-                                  state, changes, protocol::kMaxJoints);
+  const std::size_t count = CollectHeartbeatModeChanges(
+      result.state.feedback, config.joint_count(), result.state.stamp_us,
+      config.timeouts.feedback_us, state, changes, protocol::kMaxJoints);
   for (std::size_t index = 0; index < count; ++index) {
     const HeartbeatModeChange &change = changes[index];
     LogRecord record(
@@ -1070,10 +1074,24 @@ void LogHeartbeatModeChanges(telemetry::Logger &logger,
     if (change.joint < config.joint_names.size()) {
       record.Field("joint", config.joint_names[change.joint]);
     }
+    // The logical slot is not the CAN address: on Real a PR slot belongs to a
+    // physical AB actuator, and this is the mapping that actuator used.
+    if (config.hardware && change.joint < config.hardware->joints.size()) {
+      const configuration::HardwareJointConfig &mapping =
+          config.hardware->joints[change.joint];
+      record.Field("bus", mapping.bus);
+      record.UintField("motor_id", mapping.motor_id);
+    }
     record.UintField("mode", change.current);
     if (change.had_previous) {
       record.UintField("previous_mode", change.previous);
     }
+    record.UintField("rx_stamp_us", change.rx_stamp_us);
+    if (change.rx_stamp_us != 0 &&
+        change.rx_stamp_us <= result.state.stamp_us) {
+      record.UintField("age_us", change.sample_age_us);
+    }
+    record.Field("fresh", change.fresh ? "true" : "false");
     logger.TryLog(record.event());
   }
 }
@@ -1805,7 +1823,8 @@ protocol::TimeUs MonotonicUs() {
 
 const char *UsageLine() {
   return "usage: robot_runtime --config PATH [--domain N] [--arm-real] "
-         "[--fake-scenario PATH] [--output-trace PATH]";
+         "[--fake-scenario PATH] [--output-trace PATH]\n"
+         "       robot_runtime --build-manifest";
 }
 
 CommandLine ParseCommandLine(int argc, char **argv) {

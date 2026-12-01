@@ -183,7 +183,8 @@
         "hardware_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 128
+          "maxLength": 128,
+          "pattern": "^USB VID:PID=[0-9a-f]{4}:[0-9a-f]{4} SNR=[!-~]+(?![\\s\\S])"
         }
       }
     }

@@ -1,5 +1,6 @@
 #include "irmv/policy/deployment.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -542,6 +543,12 @@ NormalizerContract ParseNormalizer(const json &value, const std::string &path,
   return normalizer;
 }
 
+bool IsLowerHex(std::string_view text) {
+  return std::all_of(text.begin(), text.end(), [](const char byte) {
+    return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f');
+  });
+}
+
 // Optional text of the provenance block: present as a string, explicitly null,
 // or - never - absent.
 std::optional<std::string> ParseOptionalText(const json &object,
@@ -555,19 +562,9 @@ std::optional<std::string> ParseOptionalText(const json &object,
   const std::string field_path = Join(path, name);
   std::string text = digest ? Text(value, field_path, 64)
                             : Text(value, field_path, kMaxTextBytes);
-  if (digest) {
-    if (text.size() != 64) {
-      Fail(field_path,
-           "expected a 64 character lower-case hexadecimal"
-           " SHA-256 digest");
-    }
-    for (const char byte : text) {
-      const bool hex =
-          (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f');
-      if (!hex) {
-        Fail(field_path, "expected a lower-case hexadecimal SHA-256 digest");
-      }
-    }
+  if (digest && (text.size() != 64 || !IsLowerHex(text))) {
+    Fail(field_path,
+         "expected a 64 character lower-case hexadecimal SHA-256 digest");
   }
   return text;
 }
@@ -755,6 +752,24 @@ DeploymentContract ParseDeployment(std::string_view json_text) {
              " action joints of the contract");
   }
   return contract;
+}
+
+void RequireRealPolicyProvenance(const SourceContract &source) {
+  if (!source.checkpoint_sha256) {
+    Fail("source.checkpoint_sha256", "required for a Real local policy");
+  }
+  if (!source.env_config_sha256) {
+    Fail("source.env_config_sha256", "required for a Real local policy");
+  }
+  if (!source.training_repo) {
+    Fail("source.training_repo", "required for a Real local policy");
+  }
+  const auto &commit = source.training_commit;
+  if (!commit || (commit->size() != 40 && commit->size() != 64) ||
+      !IsLowerHex(*commit)) {
+    Fail("source.training_commit",
+         "a full lowercase Git object ID is required for a Real local policy");
+  }
 }
 
 bool CoversEveryJoint(const DeploymentContract &contract,

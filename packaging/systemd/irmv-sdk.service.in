@@ -1,21 +1,36 @@
 [Unit]
-Description=IRMV humanoid SDK (runtime and supervising application)
+Description=IRMV humanoid SDK (terminal-driven runtime and supervising application)
 Documentation=file:@IRMV_DATADIR@/irmv/README.md
 After=network.target
 ConditionPathExists=@IRMV_SYSCONFDIR@/irmv/run.json
 
 [Service]
+# The application is driven by its controlling terminal: it puts that terminal
+# into raw mode, reads the operator keys from it, and leaves through its
+# ordered exit when the terminal reports EOF or when the operator presses the
+# exit key. It is therefore a supervised terminal session, not a daemon. The
+# unit is not enabled at boot, has no [Install] section, and is never restarted
+# automatically: a restart would reuse this ExecStart, so an armed drop-in would
+# start a new Real run without a fresh operator authorization. Start it
+# explicitly on a machine whose local console is available (see the packaging
+# README for the getty/tty conflict), or use a drop-in that supplies the input
+# channel this deployment actually has.
 Type=simple
+StandardInput=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
 User=irmv
 Group=irmv
 WorkingDirectory=@IRMV_STATEDIR@
 # The shipped unit is deliberately NOT armed for real motion. A Real run needs
-# the operator's per-run --arm-real authorization; put it in a drop-in that
-# replaces ExecStart, or start the bench/launch command directly. Do not bake
-# the flag into a unit that starts on boot.
+# the operator's per-run --arm-real authorization. Do not bake the flag into
+# this unit or into a persistent drop-in that replaces ExecStart: that would
+# retain the authorization for every later start. For a Real run, start an
+# explicitly authorized supervised command directly. Do not add a headless
+# arming path here.
 ExecStart=@IRMV_BINDIR@/irmv-sdk --config @IRMV_SYSCONFDIR@/irmv/run.json --stop-all
-Restart=on-failure
-RestartSec=2
+Restart=no
 TimeoutStopSec=30
 NoNewPrivileges=yes
 PrivateTmp=yes
@@ -25,6 +40,3 @@ StateDirectory=irmv
 # The device lease lives in /run/lock/irmv; tmpfiles.d/irmv.conf creates it with
 # the service user and mode 0700. ProtectSystem=full keeps /run writable.
 ReadWritePaths=/run/lock/irmv
-
-[Install]
-WantedBy=multi-user.target

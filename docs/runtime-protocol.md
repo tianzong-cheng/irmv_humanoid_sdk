@@ -265,11 +265,25 @@ without commanding drive output; no request returns it to control. Drive
 standby heartbeats report firmware mode, not electrical isolation.
 
 Across backends, runtime position and speed protection use measured joint
-feedback (`JointPositionExceeded` and `JointVelocityExceeded`). Finite tracking
-targets are not rejected or clamped merely for their magnitude. Tracking
-handoff continuity and torque limits still apply. The application can still
-use `target_velocity_limits` to bound initialization trajectories; it is not a
-runtime command rejection threshold.
+feedback (`JointPositionExceeded` and `JointVelocityExceeded`). Every accepted
+tracking frame is also bounded per joint: its position target must lie inside the
+configured position range, its target velocity may not exceed
+`target_velocity_limits`, its `kp`/`kd` may not be negative or exceed
+`runtime.safety.command_limits`, and its feed-forward torque may not exceed the
+configured `tau_ff` bound and `torque_limits`. A frame outside any bound is
+rejected as `InvalidCommand`; it is never clamped or partially applied. The
+torque the runtime computes for an accepted frame is still limited to
+`torque_limits` before it is sent.
+
+The continuity bounds (`runtime.continuity.{position,velocity,torque}_delta`)
+apply only when a `Tracking` context is authorized: the first frame is compared
+with the measured feedback and with the degraded output it replaces. They are
+not a continuous slew limit on later frames of the same context - the runtime
+does not invent a per-frame position or velocity ramp - so a streaming producer
+may move within its per-frame command bounds, while each tick's output remains
+bounded by `torque_limits`. The application's `target_velocity_limits` also
+bound initialization trajectories, and they are the same runtime command
+rejection threshold described above.
 
 ## Timeouts and fallbacks
 
@@ -454,6 +468,24 @@ runtime writes structured records to stderr and to a rotating local log file
 control ticks. Its own diagnostics - including the clean-shutdown summary - are
 written without waiting for a reader, so a jammed stderr pipe can cost a
 diagnostic but never the safe exit.
+
+On Real, a decoded drive heartbeat Mode is an internal diagnostic, not an
+`RobotState` or wire field and not an enable acknowledgement. Each tick compares
+the Mode sampled in that tick's feedback snapshot with the last Mode this process
+observed for the same physical actuator. The first sampled Mode and each later
+change attempt one INFO `drive_mode_observed` or `drive_mode_changed` record; an
+unchanged Mode, including a repeated snapshot, is silent. The configured log
+level or a full logger queue can drop the attempt, which costs a diagnostic and
+never the tick. Each attempt carries the logical slot and joint, the physical
+CAN `bus` and `motor_id` of the actuator that reported the Mode (the AB actuator
+when a parallel ankle is active in PR space), the decoded `mode`, the previous
+Mode when there is one, the original
+frame `rx_stamp_us`, its `age_us` when the stamp is causal, and
+`fresh: true|false` computed against
+`runtime.safety.timeouts.feedback_us` at that tick. A stale or future receive
+stamp is reported as stale, never dropped or relabelled as current. The
+diagnostic allocates nothing and never blocks the control tick. It reports what
+the drive said; it does not infer that a host enable or disable took effect.
 
 The runtime also stops itself when the process is told to leave. That local stop
 is **not** a protocol message: it carries no supervisor identity, it is never
@@ -679,11 +711,29 @@ runtime archive and names the reason.
 * `sdk_git_sha` identifies the commit `HEAD` of the build's source tree when
   that tree is the Git root. Without Git, a repository root or a commit, the
   value is `unknown`, never a guessed hash.
-* `build_manifest` names `sdk_git_sha`, `source_dirty` (`TRUE`, `FALSE` or
-  `unknown`, ignoring untracked files), the build type, the compiler, the
-  pinned CycloneDDS/nlohmann/ONNX revisions and the IRMVControl, YIS IMU and
-  vendor-library pins. A `robot` preset configure refuses an unknown revision or
-  a dirty tree, so a release binary names its inputs.
+* `build_manifest` is one JSON object with schema `irmv-build-manifest/2`.
+  It names `sdk_git_sha`, `source_dirty` (`TRUE`, `FALSE` or `unknown`, ignoring
+  untracked files), the release gate (`clean_gate: required|off`), the build
+  type and compiler, and the flags that produced this binary:
+  `flags.real_backend`, `flags.application`, `flags.maintenance` and
+  `flags.sanitize`. Dependency identity is explicit: CycloneDDS version and
+  C/CXX commits, the nlohmann/json commit, and `onnxruntime` as
+  `{used,version,sha256}` where `used: false` carries neither a version nor a
+  digest.
+  `hardware` describes what the configure actually validated. A fake-only build
+  records `{"backend":"fake"}` and claims no vendor input. A Real build records
+  `{"backend":"real", "pins_file", "pins_sha256"}` and the effective paths and
+  commits of `irmv_control` and `yis_imu_driver`, plus the `vendor_library`
+  path, SHA-256 and ELF machine. With the `robot` preset's clean gate enabled,
+  configure and each build reject unknown or dirty tracked sources. The build
+  also rechecks the verified hardware checkout identities and pins/vendor
+  digests before generating the identity; a developer build without the gate
+  records the configure-time hardware inputs.
+* `robot_runtime --build-manifest` and `application --build-manifest` print that
+  object and exit before any configuration is loaded, any DDS participant is
+  created or any device is opened. The same manifest is embedded in runtime and
+  application run metadata; neither the flag nor the metadata proves that the
+  binary on disk is the one that produced a recording.
 * No write is fsynced. A crash can lose recent lines and leaves the completion
   marker false; durability is not promised.
 * The recorder and the exported stamps describe this host and this boot. They

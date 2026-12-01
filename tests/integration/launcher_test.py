@@ -140,6 +140,28 @@ def main() -> int:
         except ProcessLookupError:
             pass
 
+        # --stop-all is the explicit whole-system request: after the
+        # application exits, the launcher sends the runtime SIGTERM and waits
+        # for it instead of reporting a surviving pid.
+        stopped = run_launcher(source, workspace, runtime, app, extra=("--stop-all",))
+        if stopped.returncode != 7:
+            print(
+                "FAIL: --stop-all changed the application's exit code to %d\n%s\n%s"
+                % (stopped.returncode, stopped.stdout, stopped.stderr)
+            )
+            return 1
+        if (
+            "--stop-all requested" not in stopped.stdout
+            or "runtime exited with" not in stopped.stdout
+            or "did not stop within" in stopped.stdout
+        ):
+            print(
+                "FAIL: --stop-all did not stop the runtime\n"
+                + stopped.stdout
+                + stopped.stderr
+            )
+            return 1
+
         slow = workspace / "slow_runtime.py"
         write(
             slow,

@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <string_view>
 
+#include "irmv/build_identity.hpp"
 #include "irmv/runtime/runtime_loop.hpp"
 #include "irmv/telemetry/diagnostic_write.hpp"
 
@@ -11,6 +12,14 @@
 // runtime is constructed: an unusable invocation never reaches a device, DDS or
 // the log directory.
 int main(int argc, char **argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--build-manifest") {
+    const auto manifest = irmv::SdkBuildManifestJson();
+    if (std::printf("%.*s\n", static_cast<int>(manifest.size()),
+                    manifest.data()) < 0) {
+      return 1;
+    }
+    return std::fflush(stdout) == 0 ? 0 : 1;
+  }
   const irmv::runtime::CommandLine command_line =
       irmv::runtime::ParseCommandLine(argc, argv);
   if (!command_line.ok) {

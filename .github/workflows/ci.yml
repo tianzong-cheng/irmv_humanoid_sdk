@@ -231,7 +231,7 @@ jobs:
       - name: Build the robot release preset
         run: cmake --build --preset robot -j2
 
-      - name: Install and smoke the robot prefix
+      - name: Install the robot release prefix
         run: |
           set -euo pipefail
           prefix="$RUNNER_TEMP/irmv-robot"
@@ -240,16 +240,380 @@ jobs:
           test -x "$prefix/bin/robot_runtime"
           test -x "$prefix/bin/application"
           test -x "$prefix/bin/irmv_maintenance"
+          test -x "$prefix/bin/irmv-sdk"
+          test -x "$prefix/bin/sdk_launch.py"
+          test -f "$prefix/bin/irmv_console.py"
+          # Ordinary launcher artifacts live in their own component; the
+          # simulation launcher and its package stay out of a robot prefix.
+          test ! -e "$prefix/bin/sim_launch.py"
+          test ! -e "$prefix/bin/simulation_normalize"
+          test ! -d "$prefix/bin/simulation"
           test -f "$prefix/lib/systemd/system/irmv-sdk.service"
           test -f "$prefix/lib/tmpfiles.d/irmv.conf"
           test -f "$prefix/lib/udev/rules.d/99-irmv-usbcan.rules"
-          grep -a -q '"sdk_git_sha"' "$prefix/bin/robot_runtime"
-          cd "$RUNNER_TEMP"
-          env -u PYTHONPATH -u PYTHONHOME "$prefix/bin/irmv-sdk" --help > launcher-help.txt
-          grep -q -- '--locomotion-source' launcher-help.txt
-          grep -q -- '--stop-all' launcher-help.txt
-          "$prefix/bin/irmv_maintenance" > maintenance-help.txt 2>&1 || true
-          grep -q 'isolated-bench' maintenance-help.txt
+          test -f "$prefix/share/irmv/README.md"
+          echo "IRMV_ROBOT_PREFIX=$prefix" >> "$GITHUB_ENV"
+
+      # A full DESTDIR install is the packaging shape: the final prefix is
+      # /opt/irmv while the bytes physically live below the staging root. The
+      # rpath checks and RPATH_SET of the install code must inspect the staged
+      # files, and the unit must name the final prefix, never the stage.
+      - name: Verify a full DESTDIR install
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/irmv-destdir"
+          rm -rf "$stage"
+          DESTDIR="$stage" cmake --install build/robot --prefix /opt/irmv
+          prefix="$stage/opt/irmv"
+          test -x "$prefix/bin/robot_runtime"
+          test -x "$prefix/bin/application"
+          test -x "$prefix/bin/irmv_maintenance"
+          test -f "$prefix/lib/libcontrolcanfd.so"
+          unit="$prefix/lib/systemd/system/irmv-sdk.service"
+          test -f "$unit"
+          grep -q '^ExecStart=/opt/irmv/bin/irmv-sdk --config /opt/irmv/etc/irmv/run.json --stop-all$' "$unit"
+          if grep -qF -- "$stage" "$unit"; then
+            echo "the installed unit leaked the DESTDIR staging path"; exit 1
+          fi
+          # The staged ELF tree resolves its own libraries through the relative
+          # rpath and prints its manifest without a device or an armed run.
+          env -u PYTHONPATH -u PYTHONHOME "$prefix/bin/robot_runtime" \
+            --build-manifest > "$RUNNER_TEMP/destdir-runtime.json"
+          env -u PYTHONPATH -u PYTHONHOME "$prefix/bin/application" \
+            --build-manifest > "$RUNNER_TEMP/destdir-application.json"
+          cmp "$RUNNER_TEMP/destdir-runtime.json" "$RUNNER_TEMP/destdir-application.json"
+          python3 - "$RUNNER_TEMP/destdir-runtime.json" <<'PY'
+          import json
+          import sys
+
+          manifest = json.loads(open(sys.argv[1], encoding="utf-8").read())
+          assert manifest["schema"] == "irmv-build-manifest/2", manifest.get("schema")
+          assert manifest["source_dirty"] == "FALSE", manifest.get("source_dirty")
+          assert manifest["hardware"]["backend"] == "real"
+          print("the DESTDIR-staged release tree runs and names its inputs")
+          PY
+
+      # The unit is rendered during `cmake --install`, so it must name the
+      # prefix this staging step selected, not the configure-time default. The
+      # test inspects the final files and fails on an unresolved placeholder.
+      - name: Inspect the final packaging assets
+        run: |
+          set -euo pipefail
+          cache_value() {
+            sed -n "s/^$1:[^=]*=//p" build/robot/CMakeCache.txt
+          }
+          # GNUInstallDirs may leave CMAKE_INSTALL_DATADIR as a plain default
+          # rather than a cache entry. Fall back through the root component and
+          # finally the documented default, so the asset test reads the same
+          # share directory the install rules wrote.
+          datadir="$(cache_value CMAKE_INSTALL_DATADIR)"
+          if [ -z "$datadir" ]; then
+            datadir="$(cache_value CMAKE_INSTALL_DATAROOTDIR)"
+          fi
+          if [ -z "$datadir" ]; then
+            datadir=share
+          fi
+          python3 tests/integration/packaging_assets_test.py "$PWD" \
+            --installed-prefix "$IRMV_ROBOT_PREFIX" \
+            --bindir "$(cache_value CMAKE_INSTALL_BINDIR)" \
+            --sysconfdir "$(cache_value CMAKE_INSTALL_SYSCONFDIR)" \
+            --datadir "$datadir" \
+            --libdir "$(cache_value CMAKE_INSTALL_LIBDIR)"
+
+      # The ordinary launcher is its own component: installing it must not pull
+      # in the runtime, the application or the deployment assets, and the
+      # simulation launcher must stay out of a robot prefix.
+      - name: Verify the launcher component is isolated
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/irmv-launcher-stage"
+          rm -rf "$stage"
+          cmake --install build/robot --prefix "$stage" --component irmv-launcher
+          test -x "$stage/bin/irmv-sdk"
+          test -x "$stage/bin/sdk_launch.py"
+          test -f "$stage/bin/irmv_console.py"
+          test ! -e "$stage/bin/robot_runtime"
+          test ! -e "$stage/bin/application"
+          test ! -e "$stage/bin/sim_launch.py"
+          test ! -e "$stage/lib/systemd/system/irmv-sdk.service"
+          test ! -e "$stage/lib/tmpfiles.d/irmv.conf"
+          (
+            cd "$stage"
+            env -u PYTHONPATH -u PYTHONHOME "$stage/bin/irmv-sdk" --help \
+              > launcher-component-help.txt
+          )
+          grep -q -- '--locomotion-source' "$stage/launcher-component-help.txt"
+          grep -q -- '--stop-all' "$stage/launcher-component-help.txt"
+
+      # The manifest is the release identity. It is read through the installed
+      # entry points (never by parsing source or build files) and compared with
+      # the checkout, the pins and the vendor library that was actually
+      # installed.
+      - name: Verify the installed release manifest
+        run: |
+          set -euo pipefail
+          python3 - "$IRMV_ROBOT_PREFIX" "$PWD" <<'PY'
+          import hashlib
+          import json
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          prefix = Path(sys.argv[1]).resolve()
+          source = Path(sys.argv[2]).resolve()
+
+          def field(document, path):
+              value = document
+              for part in path.split("."):
+                  if not isinstance(value, dict) or part not in value:
+                      raise SystemExit(f"manifest has no {path}")
+                  value = value[part]
+              return value
+
+          def manifest(binary):
+              completed = subprocess.run(
+                  [str(prefix / "bin" / binary), "--build-manifest"],
+                  capture_output=True,
+                  text=True,
+                  timeout=30,
+                  cwd=str(prefix),
+              )
+              if completed.returncode != 0:
+                  raise SystemExit(
+                      f"{binary} --build-manifest exited {completed.returncode}:\n"
+                      + completed.stdout
+                      + completed.stderr
+                  )
+              if not completed.stdout.endswith("\n") or completed.stdout.count("\n") != 1:
+                  raise SystemExit(f"{binary} --build-manifest is not one JSON line")
+              return json.loads(completed.stdout)
+
+          runtime = manifest("robot_runtime")
+          application = manifest("application")
+          failures = []
+          if runtime != application:
+              failures.append("the runtime and application manifests disagree")
+
+          head = subprocess.check_output(
+              ["git", "-C", str(source), "rev-parse", "HEAD"], text=True
+          ).strip()
+
+          def cache(name):
+              for line in (source / "build/robot/CMakeCache.txt").read_text().splitlines():
+                  if line.startswith(name + ":"):
+                      return line.split("=", 1)[1]
+              raise SystemExit(f"the build cache has no {name}")
+
+          pins_path = Path(cache("IRMV_PINS_FILE"))
+          pins = json.loads(pins_path.read_text(encoding="utf-8"))
+
+          onnx_version = cache("IRMV_ONNXRUNTIME_VERSION")
+          onnx_sha256 = cache("IRMV_ONNXRUNTIME_SHA256")
+          expected = {
+              "schema": "irmv-build-manifest/2",
+              "sdk_git_sha": head,
+              "source_dirty": "FALSE",
+              "clean_gate": "required",
+              "build_type": "Release",
+              "flags.real_backend": True,
+              "flags.application": True,
+              "flags.maintenance": True,
+              "flags.sanitize": "unknown",
+              "cyclonedds.version": "11.0.1",
+              "onnxruntime.used": True,
+              "onnxruntime.version": onnx_version,
+              "onnxruntime.sha256": onnx_sha256,
+              "hardware.backend": "real",
+              "hardware.pins_file": str(cache("IRMV_PINS_FILE")),
+              "hardware.pins_sha256": hashlib.sha256(
+                  pins_path.read_bytes()
+              ).hexdigest(),
+              "hardware.irmv_control.commit": pins["irmv_control"]["commit"],
+              "hardware.yis_imu_driver.commit": pins["yis_imu_driver"]["commit"],
+              "hardware.vendor_library.sha256": pins["vendor_library"]["sha256"],
+              "hardware.vendor_library.elf_machine": pins["vendor_library"][
+                  "elf_machine"
+              ],
+          }
+          for path, wanted in expected.items():
+              actual = field(runtime, path)
+              if actual != wanted:
+                  failures.append(f"{path}: {actual!r} != {wanted!r}")
+
+          for path in (
+              "compiler",
+              "cyclonedds.c",
+              "cyclonedds.cxx",
+              "nlohmann_json",
+              "hardware.irmv_control.path",
+              "hardware.yis_imu_driver.path",
+              "hardware.vendor_library.path",
+          ):
+              value = field(runtime, path)
+              if not isinstance(value, str) or not value or value == "unknown":
+                  failures.append(f"{path}: unusable value {value!r}")
+
+          # Absolute checkout paths are build-input facts, not constants: assert
+          # their shape and that they are inside this checkout.
+          for path in (
+              "hardware.irmv_control.path",
+              "hardware.yis_imu_driver.path",
+              "hardware.vendor_library.path",
+          ):
+              value = Path(field(runtime, path))
+              if not value.is_absolute() or not value.is_relative_to(source):
+                  failures.append(f"{path}: {value} is not inside the checkout")
+          vendor_manifest_path = field(runtime, "hardware.vendor_library.path")
+          if not vendor_manifest_path.endswith(
+              "ThirdParty/controlcanfd/libs/libcontrolcanfd.so"
+          ):
+              failures.append(
+                  "hardware.vendor_library.path does not name the pinned vendor library"
+              )
+
+          # The installed binary must carry the same commit it reports.
+          binary = (prefix / "bin/robot_runtime").read_bytes()
+          if f'"sdk_git_sha":"{head}"'.encode() not in binary:
+              failures.append("the installed runtime does not embed the reported commit")
+
+          vendor = prefix / cache("CMAKE_INSTALL_LIBDIR") / "libcontrolcanfd.so"
+          if not vendor.is_file():
+              failures.append("the installed vendor library is missing")
+          else:
+              digest = hashlib.sha256(vendor.read_bytes()).hexdigest()
+              if digest != pins["vendor_library"]["sha256"]:
+                  failures.append(
+                      f"installed vendor SHA-256 {digest} != pin "
+                      f"{pins['vendor_library']['sha256']}"
+                  )
+              if digest != field(runtime, "hardware.vendor_library.sha256"):
+                  failures.append(
+                      "the installed vendor SHA-256 differs from the manifest"
+                  )
+
+          if failures:
+              raise SystemExit(
+                  "release manifest check failed:\n  " + "\n  ".join(failures)
+              )
+          print(
+              "release manifest matches the checkout, the pins and the installed "
+              "vendor library"
+          )
+          PY
+
+      # Every illegal invocation below is rejected before a device, a DDS entity
+      # or a log directory exists. The installed Fake deployment is then started
+      # for real, stopped through the documented signal, and required to report
+      # its ordered shutdown. Nothing is armed.
+      - name: Smoke the installed release binaries without a device
+        run: |
+          set -euo pipefail
+          prefix="$IRMV_ROBOT_PREFIX"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+
+          set +e
+          "$prefix/bin/robot_runtime" > "$work/runtime-usage.txt" 2>&1
+          runtime_usage=$?
+          set -e
+          test "$runtime_usage" -eq 2
+          grep -q 'usage: robot_runtime' "$work/runtime-usage.txt"
+
+          set +e
+          "$prefix/bin/robot_runtime" \
+            --config "$prefix/etc/irmv/missing-run.json" \
+            > "$work/runtime-config-error.txt" 2>&1
+          runtime_error=$?
+          set -e
+          test "$runtime_error" -eq 1
+          grep -q 'configuration error' "$work/runtime-config-error.txt"
+
+          # Usage validation is a real exit code, not a swallowed failure.
+          set +e
+          "$prefix/bin/irmv_maintenance" > "$work/maintenance-usage.txt" 2>&1
+          maintenance_usage=$?
+          set -e
+          test "$maintenance_usage" -eq 2
+          grep -q 'usage: irmv_maintenance' "$work/maintenance-usage.txt"
+          grep -q -- '--isolated-bench' "$work/maintenance-usage.txt"
+
+          # The ordinary launcher answers from outside the source and build tree
+          # with no PYTHONPATH, so its console module and forwarded options are
+          # part of the installed component.
+          (
+            cd "$work"
+            env -u PYTHONPATH -u PYTHONHOME "$prefix/bin/irmv-sdk" --help \
+              > launcher-help.txt
+          )
+          grep -q -- '--locomotion-source' "$work/launcher-help.txt"
+          grep -q -- '--stop-all' "$work/launcher-help.txt"
+
+          python3 - "$prefix" "$work" <<'PY'
+          import os
+          import signal
+          import subprocess
+          import sys
+          import tempfile
+          import time
+          from pathlib import Path
+
+          prefix = Path(sys.argv[1]).resolve()
+          work = Path(sys.argv[2]).resolve()
+          environment = dict(os.environ)
+          environment.pop("PYTHONPATH", None)
+          environment.pop("PYTHONHOME", None)
+          with tempfile.TemporaryDirectory(dir=work) as run:
+              log = Path(run) / "runtime.log"
+              with log.open("w", encoding="utf-8") as stream:
+                  process = subprocess.Popen(
+                      [
+                          str(prefix / "bin/robot_runtime"),
+                          "--config",
+                          str(prefix / "etc/irmv/fake/run.json"),
+                          "--domain",
+                          "97",
+                      ],
+                      cwd=run,
+                      env=environment,
+                      stdin=subprocess.DEVNULL,
+                      stdout=stream,
+                      stderr=subprocess.STDOUT,
+                  )
+              deadline = time.monotonic() + 30
+              booted = False
+              while time.monotonic() < deadline:
+                  output = log.read_text(encoding="utf-8", errors="replace")
+                  if "BootCompleted" in output and 'from="Boot"' in output:
+                      booted = True
+                      break
+                  if process.poll() is not None:
+                      break
+                  time.sleep(0.1)
+              try:
+                  if not booted:
+                      raise SystemExit(
+                          "the installed Fake runtime did not boot:\n"
+                          + log.read_text(encoding="utf-8", errors="replace")[-4000:]
+                      )
+                  process.send_signal(signal.SIGTERM)
+                  process.wait(timeout=30)
+              finally:
+                  if process.poll() is None:
+                      process.kill()
+                      process.wait()
+              output = log.read_text(encoding="utf-8", errors="replace")
+              if process.returncode != 0:
+                  raise SystemExit(
+                      f"the installed Fake runtime exited {process.returncode}:\n"
+                      + output[-4000:]
+                  )
+              if "clean shutdown" not in output:
+                  raise SystemExit(
+                      "the installed Fake runtime did not report a clean shutdown:\n"
+                      + output[-4000:]
+                  )
+              print("the installed Fake deployment started and stopped cleanly")
+          PY
 
   simulation-gpu:
     name: Explicit MuJoCo Warp GPU and policy acceptance

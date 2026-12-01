@@ -146,8 +146,9 @@ def main():
     parser.add_argument(
         "--stop-all",
         action="store_true",
-        help="after the application exits, also stop the runtime; the "
-        "simulation launcher owns the whole run and always stops both peers",
+        help="after the application exits, stop the runtime instead of "
+        "leaving it running; the simulation launcher closes its runtime-only "
+        "session through the coordinator's ordered shutdown",
     )
     for flag, help_text in VIEWER_FLAGS.items():
         parser.add_argument("--" + flag, action="store_true", help=help_text)
@@ -186,6 +187,14 @@ def main():
         if REAL_ENABLED and args.config is None and backend != "real":
             raise ValueError(
                 "configure a Real run or choose a config explicitly with --config"
+            )
+        if backend == "sim" and args.locomotion_source in ("none", "external"):
+            # Refuse before --web starts Studio or the selected launcher hands
+            # off to the pinned interpreter: neither can fix the source.
+            raise ValueError(
+                "--locomotion-source "
+                f"{args.locomotion_source} is unsupported: simulation "
+                "requires local ONNX policy"
             )
         viewer = [
             "--" + flag

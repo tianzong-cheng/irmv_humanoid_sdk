@@ -49,24 +49,30 @@ Json JointMap(const std::vector<std::string> &names, const JointArray &values) {
   return mapping;
 }
 
-// The vendor driver selects a serial device by substring match against the
-// operating system's hardware id. A short id such as "yis" can therefore match
-// more than one device and silently pick the first. The deployment id must be
-// the complete identity the OS reports, including the USB serial number, so at
-// most one device can match.
+// Linux's USB port enumeration emits this shape. The pinned driver still
+// uses substring matching; validating the syntax does not prove uniqueness.
 bool CanonicalImuHardwareId(std::string_view id) {
-  const std::size_t vid = id.find("VID:PID=");
-  const std::size_t snr = id.find("SNR=");
-  if (vid == std::string_view::npos || snr == std::string_view::npos ||
-      snr < vid) {
+  constexpr std::string_view prefix = "USB VID:PID=";
+  constexpr std::string_view separator = " SNR=";
+  constexpr std::size_t vid_pid_size = 9;
+  constexpr std::size_t serial_offset =
+      prefix.size() + vid_pid_size + separator.size();
+  if (id.size() <= serial_offset || id.substr(0, prefix.size()) != prefix ||
+      id.substr(prefix.size() + vid_pid_size, separator.size()) != separator) {
     return false;
   }
-  std::string_view serial = id.substr(snr + 4);
-  const std::size_t space = serial.find(' ');
-  if (space != std::string_view::npos) {
-    serial = serial.substr(0, space);
+  const auto vid_pid = id.substr(prefix.size(), vid_pid_size);
+  for (std::size_t i = 0; i < vid_pid.size(); ++i) {
+    const char c = vid_pid[i];
+    const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    if (i == 4 ? c != ':' : !hex) {
+      return false;
+    }
   }
-  return !serial.empty();
+  for (const char c : id.substr(serial_offset)) {
+    if (c < '!' || c > '~') return false;
+  }
+  return true;
 }
 
 // Reject typos instead of silently excluding an intended behavior from
@@ -546,8 +552,8 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
     }
     if (!CanonicalImuHardwareId(imu.hardware_id)) {
       Fail("robot_instance.imu.hardware_id",
-           "must be the complete USB hardware id including VID:PID= and "
-           "SNR=<serial>; a substring can select another device");
+           "must be USB VID:PID=<four lowercase hex digits>:<four lowercase "
+           "hex digits> SNR=<nonempty printable ASCII without spaces>");
     }
     imu.baudrate = static_cast<std::uint32_t>(PositiveInteger(
         Member(*imu_member, "baudrate", field), "robot_instance.imu.baudrate",

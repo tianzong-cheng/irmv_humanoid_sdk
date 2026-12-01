@@ -72,10 +72,15 @@ the installed launcher. It permits drive writes; it is not hardware approval.
 Use only a bench-approved deployment configuration and complete the
 [physical release gates](docs/bench-acceptance.md#before-permitting-real-writes).
 The installed launcher also forwards `--locomotion-source
-none|local|external` to the application and `--stop-all` to the supervisor
-loop; both are also accepted by the simulation launcher, where the whole run is
-always stopped together. For live Studio, enable
-`telemetry.recorder.enabled` in the deployment config.
+none|local|external` to the application and `--stop-all` to the selected
+launcher. `sdk_launch.py` leaves a surviving runtime running by default;
+`--stop-all` sends it `SIGTERM` after the application exits. The simulation
+launcher keeps the engine and runtime running (runtime-only) when the
+application exits cleanly; with `--stop-all` it instead closes that session
+through the coordinator's ordered shutdown. A simulation run requires the local
+policy, so the simulation launcher refuses `none` and `external` before
+starting the engine or any child - including for `--check-config`. For live
+Studio, enable `telemetry.recorder.enabled` in the deployment config.
 Studio uses the configured recorder directory and prints its local URL.
 For the read-only [Bench pose view](docs/experiment-web.md), declare the robot
 description once in the model layer: `urdf_path` (relative to `model.json`) and

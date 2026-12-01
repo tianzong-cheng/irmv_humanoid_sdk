@@ -45,6 +45,43 @@ class LauncherTest(unittest.TestCase):
                 )
             )
 
+    def test_cli_rejects_nonlocal_source_before_interpreter(self):
+        import subprocess
+
+        for source in ("none", "external"):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as d:
+                marker = Path(d) / "interpreter-ran"
+                python = Path(d) / "pinned-python"
+                python.write_text(
+                    "#!/usr/bin/env python3\n"
+                    "import sys\n"
+                    "from pathlib import Path\n"
+                    f"Path({str(marker)!r}).write_text(' '.join(sys.argv[1:]))\n"
+                )
+                python.chmod(0o755)
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(ROOT / "tools/sim_launch.py"),
+                        "--config",
+                        str(Path(d) / "run.json"),
+                        "--runtime",
+                        str(Path(d) / "runtime"),
+                        "--application",
+                        str(Path(d) / "application"),
+                        "--python",
+                        str(python),
+                        "--locomotion-source",
+                        source,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("requires local ONNX policy", result.stderr)
+                self.assertFalse(marker.exists(), result.stdout + result.stderr)
+
 
 class ModelLaunchTest(unittest.TestCase):
     """A model-declared URDF becomes a private snapshot; legacy stays legacy."""
@@ -647,6 +684,72 @@ class OwnershipTest(unittest.TestCase):
                 0 if runner_code == 0 and codes == [0, 0] and proven else 1,
             )
 
+    def test_nonlocal_source_fails_before_check_or_engine(self):
+        from unittest.mock import patch
+
+        for source in ("none", "external"):
+            with self.subTest(source=source):
+                with tempfile.TemporaryDirectory() as d:
+                    owner, normalize = self.fixture(d)
+                    owner.locomotion_source = source
+                    with (
+                        normalize as normalize_call,
+                        patch("sim_launch.subprocess.Popen") as spawn,
+                    ):
+                        with self.assertRaisesRegex(
+                            ValueError, "requires local ONNX policy"
+                        ):
+                            owner.start()
+                        normalize_call.assert_not_called()
+                        spawn.assert_not_called()
+                    self.assertIsNone(owner.runner)
+                    self.assertFalse(owner.directory_owned)
+                    # --check-config runs the same preflight.
+                    with normalize as normalize_call:
+                        with self.assertRaisesRegex(
+                            ValueError, "requires local ONNX policy"
+                        ):
+                            owner.preflight()
+                        normalize_call.assert_not_called()
+
+    def test_clean_exit_preserves_runtime_unless_stop_all(self):
+        from unittest.mock import Mock
+
+        from sim_launch import Experiment
+
+        def settle(stop_all):
+            owner = Experiment("config", "runtime", "app", stop_all=stop_all)
+            owner.thread = Mock()
+            owner.thread.is_alive.side_effect = [True, False]
+            owner.result = 0
+            owner.runner = Mock()
+            coordinator = owner.runner.coordinator
+            coordinator.state = "ApplicationPhase"
+            coordinator.failure = ""
+            coordinator.stop_proven = True
+            coordinator.runtime_only = True
+            coordinator.release_state = "Released"
+            coordinator.release_event_drops = 0
+            coordinator.release_events = []
+            coordinator.step = 10
+            owner.children = [Mock(), Mock()]
+            owner.children[0].poll.return_value = None
+            owner.children[1].poll.return_value = 0
+            for child in owner.children:
+                child.wait.return_value = 0
+            self.assertEqual(owner.wait(), 0)
+            return owner
+
+        preserved = settle(False)
+        preserved.runner.request_shutdown.assert_not_called()
+        preserved.runner.request_stop.assert_not_called()
+        self.assertTrue(preserved.evidence["runtime_only"])
+
+        stopped = settle(True)
+        stopped.runner.request_shutdown.assert_called_once()
+        stopped.runner.request_stop.assert_not_called()
+        self.assertTrue(stopped.evidence["runtime_only"])
+
     def test_viewer_start_failure_never_spawns_sdk(self):
         from unittest.mock import patch
 
@@ -1079,6 +1182,82 @@ class OwnershipTest(unittest.TestCase):
                 owner.close()
             evidence = json.loads((d / "run/evidence.json").read_text())
             self.assertEqual(evidence["child_codes"], [0, 0])
+            self.assertTrue(evidence["engine_ready_before_sdk"])
+
+    def test_stop_all_closes_clean_quit_with_ordered_shutdown(self):
+        import json
+        import subprocess
+        import time
+
+        from sim_launch import Experiment
+        from simulation.main import Runner
+
+        sys.path.insert(0, str(ROOT / "tests/support/simulation"))
+        from fake_engine import FakeEngine
+        from launch_fixture import prepare
+
+        build = BUILD
+        engines = []
+
+        class Engine(FakeEngine):
+            def initialize(self, c):
+                super().initialize(dict(q=[0, 0]))
+                self.closes = 0
+                engines.append(self)
+
+            def close(self):
+                self.closes += 1
+                super().close()
+
+        class Keys(Runner):
+            def _actions(self, actions):
+                for action in actions:
+                    if (
+                        action.kind == "send"
+                        and action.peer == 3
+                        and action.frame.kind == 15
+                    ):
+                        key = {60: b"d", 70: b"i", 120: b"l", 150: b"x"}.get(
+                            action.frame.control_step
+                        )
+                        if key:
+                            owner.children[1].stdin.write(key)
+                            owner.children[1].stdin.flush()
+                return super()._actions(actions)
+
+        with tempfile.TemporaryDirectory(prefix="p1 stop all ") as directory:
+            d = Path(directory)
+            config = prepare(ROOT, build, d)
+            owner = Experiment(
+                config,
+                build / "robot_runtime",
+                build / "application",
+                engine_factory=Engine,
+                binding=lambda n: {"fixture_only": True},
+                runner_type=Keys,
+                application_stdin=subprocess.PIPE,
+                stop_all=True,
+            )
+            try:
+                owner.start()
+                end = time.monotonic() + 30
+                while owner.runner.coordinator.step < 450 and time.monotonic() < end:
+                    self.assertIsNone(owner.result, owner.runner.coordinator.failure)
+                    time.sleep(0.002)
+                c = owner.runner.coordinator
+                self.assertGreaterEqual(c.step, 450)
+                self.assertEqual(owner.children[1].wait(timeout=3), 0)
+                self.assertTrue(c.runtime_only)
+                # No owner signal here: --stop-all alone closes the session.
+                self.assertEqual(owner.wait(), 0, c.failure)
+                self.assertTrue(c.stop_proven)
+                self.assertEqual(c.state, "Closed")
+                self.assertEqual(engines[0].closes, 1)
+            finally:
+                owner.close()
+            evidence = json.loads((d / "run/evidence.json").read_text())
+            self.assertEqual(evidence["child_codes"], [0, 0])
+            self.assertTrue(evidence["runtime_only"])
             self.assertTrue(evidence["engine_ready_before_sdk"])
 
 

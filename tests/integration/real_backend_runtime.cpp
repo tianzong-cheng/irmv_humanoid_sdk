@@ -8,7 +8,10 @@
 //   real_backend_runtime --config PATH [--domain N] --arm-real
 //
 // The behaviour comes from IRMV_TEST_SCRIPT: normal, near-future, far-future,
-// write-refused, driver-error, overspeed, imu-missing.
+// write-refused, driver-error, overspeed, imu-missing, heartbeat,
+// heartbeat-stale. The heartbeat scripts inject decoded drive Modes with the
+// frame's own host receive stamp, so the real runtime diagnostic sees exactly
+// what a vendor snapshot would carry.
 // IRMV_TEST_SEND_LOG names a JSON-lines file of accepted send attempts.
 
 #include <chrono>
@@ -67,6 +70,11 @@ class ScriptedPort final : public irmv::hardware::DriverPort {
     }
     snapshot.stamp_us = stamp;
     snapshot.snapshot_seq = ++sequence_;
+    const bool heartbeat =
+        script_ == "heartbeat" || script_ == "heartbeat-stale";
+    if (heartbeat) {
+      ++heartbeat_reads_;
+    }
     for (std::size_t index = 0; index < joint_count_; ++index) {
       auto &joint = snapshot.joints[index];
       joint.valid = true;
@@ -77,6 +85,20 @@ class ScriptedPort final : public irmv::hardware::DriverPort {
       joint.dq = script_ == "overspeed" ? 1000.0 : 0.0;
       joint.tau_est = 0.0;
       joint.error_code = script_ == "driver-error" ? 0x80000000u : 0u;
+      if (heartbeat) {
+        // Mode 3 for the first reads, then Mode 2, which repeats so the
+        // diagnostic must not emit a second change. The stale script keeps one
+        // Mode but dates the frame beyond the configured feedback timeout.
+        const std::uint8_t mode =
+            script_ == "heartbeat-stale" || heartbeat_reads_ > 30 ? 2 : 3;
+        joint.heartbeat_observed = true;
+        joint.heartbeat_mode = script_ == "heartbeat-stale" ? 1 : mode;
+        // Keep the original receive stamp older than the tick clock: a
+        // diagnostic that re-stamps the sample with the tick clock would lose
+        // this distinction even though it is still fresh here.
+        const std::uint64_t age = script_ == "heartbeat-stale" ? 100000 : 1000;
+        joint.rx_stamp_us = stamp > age ? stamp - age : 1;
+      }
     }
     const bool imu_missing = script_ == "imu-missing";
     snapshot.imu.valid = !imu_missing;
@@ -124,6 +146,7 @@ class ScriptedPort final : public irmv::hardware::DriverPort {
   std::string script_;
   std::size_t joint_count_{0};
   std::uint64_t sequence_{0};
+  std::uint64_t heartbeat_reads_{0};
   std::uint64_t send_count_{0};
   bool opened_{false};
   std::ofstream log_;

@@ -174,6 +174,123 @@ class ThrowingZeroPort final : public DriverPort {
   ScriptedDriverPort &inner_;
 };
 
+// A port whose chosen read blocks like an unresolved synchronous vendor call.
+// The scripted inner port supplies the sample after the block, so the only
+// thing that changed is time: a sample returned after the load deadline must
+// not become a nonzero submission, and a late iteration must not be repaid as
+// a burst of them.
+class DelayedReadPort final : public DriverPort {
+ public:
+  DelayedReadPort(ScriptedDriverPort &inner, int delayed_read,
+                  std::chrono::milliseconds delay)
+      : inner_(inner), delayed_read_(delayed_read), delay_(delay) {}
+
+  void Open(const irmv::configuration::HardwareConfig &hardware) override {
+    inner_.Open(hardware);
+  }
+  irmv::protocol::FeedbackSnapshot ReadLatest() override {
+    ++read_calls;
+    if (read_calls == delayed_read_) {
+      std::this_thread::sleep_for(delay_);
+    }
+    return inner_.ReadLatest();
+  }
+  WriteResult SendTorque(const TorqueOutput &output) override {
+    const auto submitted_at = std::chrono::steady_clock::now();
+    const WriteResult result = inner_.SendTorque(output);
+    if (output.torque[0] != 0.0) {
+      load_submissions.push_back(submitted_at);
+    }
+    return result;
+  }
+  WriteResult EnableMotor(const std::string &bus_name,
+                          std::uint32_t motor_id) override {
+    return inner_.EnableMotor(bus_name, motor_id);
+  }
+  WriteResult SendMotorCommand(const std::string &bus_name,
+                               std::uint32_t motor_id,
+                               std::uint8_t command) override {
+    return inner_.SendMotorCommand(bus_name, motor_id, command);
+  }
+  void Close() noexcept override { inner_.Close(); }
+
+  int read_calls{0};
+  std::vector<std::chrono::steady_clock::time_point> load_submissions;
+
+ private:
+  ScriptedDriverPort &inner_;
+  int delayed_read_;
+  std::chrono::milliseconds delay_;
+};
+
+// A port whose enable blocks like a slow synchronous vendor call, to prove a
+// consumed window with no accepted load frame is a failed run, not a silent
+// success.
+class DelayedEnablePort final : public DriverPort {
+ public:
+  DelayedEnablePort(ScriptedDriverPort &inner, std::chrono::milliseconds delay)
+      : inner_(inner), delay_(delay) {}
+
+  void Open(const irmv::configuration::HardwareConfig &hardware) override {
+    inner_.Open(hardware);
+  }
+  irmv::protocol::FeedbackSnapshot ReadLatest() override {
+    return inner_.ReadLatest();
+  }
+  WriteResult SendTorque(const TorqueOutput &output) override {
+    return inner_.SendTorque(output);
+  }
+  WriteResult EnableMotor(const std::string &bus_name,
+                          std::uint32_t motor_id) override {
+    std::this_thread::sleep_for(delay_);
+    return inner_.EnableMotor(bus_name, motor_id);
+  }
+  WriteResult SendMotorCommand(const std::string &bus_name,
+                               std::uint32_t motor_id,
+                               std::uint8_t command) override {
+    return inner_.SendMotorCommand(bus_name, motor_id, command);
+  }
+  void Close() noexcept override { inner_.Close(); }
+
+ private:
+  ScriptedDriverPort &inner_;
+  std::chrono::milliseconds delay_;
+};
+
+// A port that raises the stop signal after an accepted nonzero send returns,
+// like a stop that arrived while the synchronous send was in flight.
+class StopAfterSendPort final : public DriverPort {
+ public:
+  explicit StopAfterSendPort(ScriptedDriverPort &inner) : inner_(inner) {}
+
+  void Open(const irmv::configuration::HardwareConfig &hardware) override {
+    inner_.Open(hardware);
+  }
+  irmv::protocol::FeedbackSnapshot ReadLatest() override {
+    return inner_.ReadLatest();
+  }
+  WriteResult SendTorque(const TorqueOutput &output) override {
+    const WriteResult result = inner_.SendTorque(output);
+    if (output.torque[0] != 0.0) {
+      std::raise(SIGTERM);
+    }
+    return result;
+  }
+  WriteResult EnableMotor(const std::string &bus_name,
+                          std::uint32_t motor_id) override {
+    return inner_.EnableMotor(bus_name, motor_id);
+  }
+  WriteResult SendMotorCommand(const std::string &bus_name,
+                               std::uint32_t motor_id,
+                               std::uint8_t command) override {
+    return inner_.SendMotorCommand(bus_name, motor_id, command);
+  }
+  void Close() noexcept override { inner_.Close(); }
+
+ private:
+  ScriptedDriverPort &inner_;
+};
+
 // A maintenance port whose zero-reset submission throws after the disable.
 class ThrowingResetMaintenance final : public MaintenancePort {
  public:
@@ -561,6 +678,147 @@ int main() {
     CHECK(sends_at_disable ==
           static_cast<std::size_t>(fixture.port.send_calls));
     CHECK(Contains(fixture.out.str(), "isolated-bench attestation accepted"));
+  }
+
+  // A preflight read that returns only after the load window cannot still
+  // start a load phase: the window is fixed from the open, so no enable and
+  // no write are issued.
+  {
+    const auto config = IsolatedConfig();
+    Fixture fixture;
+    Prime(fixture);
+    fixture.port.before_read = [&fixture] { Prime(fixture); };
+    DelayedReadPort port(fixture.port, 1, std::chrono::milliseconds(30));
+    std::ostringstream out;
+    CHECK(RunWithConfig(config, LoadArgs(), port, fixture.maintenance, out) ==
+          1);
+    CHECK(fixture.port.enable_calls == 0);
+    CHECK(fixture.port.send_calls == 0);
+    CHECK(fixture.port.command_calls == 0);
+    CHECK(Contains(out.str(), "load window expired"));
+    CHECK(Contains(out.str(), "no enable or torque was written"));
+  }
+
+  // A load read that blocks past the deadline after the enable does not turn
+  // its fresh sample into a torque submission; zero then disable cleanup still
+  // runs in that order, and the run is a failure because no load was accepted.
+  {
+    const auto config = IsolatedConfig();
+    Fixture fixture;
+    Prime(fixture);
+    fixture.port.before_read = [&fixture] { Prime(fixture); };
+    std::size_t sends_at_disable = 0;
+    fixture.port.on_command = [&fixture, &sends_at_disable](
+                                  const ScriptedDriverPort::Command &command) {
+      if (command.command == kDisable) {
+        sends_at_disable = static_cast<std::size_t>(fixture.port.send_calls);
+      }
+    };
+    DelayedReadPort port(fixture.port, 2, std::chrono::milliseconds(50));
+    std::ostringstream out;
+    CHECK(RunWithConfig(config, LoadArgs(), port, fixture.adapter, out) == 1);
+    CHECK(fixture.port.enable_calls == 1);
+    CHECK(fixture.port.send_calls == 1);
+    CHECK(fixture.port.sends.size() == 1);
+    CHECK(fixture.port.sends.front().output.torque[0] == 0.0);
+    CHECK(fixture.port.commands.size() == 1);
+    CHECK(fixture.port.commands.front().command == kDisable);
+    CHECK(sends_at_disable == 1);
+    CHECK(Contains(out.str(), "0 load frame(s) accepted"));
+    CHECK(Contains(out.str(), "closing zero frame accepted after 1 attempt"));
+    CHECK(Contains(out.str(),
+                   "load window ended before a load frame was accepted"));
+  }
+
+  // A delayed read is not repaid as a catch-up burst: consecutive nonzero
+  // submissions stay at least one rate period apart.
+  {
+    const auto config = IsolatedConfig();
+    Fixture fixture;
+    Prime(fixture);
+    fixture.port.before_read = [&fixture] { Prime(fixture); };
+    DelayedReadPort port(fixture.port, 4, std::chrono::milliseconds(50));
+    std::ostringstream out;
+    CHECK(RunWithConfig(config,
+                        {"motor-load-test", "--joint", "bench", "--torque-nm",
+                         "-1.5", "--duration-ms", "120", "--rate-hz", "100",
+                         "--execute", "--isolated-bench"},
+                        port, fixture.maintenance, out) == 0);
+    CHECK(port.load_submissions.size() >= 3);
+    for (std::size_t index = 1; index < port.load_submissions.size(); ++index) {
+      const auto gap =
+          port.load_submissions[index] - port.load_submissions[index - 1];
+      CHECK(gap >= std::chrono::milliseconds(5));
+    }
+    CHECK(fixture.maintenance.calls.size() == 1);
+    CHECK(fixture.maintenance.calls.front().rfind("disable:", 0) == 0);
+    CHECK(Contains(out.str(), "load frame(s) accepted"));
+  }
+
+  // A window shorter than one rate period still holds the accepted frame
+  // until the deadline instead of submitting cleanup immediately.
+  {
+    const auto config = IsolatedConfig();
+    Fixture fixture;
+    Prime(fixture);
+    fixture.port.before_read = [&fixture] { Prime(fixture); };
+    const auto started = std::chrono::steady_clock::now();
+    CHECK(RunWithConfig(config,
+                        {"motor-load-test", "--joint", "bench", "--torque-nm",
+                         "-1.5", "--duration-ms", "10", "--rate-hz", "20",
+                         "--execute", "--isolated-bench"},
+                        fixture.port, fixture.maintenance, fixture.out) == 0);
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    CHECK(elapsed >= std::chrono::milliseconds(5));
+    CHECK(fixture.port.sends.size() >= 2);
+    CHECK(fixture.port.sends.front().output.torque[0] == -1.5);
+    CHECK(fixture.port.sends.back().output.torque[0] == 0.0);
+  }
+
+  // An enable that consumes the whole window leaves no accepted load frame:
+  // the command still cleans up with zero then disable and exits non-zero.
+  {
+    const auto config = IsolatedConfig();
+    Fixture fixture;
+    Prime(fixture);
+    DelayedEnablePort port(fixture.port, std::chrono::milliseconds(30));
+    std::ostringstream out;
+    CHECK(RunWithConfig(config, LoadArgs(), port, fixture.adapter, out) == 1);
+    CHECK(fixture.port.enable_calls == 1);
+    CHECK(fixture.port.send_calls == 1);
+    CHECK(fixture.port.sends.size() == 1);
+    CHECK(fixture.port.sends.front().output.torque[0] == 0.0);
+    CHECK(fixture.port.commands.size() == 1);
+    CHECK(fixture.port.commands.front().command == kDisable);
+    CHECK(Contains(out.str(), "0 load frame(s) accepted"));
+    CHECK(Contains(out.str(),
+                   "load window ended before a load frame was accepted"));
+  }
+
+  // A stop that arrives while an accepted synchronous send is in flight is
+  // honored before the pacing wait: no second load frame, no long sleep, and
+  // the usual zero then disable cleanup.
+  {
+    const auto config = IsolatedConfig();
+    Fixture fixture;
+    Prime(fixture);
+    fixture.port.before_read = [&fixture] { Prime(fixture); };
+    StopAfterSendPort port(fixture.port);
+    const auto started = std::chrono::steady_clock::now();
+    CHECK(RunWithConfig(config,
+                        {"motor-load-test", "--joint", "bench", "--torque-nm",
+                         "-1.5", "--duration-ms", "1500", "--rate-hz", "1",
+                         "--execute", "--isolated-bench"},
+                        port, fixture.adapter, fixture.out) == 0);
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    CHECK(elapsed < std::chrono::milliseconds(500));
+    CHECK(fixture.port.enable_calls == 1);
+    CHECK(fixture.port.sends.size() == 2);
+    CHECK(fixture.port.sends.front().output.torque[0] == -1.5);
+    CHECK(fixture.port.sends.back().output.torque[0] == 0.0);
+    CHECK(fixture.port.commands.size() == 1);
+    CHECK(fixture.port.commands.front().command == kDisable);
+    CHECK(Contains(fixture.out.str(), "stopped by signal after 1 torque"));
   }
 
   // No enable and no torque are written when the pre-torque sample is stale.

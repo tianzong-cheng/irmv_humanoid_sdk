@@ -20,6 +20,16 @@ namespace irmv::hardware {
 // that honours it (the SDK runtime and the maintenance tool), not an unrelated
 // program that opens the vendor device directly. It must be acquired before any
 // device is opened, and it is held for the whole lifetime of the backend.
+//
+// The directory must be an absolute path without "." or ".." components and
+// without any symbolic link (including a lock-directory symlink or a symlink
+// among its ancestors). It is traversed component by component with openat and
+// O_NOFOLLOW; missing components are created with mkdirat(0700). The directory
+// itself must be owned by this user and owner-only. Every ancestor must be
+// owned by this user or root, and a writable ancestor is accepted only when it
+// is sticky (as /tmp and the conventional root-owned /run/lock are); any other
+// writable ancestor fails closed. An unsafe IRMV_LOCK_DIR override is refused
+// rather than silently replaced.
 class DeviceLease {
  public:
   // Default lock directory: IRMV_LOCK_DIR when set, otherwise /run/lock/irmv.

@@ -20,6 +20,7 @@ using irmv::configuration::ConfigOverrides;
 using irmv::configuration::InputAction;
 using irmv::configuration::LoadApplicationConfig;
 using irmv::configuration::LoadConfig;
+using irmv::configuration::ValidateRealLocomotionImu;
 using irmv::test::DefaultModel;
 using irmv::test::TemporaryLayers;
 
@@ -889,7 +890,10 @@ int main() {
   }
 
   // A Real deployment that runs the local policy needs IMU feedback for the
-  // projected-gravity and base-angular-velocity observations.
+  // projected-gravity and base-angular-velocity observations. The requirement
+  // follows the effective source, not the configured model: an explicit
+  // none/external run never builds those observations and is accepted even
+  // while the file still names a model for a later run.
   {
     std::ifstream run_stream("tests/support/hardware/real_two_joint.json");
     std::ifstream instance_stream(
@@ -905,12 +909,19 @@ int main() {
     real_run["application"]["policy"]["model_path"] = "policy.onnx";
     real_run["runtime"]["imu_required"] = false;
     const TemporaryConfig real_file(real_run, real_instance, real_model);
+    // Loading is selection-free: the guard is applied once the run's source is
+    // known, so the same file can be used for any explicit source.
+    const ApplicationConfig real_config =
+        LoadApplicationConfig(real_file.path());
+    ValidateRealLocomotionImu(real_config, "none");
+    ValidateRealLocomotionImu(real_config, "external");
+    bool rejected = false;
     try {
-      static_cast<void>(LoadApplicationConfig(real_file.path()));
-      CHECK(false);
+      ValidateRealLocomotionImu(real_config, "local");
     } catch (const ConfigError& error) {
-      CHECK(error.field_path() == "runtime.imu_required");
+      rejected = error.field_path() == "runtime.imu_required";
     }
+    CHECK(rejected);
   }
   return 0;
 }

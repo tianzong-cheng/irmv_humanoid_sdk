@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Independent simulation owner. Ctrl-C closes the whole experiment; app x only leaves it."""
+"""Independent simulation owner. Ctrl-C closes the whole experiment; app x only
+leaves it, unless --stop-all then closes the runtime-only session in order."""
 
 import argparse
 import json
@@ -70,6 +71,7 @@ class Experiment:
         viewer_factory=None,
         viewer_no_shadow=False,
         locomotion_source=None,
+        stop_all=False,
     ):
         self.config = Path(config).resolve()
         self.active_config = self.config
@@ -96,6 +98,7 @@ class Experiment:
         self.viewer_follow = viewer_follow
         self.viewer_no_shadow = viewer_no_shadow
         self.locomotion_source = locomotion_source
+        self.stop_all = stop_all
         self.viewer_factory = viewer_factory
         self.viewer = None
         self.application_output = None
@@ -178,6 +181,17 @@ class Experiment:
                     self.application_output = None
 
     def preflight(self):
+        # A simulation run needs the local policy for every produced frame; an
+        # explicit none/external source can only fail later inside the
+        # application, after the engine and both SDK processes exist. Refuse it
+        # here, before the bootstrap, the engine or any child is started -
+        # including for --check-config.
+        if self.locomotion_source in ("none", "external"):
+            raise ValueError(
+                "--locomotion-source "
+                + self.locomotion_source
+                + " is unsupported: simulation requires local ONNX policy"
+            )
         active = self.config
         if self.config.is_file():
             self.snapshot = prepare_snapshot(self.config)
@@ -360,11 +374,25 @@ class Experiment:
                 and self.runner.coordinator.state != "Closed"
             ):
                 self.runner.request_stop()
+            application_code = self.children[1].poll()
             if (
-                self.children[1].poll() is not None
+                application_code == 0
+                and self.stop_all
+                and self.runner.coordinator.runtime_only
+                and self.runner.coordinator.state != "Closed"
+            ):
+                # The application left through its own clean handshake, so the
+                # coordinator holds a runtime-only session. --stop-all then
+                # closes that session with the ordered shutdown permit instead
+                # of declaring a forced, stopped-unproven stop.
+                self.runner.request_shutdown()
+            elif (
+                application_code not in (None, 0)
                 and not self.runner.coordinator.runtime_only
                 and self.runner.coordinator.state != "Closed"
             ):
+                # An unclean application exit has no clean handshake to wait
+                # for; fail the experiment rather than leaving it running.
                 self.runner.request_stop()
             self.thread.join(0.01)
             self._mirror_application_output()
@@ -494,8 +522,9 @@ def main():
     parser.add_argument(
         "--stop-all",
         action="store_true",
-        help="accepted for launcher parity; the simulation launcher already "
-        "owns and stops the whole run",
+        help="after a clean application exit, close the runtime-only session "
+        "with the coordinator's ordered shutdown instead of leaving the "
+        "simulation running; without it the run stays runtime-only",
     )
     parser.add_argument(
         "--check-config",
@@ -505,6 +534,15 @@ def main():
     args = parser.parse_args()
     if not args.viewer and (args.camera_follow or args.no_shadow):
         parser.error("--camera-follow and --no-shadow require --viewer")
+    if args.locomotion_source in ("none", "external"):
+        # The pinned interpreter, the engine and both SDK processes all come
+        # later; an unsupported source has no chance to become valid, so the
+        # CLI rejects it before the interpreter handoff.
+        parser.error(
+            "--locomotion-source "
+            + args.locomotion_source
+            + " is unsupported: simulation requires local ONNX policy"
+        )
     if not args.simulation_worker:
         os.execvp(
             args.python,
@@ -525,6 +563,7 @@ def main():
         viewer_follow=args.camera_follow,
         viewer_no_shadow=args.no_shadow,
         locomotion_source=args.locomotion_source,
+        stop_all=args.stop_all,
     )
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, experiment.notify_shutdown)

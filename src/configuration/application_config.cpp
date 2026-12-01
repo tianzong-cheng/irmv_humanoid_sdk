@@ -469,6 +469,22 @@ void ValidateSimulationPolicy(const ApplicationConfig &config,
          "must be a positive multiple of the control period");
 }
 
+void ValidateRealLocomotionImu(const ApplicationConfig &config,
+                               const std::string &source) {
+  // The source is what this run actually executes. A configuration may carry a
+  // model while the operator explicitly selects none/external: that run never
+  // builds an observation from the model, so it does not need the IMU. Only a
+  // local selection that will run a configured model needs it; an explicit
+  // local without a model is refused later by the model check, which keeps that
+  // more precise error.
+  if (config.runtime.deployment == "real" && source == "local" &&
+      !config.policy.model_path.empty() && !config.runtime.imu_required) {
+    Fail("runtime.imu_required",
+         "must be true for a Real deployment that runs the local policy: "
+         "projected_gravity and base_ang_vel need IMU feedback");
+  }
+}
+
 ApplicationConfig LoadApplicationConfig(const std::filesystem::path &path,
                                         const ConfigOverrides &overrides) {
   ApplicationConfig config;
@@ -490,16 +506,6 @@ ApplicationConfig LoadApplicationConfig(const std::filesystem::path &path,
                   config.supervision);
   ReadPolicy(application, application_path, config.runtime.joint_names,
              config.policy);
-  // The local policy's projected-gravity and base-angular-velocity terms are
-  // built from IMU feedback. A Real deployment that ships a local model and
-  // does not require the IMU would run the policy without those observations
-  // and only fail later at inference time, so it is refused at startup.
-  if (config.runtime.deployment == "real" &&
-      !config.policy.model_path.empty() && !config.runtime.imu_required) {
-    Fail("runtime.imu_required",
-         "must be true for a Real deployment that runs the local policy: "
-         "projected_gravity and base_ang_vel need IMU feedback");
-  }
   ReadExternalProducer(application, application_path, config.supervision,
                        config.external_producer);
   ReadInput(ObjectMember(document, "input", ""), "input",

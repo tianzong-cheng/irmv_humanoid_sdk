@@ -3,9 +3,21 @@
 #include <algorithm>
 
 namespace irmv::runtime {
+namespace {
+
+bool IsFresh(protocol::TimeUs stamp_us, protocol::TimeUs now_us,
+             protocol::TimeUs timeout_us) noexcept {
+  if (stamp_us == 0 || stamp_us > now_us) {
+    return false;
+  }
+  return now_us - stamp_us <= timeout_us;
+}
+
+}  // namespace
 
 std::size_t CollectHeartbeatModeChanges(
     const protocol::FeedbackSnapshot &feedback, std::size_t joint_count,
+    protocol::TimeUs now_us, protocol::TimeUs feedback_timeout_us,
     HeartbeatModeState *state, HeartbeatModeChange *out,
     std::size_t capacity) noexcept {
   if (state == nullptr) {
@@ -27,6 +39,12 @@ std::size_t CollectHeartbeatModeChanges(
       change.had_previous = !first;
       change.previous = first ? 0 : state->mode[index];
       change.current = joint.heartbeat_mode;
+      change.rx_stamp_us = joint.rx_stamp_us;
+      change.sample_age_us =
+          joint.rx_stamp_us != 0 && joint.rx_stamp_us <= now_us
+              ? now_us - joint.rx_stamp_us
+              : 0;
+      change.fresh = IsFresh(joint.rx_stamp_us, now_us, feedback_timeout_us);
       ++written;
     }
     state->observed[index] = true;
@@ -34,5 +52,4 @@ std::size_t CollectHeartbeatModeChanges(
   }
   return written;
 }
-
 }  // namespace irmv::runtime

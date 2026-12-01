@@ -11,6 +11,7 @@ directory that is neither the source nor the build tree: `irmv_sdk.py` imports
 module fails before argparse.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -105,6 +106,170 @@ def main() -> int:
                     file=sys.stderr,
                 )
                 return 1
+
+        # The installed entry has to do more than print help: it must resolve
+        # the launcher next to itself, forward the run options, and return the
+        # child's explicit exit code. Controlled executables replace the two
+        # processes; no device, DDS peer or source tree is involved.
+        runtime_argv = work / "runtime-argv.json"
+        application_argv = work / "application-argv.json"
+        runtime_stopped = work / "runtime-stopped"
+        runtime = bin_dir / "robot_runtime"
+        runtime.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, signal, sys, time\n"
+            "from pathlib import Path\n"
+            "def stop(signum, _frame):\n"
+            f"    Path({str(runtime_stopped)!r}).write_text(str(signum))\n"
+            "    sys.exit(0)\n"
+            # Readiness is printed only after the handler exists: a launcher
+            # that stops on BootCompleted must not race the registration.
+            "signal.signal(signal.SIGTERM, stop)\n"
+            f"Path({str(runtime_argv)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+            "print('INFO BootCompleted {event=1}', flush=True)\n"
+            "time.sleep(30)\n"
+        )
+        runtime.chmod(0o755)
+        application = bin_dir / "application"
+        application.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            f"Path({str(application_argv)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+            "os._exit(7)\n"
+        )
+        application.chmod(0o755)
+        config = work / "run.json"
+        config.write_text(json.dumps(dict(robot_instance="instance.json")) + "\n")
+        (work / "instance.json").write_text(
+            json.dumps(dict(schema_version=1, backend="fake")) + "\n"
+        )
+        environment["IRMV_LAUNCH_LOG_DIR"] = str(work / "logs")
+        run = subprocess.run(
+            [
+                str(entry),
+                "--config",
+                str(config),
+                "--stop-all",
+                "--locomotion-source",
+                "none",
+            ],
+            cwd=str(work),
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if run.returncode != 7:
+            print(
+                "the installed entry did not return the application's explicit "
+                f"exit code 7 (got {run.returncode})\n{run.stdout}{run.stderr}",
+                file=sys.stderr,
+            )
+            return 1
+        received = json.loads(application_argv.read_text())
+        if received != [
+            "--config",
+            str(config),
+            "--locomotion-source",
+            "none",
+        ]:
+            print(
+                "the installed entry did not forward the run options to the "
+                f"application: {received}\n{run.stdout}{run.stderr}",
+                file=sys.stderr,
+            )
+            return 1
+        if "--locomotion-source" in json.loads(runtime_argv.read_text()):
+            print(
+                "the installed entry forwarded the source to the runtime\n"
+                + run.stdout
+                + run.stderr,
+                file=sys.stderr,
+            )
+            return 1
+        if not runtime_stopped.is_file():
+            print(
+                "the installed --stop-all did not stop the runtime\n"
+                + run.stdout
+                + run.stderr,
+                file=sys.stderr,
+            )
+            return 1
+
+        # An installed --web simulation launch must refuse an unsupported
+        # source before Studio or the simulation launcher is entered. The
+        # fixture executables mark their entry; neither may run.
+        studio_started = work / "studio-started"
+        studio = bin_dir / "irmv_experiment_web"
+        studio.write_text(
+            "#!/usr/bin/env python3\n"
+            "from pathlib import Path\n"
+            f"Path({str(studio_started)!r}).write_text('1')\n"
+        )
+        studio.chmod(0o755)
+        sim_launcher_started = work / "sim-launcher-started"
+        sim_launcher = bin_dir / "sim_launch.py"
+        sim_launcher.write_text(
+            "#!/usr/bin/env python3\n"
+            "from pathlib import Path\n"
+            f"Path({str(sim_launcher_started)!r}).write_text('1')\n"
+        )
+        sim_launcher.chmod(0o755)
+        sim_config = work / "sim.json"
+        sim_config.write_text(
+            json.dumps(
+                dict(
+                    robot_instance="sim-instance.json",
+                    telemetry=dict(recorder=dict(enabled=True, directory="records")),
+                )
+            )
+            + "\n"
+        )
+        (work / "sim-instance.json").write_text(
+            json.dumps(dict(schema_version=1, backend="sim")) + "\n"
+        )
+        for source in ("none", "external"):
+            web = subprocess.run(
+                [
+                    str(entry),
+                    "--config",
+                    str(sim_config),
+                    "--web",
+                    "--locomotion-source",
+                    source,
+                ],
+                cwd=str(work),
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if web.returncode == 0:
+                print(
+                    f"the installed --web accepted the {source} simulation "
+                    f"source\n{web.stdout}{web.stderr}",
+                    file=sys.stderr,
+                )
+                return 1
+            if "requires local ONNX policy" not in web.stderr:
+                print(
+                    "the installed --web did not report the unsupported "
+                    f"simulation source {source}\n{web.stdout}{web.stderr}",
+                    file=sys.stderr,
+                )
+                return 1
+            for marker, what in (
+                (studio_started, "Studio"),
+                (sim_launcher_started, "the simulation launcher"),
+            ):
+                if marker.exists():
+                    print(
+                        f"the installed --web started {what} before rejecting "
+                        f"the {source} source\n{web.stdout}{web.stderr}",
+                        file=sys.stderr,
+                    )
+                    return 1
     return 0
 
 
