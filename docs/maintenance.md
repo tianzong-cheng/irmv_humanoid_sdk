@@ -26,15 +26,19 @@ Options:
   protocol.
 - `--torque-nm N` — magnitude is checked against `runtime.safety.torque_limits`
   of the selected joint.
-- `--duration-ms N`, `--rate-hz N` — load window and send/read rate.
+- `--duration-ms N`, `--rate-hz N` — load window and send/read rate. The tool
+  caps them at 60 000 ms and 1 000 Hz; a larger value is refused before the
+  device is opened.
 - `--execute` — perform writes. Without it, the plan is printed and no device is
   opened. Multi-axis dry runs are therefore always safe and non-writing.
 - `--isolated-bench` — the operator's attestation that the single actuator is
   physically isolated. Every executed write requires it together with
   `--execute`.
 - `--verify-position-tolerance-rad`, `--verify-velocity-tolerance-rad-s`,
-  `--verify-timeout-ms` — required positive values for zero reset. Missing,
-  zero or non-finite values are refused.
+  `--verify-timeout-ms` — required positive values for zero reset, capped at
+  0.5 rad, 5 rad/s and 60 000 ms. Missing, zero, non-finite or larger values are
+  refused. The caps are software bounds, not thermal, current or duty evidence;
+  the bench still needs external supervision.
 
 ## Executed-write arming
 
@@ -80,11 +84,13 @@ velocity limit is exceeded. Every non-target slot in every control frame is
 zero.
 
 At the end of the window, on SIGINT/SIGTERM, or after a stop condition, the tool
-makes a best-effort `zero` torque send followed by a best-effort disable. Each
-refusal is printed: a refused zero is reported as an unconfirmed physical state,
-and a refused disable as a motor that may still be enabled. An uncatchable kill
-cannot promise this cleanup; the runtime's own stop path does not depend on this
-tool running.
+makes a best-effort `zero` torque send, retries it up to three times when the
+host refuses it, then sends a best-effort disable. Each refusal is printed: a
+zero that never gets accepted is reported as an unconfirmed physical state, and
+a refused disable as a motor that may still be enabled. An accepted zero is
+still only a host submission, not proof that the drive applied it. An
+uncatchable kill cannot promise this cleanup; the runtime's own stop path does
+not depend on this tool running.
 
 The tool prints whether each frame was accepted by the host send path. That is
 not an acknowledgement from the motor firmware and is not a physical torque

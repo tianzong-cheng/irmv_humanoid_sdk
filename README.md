@@ -71,7 +71,11 @@ requires an explicit `--arm-real`, also accepted by
 the installed launcher. It permits drive writes; it is not hardware approval.
 Use only a bench-approved deployment configuration and complete the
 [physical release gates](docs/bench-acceptance.md#before-permitting-real-writes).
-For live Studio, enable `telemetry.recorder.enabled` in the deployment config.
+The installed launcher also forwards `--locomotion-source
+none|local|external` to the application and `--stop-all` to the supervisor
+loop; both are also accepted by the simulation launcher, where the whole run is
+always stopped together. For live Studio, enable
+`telemetry.recorder.enabled` in the deployment config.
 Studio uses the configured recorder directory and prints its local URL.
 For the read-only [Bench pose view](docs/experiment-web.md), declare the robot
 description once in the model layer: `urdf_path` (relative to `model.json`) and

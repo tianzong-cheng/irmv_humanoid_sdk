@@ -143,6 +143,15 @@ The deployment may narrow, never widen them:
 - `runtime.safety.joint_velocity_limits` and `runtime.safety.torque_limits`
   must cover the active logical joints exactly and may not exceed the model's
   per-joint requirements.
+- `runtime.safety.command_limits` bounds one accepted tracking command:
+  `kp`/`kd` maxima and a `tau_ff` maximum per joint. A command whose position
+  target leaves that joint's limits, whose target velocity exceeds
+  `target_velocity_limits`, whose gains exceed these maxima, or whose
+  feed-forward torque exceeds `tau_ff` is rejected as `InvalidCommand`; it is
+  never clamped or partially applied. `tau_ff` may not exceed the joint's
+  `torque_limits`.
+- Continuity bounds remain `runtime.continuity.{position,velocity,torque}_delta`
+  and are checked between accepted frames.
 - For a PR pair, the PR joint bounds also define the allowed PR workspace. AB
   actuator position, velocity and torque limits come from the `ab` joints and
   are kept separately; neither space substitutes for the other.
@@ -180,6 +189,12 @@ by model bus name and each binding supplies `device_index` and `channel`.
 Its `actuators` object is keyed by physical actuator name and each entry supplies
 `encoder_offset` in **rotor-side radians**. If an IMU is configured, the instance
 supplies `imu.hardware_id` and the model supplies `imu.baudrate`.
+`imu.hardware_id` must be the complete operating-system identity including
+`VID:PID=` and `SNR=<serial>` (for example
+`USB VID:PID=0483:5740 SNR=399037573137`); a substring can match another
+device. A Real deployment that runs the local policy must set
+`runtime.imu_required: true`, because the policy's projected-gravity and
+base-angular-velocity observations come from the IMU.
 
 The Real model defines each bus's vendor type, bit rates, ISO mode and
 termination. The model's `actuators` object defines each motor's `bus`,
@@ -229,16 +244,19 @@ assumption of the host code.
 The runtime and `irmv_maintenance` take an exclusive `flock` before opening a
 device. The lock identity is the physical device `(device_type, device_index)`
 and the IMU hardware id, not the configuration bus name. The default directory
-is `/run/lock/irmv`; `IRMV_LOCK_DIR` overrides it. Install the directory with a
-shared group, for example:
+is `/run/lock/irmv`; `IRMV_LOCK_DIR` overrides it. The lease refuses a lock
+directory that is a symlink or not a directory, is not owned by the current
+user, or is group- or world-writable. Each lock file must be a regular file
+owned by the current user, with one hard link and no group/other write bit;
+`O_NOFOLLOW` refuses a planted symlink. Create the directory owner-only:
 
 ```
-sudo install -d -m 0770 -g irmv /run/lock/irmv
+sudo install -d -m 0700 -o irmv -g irmv /run/lock/irmv
 ```
 
-The lock is advisory: it excludes the SDK processes that honour it, not an
-unrelated program that opens the vendor device directly. Stop legacy tools
-before starting the runtime.
+The installed `tmpfiles.d/irmv.conf` does the same. The lock is advisory: it
+excludes SDK processes that honour it, not an unrelated program that opens the
+vendor device directly. Stop legacy tools before starting the runtime.
 
 ## Freshness
 
