@@ -2,7 +2,7 @@
   "$comment": "Local pins of the real-backend dependencies. The commits are the ones this branch was built against; publishing them to the Codeup remotes is a separate delivery step.",
   "irmv_control": {
     "path": "deps/irmv_control",
-    "commit": "0f161dbeeb1837497a00e119b08e996b03a21074",
+    "commit": "7cbd07ddfef1adc9cd8fcf7e287a53245c80a562",
     "url": "git@codeup.aliyun.com:609a653640d06141cf86953a/IRMVControl.git"
   },
   "yis_imu_driver": {
