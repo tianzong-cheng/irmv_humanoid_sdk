@@ -47,6 +47,11 @@ class ScriptedDriverPort final : public DriverPort {
   WriteResult SendTorque(const TorqueOutput &output) override {
     ++send_calls;
     WriteResult result = next_result;
+    if (zero_refusals_remaining > 0 && output.count != 0 &&
+        output.torque[0] == 0.0) {
+      --zero_refusals_remaining;
+      result = WriteResult{false, 0x80000003u};
+    }
     sends.push_back(Send{output, result});
     return result;
   }
@@ -80,6 +85,7 @@ class ScriptedDriverPort final : public DriverPort {
   std::function<void()> before_read;
   std::function<void(const Command &)> on_command;
   WriteResult next_result{true, 0};
+  int zero_refusals_remaining{0};
   bool open_error{false};
   std::string open_error_message{"scripted open failure"};
 

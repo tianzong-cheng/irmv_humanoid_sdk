@@ -28,6 +28,19 @@ constexpr int kExitUsage = 2;
 
 constexpr std::uint8_t kResetZeroCommand = 0xFF;
 
+// Bounds of one maintenance invocation. They are deliberately conservative
+// software caps, not hardware limits: the tool cannot measure duty, thermal or
+// current margins, so it refuses to run an unbounded experiment on a bench.
+constexpr long long kMaxDurationMs = 60'000;
+constexpr long long kMaxRateHz = 1'000;
+constexpr long long kMaxVerifyTimeoutMs = 60'000;
+constexpr double kMaxPositionToleranceRad = 0.5;
+constexpr double kMaxVelocityToleranceRadS = 5.0;
+// A closing zero frame is the only stop request this tool can submit. A
+// refusal is retried a bounded number of times before the disable; a single
+// accepted submission is still host evidence, never proof of physical state.
+constexpr int kZeroCleanupAttempts = 3;
+
 std::atomic<bool> g_stop{false};
 
 extern "C" void HandleStop(int) { g_stop.store(true); }
@@ -123,38 +136,46 @@ bool Parse(std::vector<std::string> arguments, bool require_config,
     } else if (argument == "--duration-ms") {
       if (!ReadValue(arguments, &index, &value) ||
           !ParseInteger(value, &parsed->duration_ms) ||
-          parsed->duration_ms <= 0) {
-        *error = "--duration-ms requires a positive integer";
+          parsed->duration_ms <= 0 || parsed->duration_ms > kMaxDurationMs) {
+        *error = "--duration-ms requires an integer in [1, " +
+                 std::to_string(kMaxDurationMs) + "]";
         return false;
       }
       parsed->duration_given = true;
     } else if (argument == "--rate-hz") {
       long long rate = 0;
       if (!ReadValue(arguments, &index, &value) ||
-          !ParseInteger(value, &rate) || rate <= 0 || rate > 100000) {
-        *error = "--rate-hz requires a positive integer";
+          !ParseInteger(value, &rate) || rate <= 0 || rate > kMaxRateHz) {
+        *error = "--rate-hz requires an integer in [1, " +
+                 std::to_string(kMaxRateHz) + "]";
         return false;
       }
       parsed->rate_hz = static_cast<std::uint32_t>(rate);
     } else if (argument == "--verify-position-tolerance-rad") {
       if (!ReadValue(arguments, &index, &value) ||
           !ParseDouble(value, &parsed->position_tolerance) ||
-          parsed->position_tolerance <= 0.0) {
-        *error = "--verify-position-tolerance-rad requires a positive number";
+          parsed->position_tolerance <= 0.0 ||
+          parsed->position_tolerance > kMaxPositionToleranceRad) {
+        *error = "--verify-position-tolerance-rad requires a number in (0, " +
+                 std::to_string(kMaxPositionToleranceRad) + "]";
         return false;
       }
     } else if (argument == "--verify-velocity-tolerance-rad-s") {
       if (!ReadValue(arguments, &index, &value) ||
           !ParseDouble(value, &parsed->velocity_tolerance) ||
-          parsed->velocity_tolerance <= 0.0) {
-        *error = "--verify-velocity-tolerance-rad-s requires a positive number";
+          parsed->velocity_tolerance <= 0.0 ||
+          parsed->velocity_tolerance > kMaxVelocityToleranceRadS) {
+        *error = "--verify-velocity-tolerance-rad-s requires a number in (0, " +
+                 std::to_string(kMaxVelocityToleranceRadS) + "]";
         return false;
       }
     } else if (argument == "--verify-timeout-ms") {
       if (!ReadValue(arguments, &index, &value) ||
           !ParseInteger(value, &parsed->verify_timeout_ms) ||
-          parsed->verify_timeout_ms <= 0) {
-        *error = "--verify-timeout-ms requires a positive integer";
+          parsed->verify_timeout_ms <= 0 ||
+          parsed->verify_timeout_ms > kMaxVerifyTimeoutMs) {
+        *error = "--verify-timeout-ms requires an integer in [1, " +
+                 std::to_string(kMaxVerifyTimeoutMs) + "]";
         return false;
       }
     } else if (argument.size() > 2 && argument.rfind("--", 0) == 0) {
@@ -501,26 +522,45 @@ int LoadTest(const configuration::RuntimeConfig &config,
     bool clean = true;
     hardware::TorqueOutput zero;
     zero.count = count;
-    try {
-      const hardware::WriteResult stopped = port.SendTorque(zero);
-      if (stopped.accepted) {
-        out << "motor-load-test: closing zero frame accepted\n";
-      } else {
-        clean = false;
-        out << "motor-load-test: closing zero frame refused (0x" << std::hex
-            << stopped.error_code << std::dec
+    bool zero_accepted = false;
+    std::uint32_t zero_code = 0;
+    std::string zero_exception;
+    for (int attempt = 1; attempt <= kZeroCleanupAttempts; ++attempt) {
+      try {
+        const hardware::WriteResult stopped = port.SendTorque(zero);
+        if (stopped.accepted) {
+          zero_accepted = true;
+          out << "motor-load-test: closing zero frame accepted after "
+              << attempt << " attempt(s)\n";
+          break;
+        }
+        zero_code = stopped.error_code;
+        zero_exception.clear();
+      } catch (const std::exception &exception) {
+        zero_code = 0;
+        zero_exception = exception.what();
+      } catch (...) {
+        zero_code = 0;
+        zero_exception = "unknown exception";
+      }
+      if (attempt < kZeroCleanupAttempts) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+    }
+    if (!zero_accepted) {
+      clean = false;
+      if (zero_exception.empty()) {
+        out << "motor-load-test: closing zero frame refused after "
+            << kZeroCleanupAttempts << " attempt(s) (0x" << std::hex
+            << zero_code << std::dec
             << "); the motor may still be applying the last torque; remove "
                "power from the bench\n";
+      } else {
+        out << "motor-load-test: closing zero frame threw on the last of "
+            << kZeroCleanupAttempts << " attempt(s): " << zero_exception
+            << "; the physical state is unconfirmed; remove power from the "
+               "bench\n";
       }
-    } catch (const std::exception &exception) {
-      clean = false;
-      out << "motor-load-test: closing zero frame threw: " << exception.what()
-          << "; the physical state is unconfirmed; remove power from the "
-             "bench\n";
-    } catch (...) {
-      clean = false;
-      out << "motor-load-test: closing zero frame threw an unknown exception; "
-             "the physical state is unconfirmed; remove power from the bench\n";
     }
     // The disable is attempted even when the zero send failed or threw.
     try {

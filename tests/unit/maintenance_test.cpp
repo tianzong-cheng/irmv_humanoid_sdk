@@ -1,3 +1,5 @@
+#include <sys/stat.h>
+
 #include <chrono>
 #include <csignal>
 #include <cstdint>
@@ -323,6 +325,7 @@ class TemporaryLockDirectory {
     path_ = std::filesystem::temp_directory_path() /
             ("irmv-maintenance-lock-" + std::to_string(next_id++));
     std::filesystem::create_directories(path_);
+    ::chmod(path_.c_str(), 0700);
     ::setenv("IRMV_LOCK_DIR", path_.c_str(), 1);
   }
   ~TemporaryLockDirectory() {
@@ -421,6 +424,48 @@ int main() {
               {"motor-load-test", "--joint", "bench", "--torque-nm", "100",
                "--duration-ms", "5", "--execute", "--isolated-bench"}) == 2);
     CHECK(over_torque.port.open_calls == 0);
+  }
+
+  // Duration, rate and verification tolerances have explicit upper bounds, so
+  // a typo cannot turn a bench check into an unbounded experiment.
+  {
+    const auto config = IsolatedConfig();
+    Fixture duration;
+    CHECK(CallWithConfig(duration, config,
+                         {"motor-load-test", "--joint", "bench", "--torque-nm",
+                          "1", "--duration-ms", "60001", "--execute",
+                          "--isolated-bench"}) == 2);
+    CHECK(duration.port.open_calls == 0);
+    Fixture rate;
+    CHECK(CallWithConfig(rate, config,
+                         {"motor-load-test", "--joint", "bench", "--torque-nm",
+                          "1", "--duration-ms", "5", "--rate-hz", "1001",
+                          "--execute", "--isolated-bench"}) == 2);
+    CHECK(rate.port.open_calls == 0);
+    Fixture position;
+    CHECK(CallWithConfig(position, config,
+                         {"motor-zero-reset", "--joint", "bench",
+                          "--verify-position-tolerance-rad", "0.51",
+                          "--verify-velocity-tolerance-rad-s", "0.1",
+                          "--verify-timeout-ms", "10", "--execute",
+                          "--isolated-bench"}) == 2);
+    CHECK(position.port.open_calls == 0);
+    Fixture velocity;
+    CHECK(CallWithConfig(velocity, config,
+                         {"motor-zero-reset", "--joint", "bench",
+                          "--verify-position-tolerance-rad", "0.01",
+                          "--verify-velocity-tolerance-rad-s", "5.1",
+                          "--verify-timeout-ms", "10", "--execute",
+                          "--isolated-bench"}) == 2);
+    CHECK(velocity.port.open_calls == 0);
+    Fixture timeout;
+    CHECK(CallWithConfig(timeout, config,
+                         {"motor-zero-reset", "--joint", "bench",
+                          "--verify-position-tolerance-rad", "0.01",
+                          "--verify-velocity-tolerance-rad-s", "0.1",
+                          "--verify-timeout-ms", "60001", "--execute",
+                          "--isolated-bench"}) == 2);
+    CHECK(timeout.port.open_calls == 0);
   }
 
   // Executed writes are refused before Open on a multi-actuator configuration,
@@ -614,12 +659,29 @@ int main() {
     fixture.port.before_read = [&fixture] { Prime(fixture); };
     fixture.port.next_result = WriteResult{false, 0x80000003u};
     CHECK(CallWithConfig(fixture, config, LoadArgs()) == 1);
-    CHECK(fixture.port.send_calls == 2);
+    CHECK(fixture.port.send_calls == 4);
     CHECK(fixture.port.command_calls == 1);
     CHECK(Contains(fixture.out.str(), "send refused"));
     CHECK(Contains(fixture.out.str(), "closing zero frame refused"));
     CHECK(Contains(fixture.out.str(), "physical state is unconfirmed"));
     CHECK(Contains(fixture.out.str(), "remove power"));
+  }
+
+  // A refused closing zero frame is retried; one accepted retry keeps the run
+  // clean and the disable still follows it.
+  {
+    const auto config = IsolatedConfig();
+    Fixture fixture;
+    Prime(fixture);
+    fixture.port.before_read = [&fixture] { Prime(fixture); };
+    fixture.port.zero_refusals_remaining = 1;
+    CHECK(CallWithConfig(fixture, config, LoadArgs()) == 0);
+    CHECK(fixture.port.send_calls >= 3);
+    CHECK(fixture.port.sends.back().result.accepted);
+    CHECK(fixture.port.sends.back().output.torque[0] == 0.0);
+    CHECK(fixture.port.command_calls == 1);
+    CHECK(Contains(fixture.out.str(),
+                   "closing zero frame accepted after 2 attempt"));
   }
 
   // A refused cleanup disable is visible and makes the run fail.
