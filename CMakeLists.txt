@@ -483,6 +483,19 @@ target_link_libraries(device_lease_test PRIVATE irmv_hardware)
 add_test(NAME device_lease_test COMMAND device_lease_test)
 set_tests_properties(device_lease_test PROPERTIES LABELS core)
 
+add_executable(heartbeat_diagnostics_test
+               tests/unit/heartbeat_diagnostics_test.cpp)
+target_compile_features(heartbeat_diagnostics_test PRIVATE cxx_std_17)
+target_include_directories(
+  heartbeat_diagnostics_test
+  PRIVATE
+    "${PROJECT_SOURCE_DIR}/include"
+    "${PROJECT_SOURCE_DIR}/tests"
+)
+target_link_libraries(heartbeat_diagnostics_test PRIVATE irmv_runtime)
+add_test(NAME heartbeat_diagnostics_test COMMAND heartbeat_diagnostics_test)
+set_tests_properties(heartbeat_diagnostics_test PROPERTIES LABELS core)
+
 add_executable(real_backend_test tests/unit/real_backend_test.cpp)
 target_compile_features(real_backend_test PRIVATE cxx_std_17)
 target_include_directories(
@@ -542,6 +555,7 @@ add_library(
   src/runtime/safety.cpp
   src/runtime/fault_tracker.cpp
   src/runtime/command_gate.cpp
+  src/runtime/heartbeat_diagnostics.cpp
   src/runtime/execution_fsm.cpp
   src/runtime/states/boot.cpp
   src/runtime/states/zero_torque.cpp

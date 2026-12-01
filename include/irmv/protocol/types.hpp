@@ -205,6 +205,12 @@ struct JointFeedback {
   TimeUs rx_stamp_us{0};
   double freq_hz{0.0};
   std::uint32_t error_code{0};
+  // Decoded drive Mode from the heartbeat that produced this sample. It is a
+  // host diagnostic of the drive's own state machine, not a measurement of
+  // torque and not part of the frozen wire contract: codecs copy only the
+  // fields above, so a remote consumer still sees the original payload.
+  bool heartbeat_observed{false};
+  std::uint8_t heartbeat_mode{0};
 };
 
 struct ImuFeedback {

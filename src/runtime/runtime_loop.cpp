@@ -30,6 +30,7 @@
 #include "irmv/hardware/sim_backend.hpp"
 #include "irmv/protocol/validation.hpp"
 #include "irmv/runtime/execution_fsm.hpp"
+#include "irmv/runtime/heartbeat_diagnostics.hpp"
 #include "irmv/runtime/shutdown_authorization.hpp"
 #include "irmv/simulation/runtime_driver.hpp"
 #include "irmv/telemetry/diagnostic_write.hpp"
@@ -1042,6 +1043,36 @@ void LogTickEvents(telemetry::Logger &logger, const ExecutionFsm &fsm,
                            : static_cast<std::uint64_t>(tick_us - lease_us));
       record.UintField("expiry_tick_us", tick_us);
       record.UintField("expiry_stamp_us", event.stamp_us);
+    }
+    logger.TryLog(record.event());
+  }
+}
+
+// Logs the drive Mode transitions the backend reported through feedback. The
+// first observation and every later change are one line each; an unchanged
+// Mode is silent. Mode is the drive's own state-machine value, not a host
+// enable acknowledgement.
+void LogHeartbeatModeChanges(telemetry::Logger &logger,
+                             const configuration::RuntimeConfig &config,
+                             const TickResult &result,
+                             HeartbeatModeState *state) {
+  HeartbeatModeChange changes[protocol::kMaxJoints];
+  const std::size_t count =
+      CollectHeartbeatModeChanges(result.state.feedback, config.joint_count(),
+                                  state, changes, protocol::kMaxJoints);
+  for (std::size_t index = 0; index < count; ++index) {
+    const HeartbeatModeChange &change = changes[index];
+    LogRecord record(
+        configuration::LogLevel::Info, result.state.stamp_us,
+        result.state.state_seq, "runtime",
+        change.had_previous ? "drive_mode_changed" : "drive_mode_observed");
+    record.UintField("joint_index", change.joint);
+    if (change.joint < config.joint_names.size()) {
+      record.Field("joint", config.joint_names[change.joint]);
+    }
+    record.UintField("mode", change.current);
+    if (change.had_previous) {
+      record.UintField("previous_mode", change.previous);
     }
     logger.TryLog(record.event());
   }
@@ -2201,6 +2232,7 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
   protocol::TimeUs next_status_us = process_start_us + kStatusIntervalUs;
   auto deadline = Clock::now();
   ShutdownPlanner shutdown;
+  HeartbeatModeState heartbeat_modes;
 
   while (true) {
     if (simulation_driver) {
@@ -2288,6 +2320,7 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
     counters.fsm_dropped =
         result.dropped_result_count + result.dropped_event_count;
     LogTickEvents(logger, fsm, result);
+    LogHeartbeatModeChanges(logger, config, result, &heartbeat_modes);
 
     // Fault occurrences are not sampled at the recorder's rate: a condition the
     // state machine reports as new is submitted on every tick, whether or not

@@ -106,6 +106,8 @@ class IrmvDriverPort final : public DriverPort {
       heartbeat.observed = sample.rx_stamp_us != 0;
       heartbeat.mode = sample.heartbeat_mode;
       heartbeat.rx_stamp_us = sample.rx_stamp_us;
+      snapshot.joints[index].heartbeat_observed = heartbeat.observed;
+      snapshot.joints[index].heartbeat_mode = heartbeat.mode;
     }
     snapshot.imu.valid = raw.imu.valid;
     snapshot.imu.orientation_rpy = raw.imu.orientation_rpy;
