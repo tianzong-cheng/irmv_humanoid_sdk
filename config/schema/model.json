@@ -26,6 +26,12 @@
     "parallel_ankles": [
       "buses",
       "actuators"
+    ],
+    "urdf_path": [
+      "imu_link"
+    ],
+    "imu_link": [
+      "urdf_path"
     ]
   },
   "properties": {
@@ -118,6 +124,20 @@
         }
       },
       "$comment": "Real only and optional."
+    },
+    "urdf_path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^[^\\u0000]+$",
+      "$comment": "The robot description this model revision was derived from, resolved against this file. The Bench view renders it and a Sim launch converts it to the engine asset. Declare it with imu_link or not at all."
+    },
+    "imu_link": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[^\\u0000]+$",
+      "$comment": "URDF link rigidly carrying the IMU. The Bench view frames orientation through it and a Sim launch places its virtual IMU there. This file is the only source of both values."
     }
   },
   "$defs": {

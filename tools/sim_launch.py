@@ -18,6 +18,7 @@ from irmv_console import application_line, notice, shutdown_result
 from simulation.assets import verify_binding, verify_preparation
 from simulation.layers import resolve as resolve_layers
 from simulation.main import Runner, load_bootstrap, warp_engine
+from simulation.model_launch import prepare_snapshot
 
 
 def identities():
@@ -70,6 +71,8 @@ class Experiment:
         viewer_no_shadow=False,
     ):
         self.config = Path(config).resolve()
+        self.active_config = self.config
+        self.snapshot = None
         self.runtime = Path(runtime).resolve()
         self.application = Path(application).resolve()
         self.normalizer = Path(
@@ -173,11 +176,18 @@ class Experiment:
                     self.application_output = None
 
     def preflight(self):
+        active = self.config
         if self.config.is_file():
-            validate_preparation(self.config)
+            self.snapshot = prepare_snapshot(self.config)
+            if self.snapshot is not None:
+                active = self.snapshot.config
+                notice("Evidence", str(self.snapshot.directory / "run"))
+        self.active_config = active
+        if active.is_file():
+            validate_preparation(active)
         normalized = json.loads(
             subprocess.check_output(
-                [str(self.normalizer), str(self.config)]
+                [str(self.normalizer), str(active)]
                 + (["--domain", str(self.domain)] if self.domain is not None else []),
                 text=True,
                 timeout=30,
@@ -185,6 +195,11 @@ class Experiment:
         )
         self.directory = Path(normalized.pop("socket_directory"))
         self.evidence = self.binding(normalized)
+        manifest = self.evidence.get("asset")
+        if isinstance(manifest, dict) and manifest.get("imu_body"):
+            # The prepared manifest names the compiled body carrying the site;
+            # the SDK loader's model layer does not carry engine names.
+            normalized["engine_config"]["imu_body"] = manifest["imu_body"]
         return normalized
 
     def _start_simulator(self, n, bootstrap, asset_digest, viewer_input):
@@ -301,7 +316,7 @@ class Experiment:
                 fds = (application_input.fileno(),)
             self.children.append(
                 subprocess.Popen(
-                    [str(binary), "--config", str(self.config)]
+                    [str(binary), "--config", str(self.active_config)]
                     + (
                         ["--domain", str(self.domain)]
                         if self.domain is not None

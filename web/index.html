@@ -241,18 +241,59 @@
       </section>
 
       <section id="page-maintenance" class="page" hidden>
-        <div class="records-panel">
-          <h1>Bench maintenance</h1>
-          <div class="maintenance-notice">
-            <span class="notice-symbol" aria-hidden="true">◇</span>
+        <div class="bench-panel">
+          <header class="bench-header">
             <div>
-              <h2>Maintenance is not available here yet</h2>
-              <p>
-                Use the SDK maintenance tool for bench tasks. This workbench
-                only reads telemetry and recordings.
+              <p class="bench-eyebrow">Bench maintenance</p>
+              <h1>Robot pose</h1>
+              <p id="bench-lede" class="bench-lede">
+                Read-only measured pose of the current latched Bench run.
               </p>
             </div>
+            <span
+              id="bench-liveness"
+              class="bench-liveness"
+              data-state="unavailable"
+              role="status"
+              >Telemetry unavailable</span
+            >
+          </header>
+
+          <div id="bench-prompt" class="bench-prompt" hidden role="status">
+            <h2>Secure the mechanism, then enter Bench</h2>
+            <p>
+              Support the robot mechanically before pressing
+              <kbd id="bench-key">b</kbd> in the SDK terminal. The terminal
+              request latches out drive output; this page sends no command.
+            </p>
+            <p>
+              Motion stays latched out after Bench. To regain control, stop the
+              existing <code>robot_runtime</code>, then restart the SDK
+              explicitly with <code>--arm-real</code>.
+            </p>
           </div>
+
+          <p
+            id="bench-message"
+            class="bench-message"
+            role="status"
+            aria-live="polite"
+          ></p>
+
+          <figure id="bench-stage" class="bench-stage" hidden>
+            <canvas
+              id="bench-canvas"
+              class="bench-canvas"
+              aria-label="Measured robot pose"
+            ></canvas>
+            <figcaption id="bench-caption" class="bench-caption"></figcaption>
+          </figure>
+
+          <p class="bench-footnote">
+            The view is evidence of reported standby, not a PWM acknowledgement
+            or a safe-to-touch signal. Physical isolation and mechanical support
+            remain independent prerequisites.
+          </p>
         </div>
       </section>
     </main>

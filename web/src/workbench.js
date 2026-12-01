@@ -5,6 +5,7 @@
  */
 
 import { Api, LatestQuery, RequestGate, SeriesCache, Us } from './api.js';
+import { BenchPoseView } from './bench_pose.js';
 import { AddCurve, RemoveCurve, SetAxisRange } from './chart_model.js';
 import {
   CloseChart,
@@ -93,6 +94,7 @@ export class Workbench {
     this.lastCursorAt = undefined;
     this.cursorTimer = null;
     this.pendingCursor = undefined;
+    this.benchPose = null;
   }
 
   $(selector) {
@@ -135,6 +137,10 @@ export class Workbench {
       this.timeWindow,
       null,
     );
+    this.benchPose = new BenchPoseView({
+      document: this.document,
+      api: this.api,
+    });
     this.BindControls();
     await Promise.all([this.RefreshRuns(), this.RefreshLayouts()]);
     const saved = globalThis.localStorage?.getItem('irmv.workbench.layout');
@@ -283,6 +289,11 @@ export class Workbench {
       if (element) {
         element.hidden = name !== page;
       }
+    }
+    if (page === 'maintenance') {
+      this.benchPose?.Open();
+    } else {
+      this.benchPose?.Close();
     }
   }
 

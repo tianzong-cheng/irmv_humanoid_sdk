@@ -10,7 +10,7 @@ file declaring it.
 | --- | --- |
 | `run.json` | Active coordinates, running limits, gains, policy, I/O, telemetry and DDS. |
 | `instance.json` | The model and backend of this instance, per-unit calibration and device binding, or the Sim configuration reference. |
-| `model.json` | Joint topology, physical limits, geometry, fixed bus and motor assignments, motor specifications and installation direction. |
+| `model.json` | Joint topology, physical limits, geometry, fixed bus and motor assignments, motor specifications and installation direction; the robot description (`urdf_path`) and the link carrying the IMU (`imu_link`) shared by the Bench view and a Sim launch. |
 | `simulation.json` | Sim-only asset bindings, physics and launch settings. |
 
 Schemas are in `config/schema/`. The packaged Fake trio is in `etc/irmv/fake/`.

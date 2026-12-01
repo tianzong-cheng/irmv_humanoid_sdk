@@ -45,16 +45,18 @@ manifest is refused by configure rather than silently accepted.
 
 
 For daily use, install the `sim` preset as described in the
-[README](../README.md#launch-an-installed-sdk), provision the prepared
-`run.json` as `etc/irmv/run.json` with its `instance.json`, `model.json` and
-`simulation.json` references intact. Keep the prepared XML next to its manifest
-and mesh directory. Run `irmv-sdk`.
+[README](../README.md#launch-an-installed-sdk), provision `run.json` as
+`etc/irmv/run.json` with its `instance.json`, `model.json` and
+`simulation.json` references intact, and declare the robot description once in
+`model.json` as `urdf_path` (resolved against that file) with `imu_link`. Each
+launch converts that URDF to the engine asset in a fresh private run directory;
+there is no cached conversion. Run `irmv-sdk`.
 Use `--web` for IRMV Studio and `--viewer` for a native window. `--web`
 always prints the URL once Studio is ready and tries to open it in the
 default browser on a desktop. If it doesn't open, use the printed URL.
 The installed entry allocates a fresh private simulation run directory on each
-invocation and prints its evidence path. It leaves the provisioned configuration and
-prepared assets unchanged.
+invocation and prints its evidence path. It leaves the provisioned configuration
+unchanged.
 
 For direct execution from the source tree:
 

@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
 import secrets
+import stat
 import threading
 from collections import deque
 from http import HTTPStatus
@@ -22,11 +24,45 @@ from .bridge import BridgePool
 from .catalog import CatalogError, paginate, valid_run_id
 from .layout_store import LayoutError, LayoutStore
 from .live_store import LiveError, LiveReceiver, LiveStore
+from .urdf_model import UrdfError, load_urdf
 
 _MAX_BODY_BYTES = 1024 * 1024
 _MAX_ACTIVE_REQUESTS = 8
 _MAX_TOKENS = 64
 _COOKIE_NAME = "irmv_web_token"
+_MAX_ASSET_BYTES = 64 * 1024 * 1024
+
+
+def _open_asset_beneath(root_fd: int, relative: str) -> int:
+    """Open one allowlisted asset without following any symlink.
+
+    The final descriptor is regular-file only, so a FIFO cannot block the
+    service while it waits for a writer.
+    """
+    parts = relative.split("/")
+    if not parts or any(part in {"", ".", ".."} or "\x00" in part for part in parts):
+        raise OSError("the asset path is refused")
+    directory_fd = os.dup(root_fd)
+    try:
+        for part in parts[:-1]:
+            next_fd = os.open(
+                part,
+                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                dir_fd=directory_fd,
+            )
+            os.close(directory_fd)
+            directory_fd = next_fd
+        file_fd = os.open(
+            parts[-1],
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+            dir_fd=directory_fd,
+        )
+    finally:
+        os.close(directory_fd)
+    if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+        os.close(file_fd)
+        raise OSError("the asset is not a regular file")
+    return file_fd
 
 
 class ExperimentWebServer:
@@ -38,12 +74,41 @@ class ExperimentWebServer:
         assets: Path,
         port: int = 0,
         telemetry_socket: Path | None = None,
+        urdf: Path | None = None,
+        imu_link: str | None = None,
     ) -> None:
         self.records_root = Path(records_root)
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.reader = Path(reader)
         self.assets = Path(assets)
+        self.bench_urdf = None
+        self.bench_urdf_error = None
+        self.bench_assets: dict[str, Path] = {}
+        self.bench_asset_root_fd: int | None = None
+        self.imu_link = imu_link
+        if imu_link and urdf is None:
+            raise ValueError("the IMU link requires a URDF")
+        if urdf is None:
+            self.bench_urdf_error = "No URDF was configured for the bench pose view."
+        else:
+            supplied = Path(urdf)
+            if not supplied.is_file():
+                raise ValueError(f"the URDF does not exist: {supplied}")
+            try:
+                self.bench_urdf, self.bench_assets = load_urdf(supplied)
+                self.bench_asset_root_fd = os.open(
+                    supplied.resolve().parent,
+                    os.O_RDONLY | os.O_DIRECTORY,
+                )
+            except (OSError, UrdfError) as error:
+                self.bench_urdf_error = str(error)
+            if (
+                imu_link
+                and self.bench_urdf is not None
+                and imu_link not in {link["name"] for link in self.bench_urdf["links"]}
+            ):
+                raise ValueError(f"the IMU link is not in the URDF: {imu_link}")
         self.pool = BridgePool(self.reader, self.records_root)
         self.layouts = LayoutStore(self.data_dir)
         self.live = LiveStore(self.records_root)
@@ -98,6 +163,9 @@ class ExperimentWebServer:
         finally:
             self.live_receiver.close()
             self.pool.close()
+            if self.bench_asset_root_fd is not None:
+                os.close(self.bench_asset_root_fd)
+                self.bench_asset_root_fd = None
             self._http.server_close()
 
     def shutdown(self) -> None:
@@ -296,6 +364,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _serve_static(self) -> bool:
         path = unquote(urlsplit(self.path).path)
+        if path.startswith("/bench-asset/"):
+            self._serve_bench_asset(path)
+            return True
         if path == "/":
             path = "/index.html"
         if "\x00" in path or ".." in Path(path).parts:
@@ -327,6 +398,63 @@ class _Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
         return True
+
+    def _serve_bench_asset(self, path: str) -> None:
+        if "\x00" in path or ".." in Path(path).parts:
+            _error(self, HTTPStatus.BAD_REQUEST, "the path is refused")
+            return
+        if not self._authorized():
+            _error(self, HTTPStatus.UNAUTHORIZED, "the bootstrap cookie is missing")
+            return
+        relative = path[len("/bench-asset/") :]
+        if relative not in self.app.bench_assets:
+            _error(self, HTTPStatus.NOT_FOUND, "the resource does not exist")
+            return
+        root_fd = self.app.bench_asset_root_fd
+        if root_fd is None:
+            _error(
+                self,
+                HTTPStatus.NOT_FOUND,
+                "the asset bundle is no longer available",
+            )
+            return
+        try:
+            asset_fd = _open_asset_beneath(root_fd, relative)
+        except OSError:
+            _error(
+                self,
+                HTTPStatus.NOT_FOUND,
+                "the resource is no longer available",
+            )
+            return
+        try:
+            size = os.fstat(asset_fd).st_size
+            if size > _MAX_ASSET_BYTES:
+                _error(
+                    self, HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "the asset is too large"
+                )
+                return
+            chunks = []
+            remaining = size
+            while remaining > 0:
+                chunk = os.read(asset_fd, min(1024 * 1024, remaining))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            content = b"".join(chunks)
+        finally:
+            os.close(asset_fd)
+        try:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(len(content)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(content)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     # -- routes -------------------------------------------------------------
 
@@ -468,6 +596,35 @@ class _Handler(BaseHTTPRequestHandler):
                 _error(self, HTTPStatus.NOT_FOUND, str(error))
                 return
             _json_response(self, HTTPStatus.OK, snapshot)
+            return
+        if parts == ["api", "bench", "state"]:
+            state = self.app.live.BenchState()
+            if state.get("available") and self.app.imu_link:
+                imu = dict(state.get("imu") or {})
+                orientation = dict(imu.get("orientation_rpy") or {})
+                orientation["axis_frame"] = self.app.imu_link
+                imu["orientation_rpy"] = orientation
+                state["imu"] = imu
+                state["imu_frame_source"] = "operator"
+            _json_response(self, HTTPStatus.OK, {"ok": True, **state})
+            return
+        if parts == ["api", "bench", "urdf"]:
+            if self.app.bench_urdf is None:
+                _json_response(
+                    self,
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "available": False,
+                        "error": self.app.bench_urdf_error,
+                    },
+                )
+                return
+            _json_response(
+                self,
+                HTTPStatus.OK,
+                {"ok": True, "available": True, **self.app.bench_urdf},
+            )
             return
         if parts == ["api", "layouts"]:
             page, continuation = self.app.layouts.list_page(

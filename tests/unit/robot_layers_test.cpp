@@ -162,6 +162,27 @@ int main() {
   run["ankle_control_space"] = {{"ankle", "pr"}};
   run.erase("ankle_feedback_skew_us");
   run["ankle_feedback_skew_us"] = {{"ankle", 1000}};
+
+  // The robot description and the IMU link are model facts: one declaration
+  // serves the Bench view and a Sim launch, and a half pair is refused. The
+  // resolved values are part of the configuration identity.
+  model["urdf_path"] = "robot.urdf";
+  model["imu_link"] = "imu_link";
+  write("moved.json", model);
+  write("run.json", run);
+  const auto with_urdf = LoadConfig(root / "run.json");
+  CHECK(with_urdf.config_id != real.config_id);
+  model.erase("imu_link");
+  write("moved.json", model);
+  CHECK(rejects());
+  model["imu_link"] = "";
+  write("moved.json", model);
+  CHECK(rejects());
+  model.erase("imu_link");
+  model.erase("urdf_path");
+  write("moved.json", model);
+  CHECK(LoadConfig(root / "run.json").config_id == real.config_id);
+
   // A Fake run that carries the pair timing map would accept a field with no
   // meaning; the map is tied to the declared pairs.
   Json fake_run = run;

@@ -27,6 +27,18 @@ from urllib.parse import unquote
 from .catalog import canonical_records_root
 
 
+def _host_boot_id() -> str:
+    try:
+        return (
+            Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+        )
+    except OSError:
+        return ""
+
+
+_HOST_BOOT_ID = _host_boot_id()
+
+
 class LiveError(ValueError):
     """A message or subscription the live store refuses."""
 
@@ -136,6 +148,7 @@ class _RunTail:
         self.transport_losses = 0
         self.last_transport_seq = 0
         self.pending = True
+        self.latest_key: tuple | None = None
         self.last_arrival_ms = 0.0
         self.bytes = 0
         self.fault_bytes = 0
@@ -295,16 +308,30 @@ class LiveStore:
             if existing is not None:
                 if existing["payload"] == payload:
                     # A retransmission is not a change: it must not advance the
-                    # revision the browser polls.
+                    # revision the browser polls, and it must not renew the
+                    # freshness of the row it repeats.
                     run.last_transport_seq = max(run.last_transport_seq, transport_seq)
                     return
                 self._bytes -= existing["bytes"]
                 run.bytes -= existing["bytes"]
+            newer = run.latest_key is None or sample["key"] > run.latest_key
             run.samples[sample["key"]] = {
                 "stamp_us": sample["stamp_us"],
                 "payload": payload,
                 "bytes": size,
+                # Only a row that becomes the newest sample starts a new age.
+                # A changed payload under the same timestamp/sequence is not
+                # new evidence and must not renew freshness.
+                "arrival_ms": now
+                if newer
+                else (existing["arrival_ms"] if existing is not None else now),
             }
+            if newer:
+                # The only row BenchState may use as current is the newest
+                # sample by its own timestamp/sequence. Receive time belongs to
+                # that row, so metadata, faults or older out-of-order packets
+                # cannot make it look fresh again.
+                run.latest_key = sample["key"]
             self._bytes += size
             run.bytes += size
             stamp = sample["stamp_us"]
@@ -360,6 +387,8 @@ class LiveStore:
             if not too_old and not too_large:
                 break
             run.samples.pop(oldest_key)
+            if run.latest_key == oldest_key:
+                run.latest_key = None
             self._bytes -= oldest["bytes"]
             run.bytes -= oldest["bytes"]
             run.evicted_until_us = max(run.evicted_until_us, oldest["stamp_us"] + 1)
@@ -400,6 +429,8 @@ class LiveStore:
                 key=lambda key: oldest_run.samples[key]["stamp_us"],
             )
             removed = oldest_run.samples.pop(oldest_key)
+            if oldest_run.latest_key == oldest_key:
+                oldest_run.latest_key = None
             self._bytes -= removed["bytes"]
             oldest_run.bytes -= removed["bytes"]
             oldest_run.evicted_until_us = max(
@@ -539,6 +570,106 @@ class LiveStore:
         return points
 
     # -- queries ------------------------------------------------------------
+
+    BENCH_FRESH_MS = 1000
+    BENCH_FUTURE_TOLERANCE_MS = 100
+
+    def BenchState(self, now_ms: float | None = None) -> dict:
+        """The newest sample of the one current runtime, with its identity.
+
+        Readiness, the effective binding, measured columns and IMU validity are
+        all taken from one payload under the store lock, so the browser cannot
+        combine fields from two ticks or two runs.
+        """
+        now = self._clock() * 1000.0 if now_ms is None else now_ms
+        with self._lock:
+            active = [
+                (run_id, run)
+                for run_id, run in self._runs.items()
+                if run.source == "runtime"
+                and run.pending
+                and now - run.last_arrival_ms <= 3000
+            ]
+            if not active:
+                return {
+                    "available": False,
+                    "reason": "No current runtime is publishing telemetry.",
+                }
+            if len(active) > 1:
+                return {
+                    "available": False,
+                    "reason": (
+                        "More than one runtime is publishing telemetry. "
+                        "Check the SDK processes."
+                    ),
+                }
+            run_id, run = active[0]
+            if not run.samples:
+                return {
+                    "available": False,
+                    "reason": "The current runtime has not published a sample yet.",
+                }
+            entry = (
+                run.samples.get(run.latest_key) if run.latest_key is not None else None
+            )
+            if entry is None:
+                # Only a trim or a pathological store can lose the cached row;
+                # recover the index here rather than on every poll.
+                entry = max(
+                    run.samples.values(),
+                    key=lambda item: (
+                        item["stamp_us"],
+                        int(item["payload"].get("state_seq", "0")),
+                    ),
+                )
+                run.latest_key = next(
+                    key for key, item in run.samples.items() if item is entry
+                )
+            age_ms = max(0, int(now - entry["arrival_ms"]))
+            clock = run.clock if isinstance(run.clock, dict) else {}
+            recorded_boot = str(clock.get("boot_id") or "")
+            verified_clock = (
+                clock.get("clock") == "linux_clock_monotonic"
+                and clock.get("available") is True
+                and bool(recorded_boot)
+                and bool(_HOST_BOOT_ID)
+            )
+            if not verified_clock:
+                # Arrival time alone cannot prove a queued recorder sample is
+                # current. Without a verified same-host monotonic clock the
+                # Bench view fails closed.
+                fresh = False
+                stale_reason = (
+                    "The live sample clock is not a verified same-host monotonic clock."
+                )
+            elif recorded_boot != _HOST_BOOT_ID:
+                fresh = False
+                stale_reason = "The live sample belongs to a different boot."
+            else:
+                # Real runtime stamps and the service's monotonic clock share
+                # one host epoch, so the row's own tick age is the bound. A
+                # future stamp is not evidence either.
+                stamp_age_ms = int((now * 1000.0 - entry["stamp_us"]) / 1000.0)
+                if stamp_age_ms < -self.BENCH_FUTURE_TOLERANCE_MS:
+                    fresh = False
+                    stale_reason = "The live sample timestamp is in the future."
+                else:
+                    if stamp_age_ms >= 0:
+                        age_ms = max(age_ms, stamp_age_ms)
+                    fresh = age_ms <= self.BENCH_FRESH_MS
+                    stale_reason = None
+            return {
+                "available": True,
+                "fresh": fresh,
+                "stale_reason": stale_reason,
+                "age_ms": age_ms,
+                "expires_in_ms": max(0, self.BENCH_FRESH_MS - age_ms) if fresh else 0,
+                "run_id": run_id,
+                "backend": str(run.metadata.get("backend", "")),
+                "joints": list(run.joints),
+                "imu": run.metadata.get("imu"),
+                "sample": dict(entry["payload"]),
+            }
 
     def CatalogStatus(self, now_ms: float | None = None) -> dict:
         now = self._clock() * 1000.0 if now_ms is None else now_ms

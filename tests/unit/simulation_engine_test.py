@@ -156,6 +156,228 @@ class ValidationTest(unittest.TestCase):
                         mujoco.MjModel.from_xml_string(xml), dict(config, **changes)
                     )
 
+    def test_configured_imu_link_mounts_the_site_at_identity(self):
+        import hashlib
+        import json
+        import tempfile
+        from unittest.mock import patch
+
+        import mujoco
+        import numpy as np
+
+        sys.path.insert(0, str(ROOT / "tools"))
+        from prepare_simulation_asset import prepare_asset
+
+        from tools.simulation.mujoco_warp_engine import validate_model
+
+        inertia = '<inertial><mass value="1"/><inertia ixx=".1" iyy=".1" izz=".1" ixy="0" ixz="0" iyz="0"/></inertial>'
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            urdf = p / "robot.urdf"
+            urdf.write_text(f"""<robot name="imu-link-model">
+              <link name="trunk">{inertia}<collision><origin xyz="0 0 -.1"/><geometry><box size=".2 .2 .1"/></geometry></collision></link>
+              <link name="torso">{inertia}</link>
+              <link name="leg">{inertia}</link>
+              <joint name="waist" type="fixed"><parent link="trunk"/><child link="torso"/><origin xyz="0 0 .2"/></joint>
+              <joint name="knee_joint" type="revolute"><parent link="torso"/><child link="leg"/><origin xyz="0 0 -.3"/><axis xyz="0 1 0"/><limit lower="-1" upper="1" effort="10" velocity="10"/></joint>
+            </robot>""")
+            policy = p / "policy.onnx"
+            policy.write_bytes(b"metadata boundary fixture")
+            contract = dict(
+                source=dict(
+                    asset_revision=hashlib.sha256(urdf.read_bytes()).hexdigest()
+                ),
+                action=dict(
+                    joints=["knee_joint"],
+                    default_q=[0.1],
+                    kp=[100],
+                    kd=[6],
+                ),
+            )
+            profile = p / "simulation.json"
+            profile.write_text(
+                json.dumps(
+                    dict(
+                        schema_version=1,
+                        engine="mujoco_warp",
+                        physics_dt_us=1000,
+                        physics=dict(
+                            self_collision=False,
+                            foot_armature=0.01,
+                            leg_armature=0.01,
+                            joint_damping=0,
+                            joint_frictionloss=0,
+                            contact_friction=[1, 0.005, 0.0001],
+                            ground_clearance_m=0.002,
+                        ),
+                    )
+                )
+            )
+            with patch(
+                "prepare_simulation_asset.subprocess.check_output",
+                return_value=json.dumps(contract).encode(),
+            ):
+                bundle = prepare_asset(
+                    urdf,
+                    policy,
+                    p / "prepared",
+                    profile,
+                    sys.executable,
+                    imu_link="torso",
+                )
+            self.assertEqual(bundle["base_body"], "trunk")
+            self.assertEqual(bundle["imu_body"], "torso")
+            manifest = json.loads(
+                bundle["path"].with_suffix(".manifest.json").read_text()
+            )
+            self.assertEqual(manifest["base_body"], "trunk")
+            self.assertEqual(manifest["imu_link"], "torso")
+            self.assertEqual(manifest["imu_body"], "torso")
+            model = mujoco.MjModel.from_xml_path(str(bundle["path"]))
+            site = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "imu")
+            torso = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "torso")
+            trunk = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "trunk")
+            root = model.body_jntadr[trunk]
+            self.assertEqual(model.site_bodyid[site], torso)
+            self.assertTrue(np.array_equal(model.site_quat[site], [1, 0, 0, 0]))
+            self.assertTrue(np.array_equal(model.site_pos[site], [0, 0, 0]))
+            self.assertEqual(model.jnt_type[root], mujoco.mjtJoint.mjJNT_FREE)
+            config = dict(
+                joint_names=["knee_joint"],
+                actuator_names=["knee_joint"],
+                base_body="trunk",
+                imu_body="torso",
+                weld_name="support",
+                imu_site="imu",
+            )
+            validate_model(model, config)
+            # A legacy declaration without imu_body still means the base, so a
+            # site on a child link is not silently accepted.
+            with self.assertRaises(ValueError):
+                validate_model(
+                    model,
+                    {key: value for key, value in config.items() if key != "imu_body"},
+                )
+            with self.assertRaises(ValueError):
+                validate_model(model, dict(config, imu_body="trunk"))
+            with self.assertRaises(ValueError):
+                validate_model(model, dict(config, imu_body="missing"))
+
+    def test_launch_snapshot_binds_the_private_prepared_asset(self):
+        import hashlib
+        import json
+        import tempfile
+        from unittest.mock import patch
+
+        sys.path.insert(0, str(ROOT / "tools"))
+        from simulation.assets import (
+            engine_identity,
+            verify_binding,
+            verify_preparation,
+        )
+        from simulation.layers import resolve
+        from simulation.model_launch import prepare_snapshot
+
+        inertia = '<inertial><mass value="1"/><inertia ixx=".1" iyy=".1" izz=".1" ixy="0" ixz="0" iyz="0"/></inertial>'
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "provisioned"
+            p.mkdir()
+            urdf = p / "robot.urdf"
+            urdf.write_text(f"""<robot name="launch-model">
+              <link name="pelvis">{inertia}<collision><origin xyz="0 0 -.1"/><geometry><box size=".2 .2 .1"/></geometry></collision></link>
+              <link name="torso">{inertia}</link>
+              <link name="leg">{inertia}</link>
+              <joint name="waist" type="fixed"><parent link="pelvis"/><child link="torso"/><origin xyz="0 0 .2"/></joint>
+              <joint name="knee_joint" type="revolute"><parent link="torso"/><child link="leg"/><origin xyz="0 0 -.3"/><axis xyz="0 1 0"/><limit lower="-1" upper="1" effort="10" velocity="10"/></joint>
+            </robot>""")
+            policy = p / "policy.onnx"
+            policy.write_bytes(b"metadata boundary fixture")
+            contract = dict(
+                source=dict(
+                    asset_revision=hashlib.sha256(urdf.read_bytes()).hexdigest()
+                ),
+                action=dict(
+                    joints=["knee_joint"],
+                    default_q=[0.1],
+                    kp=[100],
+                    kd=[6],
+                ),
+            )
+            model = dict(
+                schema_version=1,
+                model_id="launch-model",
+                revision="1",
+                units=dict(position="rad", velocity="rad_s", torque="Nm"),
+                joints=[
+                    dict(
+                        name="knee_joint",
+                        position_min=-1,
+                        position_max=1,
+                        velocity_limit=10,
+                        torque_limit=10,
+                    )
+                ],
+                urdf_path="robot.urdf",
+                imu_link="torso",
+            )
+            simulation = dict(
+                schema_version=1,
+                engine="mujoco_warp",
+                physics_dt_us=1000,
+                host_startup_timeout_us=90000000,
+                physics=dict(
+                    self_collision=False,
+                    foot_armature=0.01,
+                    leg_armature=0.01,
+                    joint_damping=0,
+                    joint_frictionloss=0,
+                    contact_friction=[1, 0.005, 0.0001],
+                    ground_clearance_m=0.002,
+                ),
+            )
+            run = dict(
+                schema_version=1,
+                robot_instance="instance.json",
+                application=dict(policy=dict(model_path=str(policy.resolve()))),
+            )
+            instance = dict(
+                schema_version=1,
+                robot_model="model.json",
+                backend="sim",
+                simulation="simulation.json",
+            )
+            config = p / "run.json"
+            for name, document in (
+                ("model.json", model),
+                ("simulation.json", simulation),
+                ("instance.json", instance),
+                ("run.json", run),
+            ):
+                (p / name).write_text(json.dumps(document))
+            with patch(
+                "prepare_simulation_asset.subprocess.check_output",
+                return_value=json.dumps(contract).encode(),
+            ):
+                snapshot = prepare_snapshot(config, metadata_python=sys.executable)
+            layers = resolve(snapshot.config)
+            self.assertEqual(
+                layers.simulation_model_path(),
+                (snapshot.directory / "asset/robot.xml").resolve(),
+            )
+            verify_preparation(layers.simulation, layers.simulation_path)
+            engine_digest, _ = engine_identity()
+            normalized = dict(
+                engine_digest=engine_digest,
+                asset_digest=layers.simulation["asset_sha256"],
+                policy_path=str(policy.resolve()),
+                engine_config=dict(
+                    model_path=str(layers.simulation_model_path()),
+                ),
+            )
+            evidence = verify_binding(normalized)
+            self.assertEqual(evidence["asset"]["imu_body"], "torso")
+            self.assertEqual(evidence["asset"]["base_body"], "pelvis")
+
     def test_preparation_admits_primitive_feet_not_decoy_mesh(self):
         import hashlib
         import itertools

@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from .catalog import CatalogError, canonical_records_root
+from .run_config import RunConfigError, resolve_bench_model
 from .server import ExperimentWebServer
 
 
@@ -20,6 +21,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--telemetry-socket", default=None)
+    parser.add_argument(
+        "--config",
+        default=None,
+        help="run configuration; its model declares the Bench URDF and IMU link",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -32,14 +38,28 @@ def main(argv: list[str] | None = None) -> int:
         print(f"experiment_web: the reader does not exist: {reader}", file=sys.stderr)
         return 1
 
-    server = ExperimentWebServer(
-        records_root=records_root,
-        data_dir=Path(args.data_dir),
-        reader=reader,
-        assets=Path(args.assets),
-        port=args.port,
-        telemetry_socket=Path(args.telemetry_socket) if args.telemetry_socket else None,
-    )
+    try:
+        bench = resolve_bench_model(Path(args.config)) if args.config else None
+    except RunConfigError as error:
+        print(f"experiment_web: {error}", file=sys.stderr)
+        return 1
+
+    try:
+        server = ExperimentWebServer(
+            records_root=records_root,
+            data_dir=Path(args.data_dir),
+            reader=reader,
+            assets=Path(args.assets),
+            port=args.port,
+            telemetry_socket=Path(args.telemetry_socket)
+            if args.telemetry_socket
+            else None,
+            urdf=bench.urdf if bench else None,
+            imu_link=bench.imu_link if bench else None,
+        )
+    except (OSError, ValueError) as error:
+        print(f"experiment_web: {error}", file=sys.stderr)
+        return 1
     print(server.url, flush=True)
     try:
         server.serve_forever()

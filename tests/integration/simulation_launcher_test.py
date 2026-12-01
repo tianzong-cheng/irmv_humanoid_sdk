@@ -46,6 +46,316 @@ class LauncherTest(unittest.TestCase):
             )
 
 
+class ModelLaunchTest(unittest.TestCase):
+    """A model-declared URDF becomes a private snapshot; legacy stays legacy."""
+
+    def fixture(self, directory):
+        import json
+
+        p = Path(directory) / "provisioned"
+        p.mkdir(parents=True)
+        (p / "robot.urdf").write_text("<robot name='fixture'/>")
+        (p / "policy.onnx").write_bytes(b"policy")
+        model = dict(
+            schema_version=1,
+            model_id="fixture",
+            revision="1",
+            units=dict(position="rad", velocity="rad_s", torque="Nm"),
+            joints=[
+                dict(
+                    name="joint",
+                    position_min=-1,
+                    position_max=1,
+                    velocity_limit=10,
+                    torque_limit=10,
+                )
+            ],
+            urdf_path="robot.urdf",
+            imu_link="torso",
+        )
+        simulation = dict(
+            schema_version=1,
+            engine="mujoco_warp",
+            physics_dt_us=1000,
+            host_startup_timeout_us=90000000,
+            physics=dict(
+                self_collision=False,
+                foot_armature=0.01,
+                leg_armature=0.01,
+                joint_damping=0,
+                joint_frictionloss=0,
+                contact_friction=[1, 0.005, 0.0001],
+                ground_clearance_m=0.002,
+            ),
+        )
+        run = dict(
+            schema_version=1,
+            robot_instance="instance.json",
+            application=dict(policy=dict(model_path="policy.onnx")),
+            dds=dict(domain=7),
+            telemetry=dict(
+                directory="logs",
+                recorder=dict(enabled=True, directory="records/run"),
+            ),
+            input=dict(bindings=dict(initialize="i")),
+        )
+        instance = dict(
+            schema_version=1,
+            robot_model="model.json",
+            backend="sim",
+            simulation="simulation.json",
+        )
+        config = p / "run.json"
+        for name, document in (
+            ("model.json", model),
+            ("simulation.json", simulation),
+            ("instance.json", instance),
+        ):
+            (p / name).write_text(json.dumps(document, indent=2))
+        # An exact token that rounding through a Python float would change. It
+        # must survive the private snapshot for the C++ loader's identity.
+        (p / "run.json").write_text(
+            json.dumps(run, indent=2).replace(
+                '"schema_version": 1',
+                '"schema_version": 1,\n  "runtime": {"intent_timeout_us": '
+                "0.1000000000000000055511151231257827}",
+            )
+        )
+        return config, p, model
+
+    def converter(self, seen):
+        import json
+
+        def convert(
+            urdf,
+            policy,
+            output,
+            simulation,
+            metadata_python,
+            *,
+            reference_model=None,
+            imu_link=None,
+        ):
+            seen.update(
+                urdf=Path(urdf),
+                policy=Path(policy),
+                metadata_python=metadata_python,
+                reference_model=Path(reference_model),
+                imu_link=imu_link,
+            )
+            output.mkdir(parents=True)
+            (output / "robot.xml").write_text("<mujoco/>")
+            (output / "robot.manifest.json").write_text("{}")
+            source = json.loads(Path(simulation).read_text())
+            return dict(
+                source=source,
+                engine_sha256="e" * 64,
+                asset_sha256="a" * 64,
+                base_body="pelvis",
+                imu_site="imu",
+                imu_body=imu_link,
+                weld_name="support",
+                initial_base_position=[0, 0, 1.25],
+                initial_base_quaternion=[1, 0, 0, 0],
+                initial_joint_position={"joint": 0},
+                joint_mapping={"joint": dict(joint="joint", actuator="joint")},
+            )
+
+        return convert
+
+    def test_model_pair_writes_private_snapshot_without_reprovisioning(self):
+        import json
+        import os
+
+        from simulation.model_launch import prepare_snapshot
+
+        with tempfile.TemporaryDirectory() as d:
+            config, provisioned, model = self.fixture(d)
+            originals = {
+                name: (provisioned / name).read_bytes()
+                for name in (
+                    "run.json",
+                    "instance.json",
+                    "model.json",
+                    "simulation.json",
+                )
+            }
+            seen = {}
+            # The C++ loader opens a relative policy path from the inherited
+            # working directory, not from the run file.
+            previous = os.getcwd()
+            os.chdir(provisioned)
+            try:
+                snapshot = prepare_snapshot(
+                    config,
+                    metadata_python="/pinned/metadata-python",
+                    converter=self.converter(seen),
+                )
+            finally:
+                os.chdir(previous)
+            self.assertIsNotNone(snapshot)
+            for name, data in originals.items():
+                self.assertEqual((provisioned / name).read_bytes(), data)
+            self.assertNotEqual(snapshot.directory, provisioned)
+            self.assertEqual(
+                seen,
+                dict(
+                    urdf=(provisioned / "robot.urdf").resolve(),
+                    policy=(provisioned / "policy.onnx").resolve(),
+                    metadata_python="/pinned/metadata-python",
+                    reference_model=(provisioned / "model.json").resolve(),
+                    imu_link="torso",
+                ),
+            )
+            private_run = json.loads(snapshot.config.read_text())
+            self.assertEqual(private_run["robot_instance"], "instance.json")
+            self.assertEqual(private_run["dds"]["domain"], 7)
+            self.assertEqual(
+                private_run["telemetry"],
+                dict(
+                    directory="logs",
+                    recorder=dict(enabled=True, directory="records/run"),
+                ),
+            )
+            self.assertEqual(
+                private_run["application"]["policy"]["model_path"],
+                str((provisioned / "policy.onnx").resolve()),
+            )
+            self.assertIn(
+                "0.1000000000000000055511151231257827",
+                snapshot.config.read_text(),
+            )
+            private_model = json.loads((snapshot.directory / "model.json").read_text())
+            self.assertEqual(
+                private_model["urdf_path"], str((provisioned / "robot.urdf").resolve())
+            )
+            self.assertEqual(private_model["joints"], model["joints"])
+            self.assertEqual(private_model["imu_link"], "torso")
+            private_instance = json.loads(
+                (snapshot.directory / "instance.json").read_text()
+            )
+            self.assertEqual(private_instance["robot_model"], "model.json")
+            self.assertEqual(private_instance["simulation"], "simulation.json")
+            private_simulation = json.loads(
+                (snapshot.directory / "simulation.json").read_text()
+            )
+            self.assertEqual(private_simulation["model_path"], "asset/robot.xml")
+            self.assertEqual(
+                private_simulation["socket_directory"],
+                str(snapshot.directory / "run"),
+            )
+            self.assertEqual(private_simulation["base_body"], "pelvis")
+            self.assertEqual(private_simulation["asset_sha256"], "a" * 64)
+            self.assertEqual(private_simulation["physics_dt_us"], 1000)
+            self.assertEqual(private_simulation["host_startup_timeout_us"], 90000000)
+            self.assertEqual(
+                private_simulation["physics"],
+                dict(
+                    self_collision=False,
+                    foot_armature=0.01,
+                    leg_armature=0.01,
+                    joint_damping=0,
+                    joint_frictionloss=0,
+                    contact_friction=[1, 0.005, 0.0001],
+                    ground_clearance_m=0.002,
+                ),
+            )
+
+    def test_legacy_prepared_simulation_is_untouched(self):
+        import json
+
+        from simulation.model_launch import prepare_snapshot
+
+        with tempfile.TemporaryDirectory() as d:
+            config, provisioned, model = self.fixture(d)
+            model.pop("urdf_path")
+            model.pop("imu_link")
+            (provisioned / "model.json").write_text(json.dumps(model))
+            before = (provisioned / "model.json").read_bytes()
+
+            def convert(*args, **kwargs):
+                raise AssertionError("legacy config must not be converted")
+
+            self.assertIsNone(
+                prepare_snapshot(config, metadata_python="/unused", converter=convert)
+            )
+            self.assertEqual((provisioned / "model.json").read_bytes(), before)
+
+    def test_incomplete_or_ambiguous_description_is_refused(self):
+        import json
+
+        from simulation.model_launch import prepare_snapshot
+
+        with tempfile.TemporaryDirectory() as d:
+            config, provisioned, model = self.fixture(d)
+            cases = [
+                (lambda m: m.pop("imu_link"), "imu_link"),
+                (lambda m: m.update(urdf_path="missing.urdf"), "does not exist"),
+            ]
+            for change, message in cases:
+                with self.subTest(message=message):
+                    document = json.loads(json.dumps(model))
+                    change(document)
+                    (provisioned / "model.json").write_text(json.dumps(document))
+                    with self.assertRaisesRegex(ValueError, message):
+                        prepare_snapshot(
+                            config,
+                            metadata_python="/unused",
+                            converter=self.converter({}),
+                        )
+            (provisioned / "model.json").write_text(json.dumps(model))
+            instance = json.loads((provisioned / "instance.json").read_text())
+            instance["backend"] = "fake"
+            (provisioned / "instance.json").write_text(json.dumps(instance))
+            with self.assertRaisesRegex(ValueError, "Sim backend"):
+                prepare_snapshot(
+                    config,
+                    metadata_python="/unused",
+                    converter=self.converter({}),
+                )
+
+    def test_preflight_normalizes_snapshot_and_injects_imu_body(self):
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from sim_launch import Experiment
+
+        with tempfile.TemporaryDirectory() as d:
+            config = Path(d) / "provisioned.json"
+            config.write_text("{}")
+            snapshot = SimpleNamespace(
+                config=Path(d) / "private" / "run.json",
+                directory=Path(d) / "private",
+                asset=dict(imu_body="torso"),
+            )
+            normalized = dict(
+                socket_directory=str(Path(d) / "private/run"),
+                asset_digest="b" * 64,
+                policy_path="unused",
+                engine_config=dict(q=[0, 0]),
+            )
+            owner = Experiment(
+                config,
+                Path(d) / "runtime",
+                Path(d) / "app",
+                binding=lambda value: {"asset": dict(imu_body="torso")},
+            )
+            with (
+                patch("sim_launch.prepare_snapshot", return_value=snapshot),
+                patch("sim_launch.validate_preparation"),
+                patch(
+                    "sim_launch.subprocess.check_output",
+                    return_value=json.dumps(normalized),
+                ) as normalize,
+            ):
+                result = owner.preflight()
+            self.assertEqual(owner.active_config, snapshot.config)
+            self.assertEqual(normalize.call_args.args[0][1], str(snapshot.config))
+            self.assertEqual(result["engine_config"]["imu_body"], "torso")
+            self.assertEqual(owner.evidence["asset"]["imu_body"], "torso")
+
+
 class OwnershipTest(unittest.TestCase):
     def fixture(self, directory, engine_factory=None, domain=None):
         import json

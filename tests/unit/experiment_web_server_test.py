@@ -33,18 +33,26 @@ from tools.experiment_web.bridge import BridgePool  # noqa: E402
 READER: Path | None = None
 
 
-def runtime_run(root: Path, name: str, boot_id: str = "boot-one") -> Path:
+def runtime_run(
+    root: Path,
+    name: str,
+    boot_id: str = "boot-one",
+    backend: str = "fake",
+    joints: list[str] | None = None,
+    imu_frame: str = "unknown",
+) -> Path:
     directory = root / name
     directory.mkdir()
+    joint_names = joints or ["left_hip", "right_hip"]
     metadata = {
         "schema_version": 4,
         "config_id": "a" * 64,
         "layout_id": "b" * 64,
-        "backend": "fake",
+        "backend": backend,
         "control_hz": 500.0,
         "sample_hz": 100,
-        "joint_count": 2,
-        "joints": ["left_hip", "right_hip"],
+        "joint_count": len(joint_names),
+        "joints": joint_names,
         "sdk_git_sha": "server-test-sha",
         "clock": {
             "clock": "linux_clock_monotonic",
@@ -52,7 +60,13 @@ def runtime_run(root: Path, name: str, boot_id: str = "boot-one") -> Path:
             "available": True,
         },
         "units": {"position": "rad", "velocity": "rad_s", "torque": "Nm"},
-        "imu": {"orientation_rpy": {"axis_frame": "unknown"}},
+        "imu": {
+            "orientation_rpy": {
+                "order": "roll,pitch,yaw",
+                "unit": "rad",
+                "axis_frame": imu_frame,
+            }
+        },
     }
     index = {
         "schema_version": 4,
@@ -158,26 +172,33 @@ def layout(name: str = "compare") -> dict:
 
 
 def start_server(
-    reader: Path, records_root: Path, data_dir: Path, assets: Path
+    reader: Path,
+    records_root: Path,
+    data_dir: Path,
+    assets: Path,
+    config: Path | None = None,
 ) -> tuple[subprocess.Popen, str]:
     environment = dict(os.environ)
     environment["PYTHONPATH"] = str(SOURCE_ROOT)
+    command = [
+        sys.executable,
+        "-m",
+        "tools.experiment_web",
+        "--records-root",
+        str(records_root),
+        "--data-dir",
+        str(data_dir),
+        "--reader",
+        str(reader),
+        "--assets",
+        str(assets),
+        "--port",
+        "0",
+    ]
+    if config is not None:
+        command += ["--config", str(config)]
     process = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "tools.experiment_web",
-            "--records-root",
-            str(records_root),
-            "--data-dir",
-            str(data_dir),
-            "--reader",
-            str(reader),
-            "--assets",
-            str(assets),
-            "--port",
-            "0",
-        ],
+        command,
         cwd=str(SOURCE_ROOT),
         env=environment,
         stdout=subprocess.PIPE,
@@ -694,6 +715,433 @@ class LiveServerTest(unittest.TestCase):
         )
         self.assertEqual(status, 404)
         self.assertFalse(snapshot["ok"])
+
+
+BENCH_URDF = """<?xml version="1.0"?>
+<robot name="bench-mini">
+  <link name="base_link">
+    <visual>
+      <geometry><mesh filename="meshes/base.stl"/></geometry>
+    </visual>
+  </link>
+  <link name="hip_link"/>
+  <link name="knee_link"/>
+  <joint name="left_hip" type="revolute">
+    <parent link="base_link"/>
+    <child link="hip_link"/>
+    <origin xyz="0 0 0.1" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1" upper="1" effort="10" velocity="1"/>
+  </joint>
+  <joint name="left_knee" type="continuous">
+    <parent link="hip_link"/>
+    <child link="knee_link"/>
+    <origin xyz="0 0 -0.2" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+  </joint>
+</robot>
+"""
+
+BENCH_STL = "solid base\nendsolid base\n"
+
+
+def monotonic_us() -> int:
+    return int(time.monotonic() * 1_000_000)
+
+
+def bench_bundle(base: Path, urdf_text: str = BENCH_URDF) -> Path:
+    bundle = base / "bench"
+    (bundle / "meshes").mkdir(parents=True, exist_ok=True)
+    (bundle / "meshes" / "base.stl").write_text(BENCH_STL, encoding="utf-8")
+    (bundle / "secret.txt").write_text("not referenced", encoding="utf-8")
+    urdf = bundle / "robot.urdf"
+    urdf.write_text(urdf_text, encoding="utf-8")
+    return urdf
+
+
+def run_config(
+    base: Path,
+    urdf: Path | None = None,
+    imu_link: str | None = None,
+    urdf_path: str | None = None,
+) -> Path:
+    """Write run -> instance -> model, each reference relative to its file.
+
+    The returned run file exercises every relative base: the run names the
+    instance, the instance names the model, and the model names the URDF.
+    """
+    deployment = base / "deployment"
+    model_dir = deployment / "model"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    model = {"schema_version": 1, "model_id": "bench-test", "revision": "1"}
+    if urdf is not None or urdf_path is not None:
+        model["urdf_path"] = (
+            urdf_path if urdf_path is not None else os.path.relpath(urdf, model_dir)
+        )
+    if imu_link is not None:
+        model["imu_link"] = imu_link
+    (model_dir / "model.json").write_text(json.dumps(model), encoding="utf-8")
+    instance = {"schema_version": 1, "robot_model": "model/model.json"}
+    (deployment / "instance.json").write_text(json.dumps(instance), encoding="utf-8")
+    config = base / "config" / "run.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        json.dumps(
+            {"schema_version": 1, "robot_instance": "../deployment/instance.json"}
+        ),
+        encoding="utf-8",
+    )
+    return config
+
+
+class BenchServerTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.base = Path(self.temp.name)
+        self.records = self.base / "records"
+        self.records.mkdir()
+        self.data = self.base / "data"
+        self.assets = self.base / "assets"
+        self.assets.mkdir()
+        (self.assets / "index.html").write_text("ok", encoding="utf-8")
+        self.run = runtime_run(
+            self.records,
+            "run_bench",
+            boot_id=Path("/proc/sys/kernel/random/boot_id")
+            .read_text(encoding="ascii")
+            .strip(),
+            backend="real",
+            joints=["left_hip", "left_knee"],
+            imu_frame="base_link",
+        )
+        self.urdf = bench_bundle(self.base)
+        self.process = None
+
+    def tearDown(self) -> None:
+        if self.process is not None:
+            stop_server(self.process)
+        self.temp.cleanup()
+
+    def start(
+        self,
+        urdf: Path | None = None,
+        imu_link: str | None = None,
+        *,
+        pair: bool = True,
+    ) -> None:
+        self.config = run_config(
+            self.base,
+            (urdf or self.urdf) if pair else None,
+            imu_link,
+        )
+        self.process, self.url = start_server(
+            READER,
+            self.records,
+            self.data,
+            self.assets,
+            self.config,
+        )
+        self.http = opener()
+        call(self.http, "GET", self.url)
+        status, catalog = call(self.http, "GET", f"{self.url}api/runs")
+        assert status == 200
+        self.run_id = next(
+            run["run_id"] for run in catalog["runs"] if run["name"] == "run_bench"
+        )
+
+    def send(self, kind: str, transport_seq: int, payload: dict) -> None:
+        envelope = {
+            "version": 1,
+            "emitter_id": "e" * 32,
+            "run_path": str(self.run),
+            "source": "runtime",
+            "transport_seq": str(transport_seq),
+            "kind": kind,
+            "payload": payload,
+        }
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        try:
+            client.sendto(
+                json.dumps(envelope).encode("utf-8"), str(self.data / "live.sock")
+            )
+        finally:
+            client.close()
+
+    def sample(self, stamp: int, seq: int, state: int, action: int) -> dict:
+        return {
+            "kind": "sample",
+            "stamp_us": str(stamp),
+            "state_seq": str(seq),
+            "execution_state": state,
+            "output_action": action,
+            "bench_ready": state == 5,
+            "bench_key": "k",
+            "backend": "real",
+            "measured_q": [0.25, -0.5],
+            "joint_valid": [True, True],
+            "imu_valid": True,
+            "imu_orientation_rpy": [0.0, 0.0, 0.0],
+        }
+
+    def test_bench_state_is_unavailable_without_an_active_runtime(self) -> None:
+        self.start()
+        status, body = call(self.http, "GET", f"{self.url}api/bench/state")
+        self.assertEqual(status, 200)
+        self.assertFalse(body["available"])
+
+    def test_bench_state_couples_one_current_sample(self) -> None:
+        self.start()
+        self.send("hello", 1, {})
+        stamp = monotonic_us()
+        self.send("sample", 2, self.sample(stamp, 11, 1, 0))
+        time.sleep(0.1)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/state")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["available"])
+        self.assertTrue(body["fresh"])
+        self.assertEqual(body["backend"], "real")
+        self.assertEqual(body["joints"], ["left_hip", "left_knee"])
+        self.assertEqual(body["sample"]["stamp_us"], str(stamp))
+        self.assertEqual(body["sample"]["state_seq"], "11")
+        self.assertEqual(body["sample"]["execution_state"], 1)
+        self.assertEqual(body["sample"]["output_action"], 0)
+        self.assertEqual(body["sample"]["bench_key"], "k")
+        self.assertEqual(body["sample"]["measured_q"], [0.25, -0.5])
+        self.assertEqual(body["sample"]["joint_valid"], [True, True])
+        self.assertTrue(body["sample"]["imu_valid"])
+        self.assertGreater(body["expires_in_ms"], 0)
+
+    def test_bench_state_expires_when_the_stream_stops(self) -> None:
+        self.start()
+        self.send("hello", 1, {})
+        self.send("sample", 2, self.sample(monotonic_us(), 11, 5, 3))
+        time.sleep(1.1)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/state")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["available"])
+        self.assertFalse(body["fresh"])
+        self.assertEqual(body["expires_in_ms"], 0)
+
+    def test_metadata_and_older_samples_do_not_renew_freshness(self) -> None:
+        self.start()
+        self.send("hello", 1, {})
+        newest = monotonic_us() + 2000
+        self.send("sample", 2, self.sample(newest, 12, 5, 3))
+        time.sleep(0.6)
+        # A later arrival that is not a newer sample must not extend the age of
+        # the selected row.
+        self.send("hello", 3, {})
+        self.send("sample", 4, self.sample(newest - 2000, 11, 5, 3))
+        time.sleep(0.6)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/state")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["available"])
+        self.assertFalse(body["fresh"])
+        self.assertEqual(body["sample"]["state_seq"], "12")
+        # An exact retransmission is not new evidence either.
+        self.send("sample", 5, self.sample(newest, 12, 5, 3))
+        time.sleep(0.1)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/state")
+        self.assertFalse(body["fresh"])
+        self.assertEqual(body["sample"]["state_seq"], "12")
+
+    def test_foreign_boot_is_not_fresh(self) -> None:
+        metadata = json.loads((self.run / "meta.json").read_text(encoding="utf-8"))
+        metadata["clock"]["boot_id"] = "another-boot"
+        (self.run / "meta.json").write_text(json.dumps(metadata), encoding="utf-8")
+        self.start()
+        self.send("hello", 1, {})
+        self.send("sample", 2, self.sample(monotonic_us(), 11, 5, 3))
+        time.sleep(0.1)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/state")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["available"])
+        self.assertFalse(body["fresh"])
+        self.assertIn("different boot", body["stale_reason"])
+
+    def test_clock_future_sample_is_not_fresh(self) -> None:
+        self.start()
+        self.send("hello", 1, {})
+        self.send(
+            "sample",
+            2,
+            self.sample(monotonic_us() + 2_000_000, 11, 5, 3),
+        )
+        time.sleep(0.1)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/state")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["available"])
+        self.assertFalse(body["fresh"])
+        self.assertIn("future", body["stale_reason"])
+
+    def test_urdf_model_and_confined_assets(self) -> None:
+        self.start()
+        status, body = call(self.http, "GET", f"{self.url}api/bench/urdf")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["available"])
+        self.assertEqual(body["root_link"], "base_link")
+        self.assertEqual(
+            [joint["name"] for joint in body["joints"]],
+            ["left_hip", "left_knee"],
+        )
+        self.assertEqual(body["joints"][0]["axis"], [0.0, 1.0, 0.0])
+        self.assertEqual(body["assets"][0]["path"], "meshes/base.stl")
+        asset_url = self.url.rstrip("/") + body["assets"][0]["url"]
+        status, content = call(self.http, "GET", asset_url)
+        self.assertEqual(status, 200)
+        self.assertEqual(content, BENCH_STL)
+        with self.http.open(asset_url, timeout=10) as response:
+            self.assertEqual(
+                response.headers["Content-Type"], "application/octet-stream"
+            )
+            self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+        status, _ = call(self.http, "GET", f"{self.url}bench-asset/secret.txt")
+        self.assertEqual(status, 404)
+        status, _ = call(self.http, "GET", f"{self.url}bench-asset/..%2Fsecret.txt")
+        self.assertEqual(status, 400)
+        status, _ = call(opener(), "GET", f"{self.url}bench-asset/meshes/base.stl")
+        self.assertEqual(status, 401)
+
+    def test_operator_imu_link_supplies_the_unknown_frame(self) -> None:
+        metadata = json.loads((self.run / "meta.json").read_text(encoding="utf-8"))
+        metadata["imu"]["orientation_rpy"]["axis_frame"] = "unknown"
+        (self.run / "meta.json").write_text(json.dumps(metadata), encoding="utf-8")
+        self.start(imu_link="base_link")
+        self.send("hello", 1, {})
+        self.send("sample", 2, self.sample(monotonic_us(), 11, 5, 3))
+        time.sleep(0.1)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/state")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["imu"]["orientation_rpy"]["axis_frame"], "base_link")
+        self.assertEqual(body["imu_frame_source"], "operator")
+
+    def test_incomplete_clock_cannot_grant_freshness(self) -> None:
+        metadata = json.loads((self.run / "meta.json").read_text(encoding="utf-8"))
+        metadata["clock"]["available"] = False
+        (self.run / "meta.json").write_text(json.dumps(metadata), encoding="utf-8")
+        self.start()
+        self.send("hello", 1, {})
+        self.send("sample", 2, self.sample(monotonic_us(), 11, 5, 3))
+        time.sleep(0.1)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/state")
+        self.assertEqual(status, 200)
+        self.assertFalse(body["fresh"])
+        self.assertIn("verified same-host", body["stale_reason"])
+
+    def test_unsupported_mesh_extension_is_refused_at_startup(self) -> None:
+        broken = BENCH_URDF.replace("meshes/base.stl", "meshes/base.dae")
+        (self.base / "bench" / "meshes" / "base.dae").write_text(
+            "<mesh/>", encoding="utf-8"
+        )
+        urdf = bench_bundle(self.base, broken)
+        self.start(urdf)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/urdf")
+        self.assertEqual(status, 200)
+        self.assertFalse(body["available"])
+        self.assertIn("unsupported", body["error"])
+
+    def test_asset_swap_to_symlink_is_refused_at_request_time(self) -> None:
+        self.start()
+        asset = self.base / "bench" / "meshes" / "base.stl"
+        outside = self.base / "outside.stl"
+        outside.write_text("outside", encoding="utf-8")
+        asset.unlink()
+        asset.symlink_to(outside)
+        status, body = call(self.http, "GET", f"{self.url}bench-asset/meshes/base.stl")
+        self.assertEqual(status, 404)
+        self.assertNotEqual(body, "outside")
+        # Replacing a parent directory with a symlink is refused too.
+        asset.unlink()
+        (self.base / "bench" / "meshes").rmdir()
+        (self.base / "bench" / "meshes").symlink_to(self.base, target_is_directory=True)
+        status, _ = call(self.http, "GET", f"{self.url}bench-asset/meshes/base.stl")
+        self.assertEqual(status, 404)
+
+    def test_fifo_asset_cannot_block_the_service(self) -> None:
+        self.start()
+        asset = self.base / "bench" / "meshes" / "base.stl"
+        asset.unlink()
+        os.mkfifo(asset)
+        status, _ = call(self.http, "GET", f"{self.url}bench-asset/meshes/base.stl")
+        self.assertEqual(status, 404)
+
+    def test_missing_or_escaping_mesh_reports_an_unavailable_model(self) -> None:
+        escaping = BENCH_URDF.replace("meshes/base.stl", "../outside.stl")
+        (self.base / "outside.stl").write_text(BENCH_STL, encoding="utf-8")
+        urdf = bench_bundle(self.base, escaping)
+        self.start(urdf)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/urdf")
+        self.assertEqual(status, 200)
+        self.assertFalse(body["available"])
+        self.assertIn("outside.stl", body["error"])
+        stop_server(self.process)
+        self.process = None
+        missing = BENCH_URDF.replace("meshes/base.stl", "meshes/absent.stl")
+        urdf = bench_bundle(self.base, missing)
+        self.start(urdf)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/urdf")
+        self.assertEqual(status, 200)
+        self.assertFalse(body["available"])
+        self.assertIn("absent.stl", body["error"])
+
+    def launch(self, *arguments: str) -> subprocess.CompletedProcess:
+        environment = dict(os.environ)
+        environment["PYTHONPATH"] = str(SOURCE_ROOT)
+        return subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "tools.experiment_web",
+                "--records-root",
+                str(self.records),
+                "--data-dir",
+                str(self.data),
+                "--reader",
+                str(READER),
+                "--assets",
+                str(self.assets),
+                *arguments,
+            ],
+            cwd=str(SOURCE_ROOT),
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+    def test_run_without_a_model_pair_has_no_bench_urdf(self) -> None:
+        self.start(pair=False)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/urdf")
+        self.assertEqual(status, 200)
+        self.assertFalse(body["available"])
+        self.assertIn("No URDF", body["error"])
+        # Bench telemetry remains readable; only the pose description is absent.
+        status, body = call(self.http, "GET", f"{self.url}api/bench/state")
+        self.assertEqual(status, 200)
+
+    def test_launcher_refuses_an_unknown_imu_link(self) -> None:
+        config = run_config(self.base, self.urdf, "not_a_link")
+        result = self.launch("--config", str(config))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not in the URDF", result.stderr)
+
+    def test_launcher_refuses_a_missing_urdf(self) -> None:
+        config = run_config(self.base, urdf_path="missing.urdf")
+        result = self.launch("--config", str(config))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("URDF", result.stderr)
+        self.assertIn("missing.urdf", result.stderr)
+
+    def test_launcher_names_a_missing_run_document(self) -> None:
+        result = self.launch("--config", str(self.base / "absent.json"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot read", result.stderr)
+        self.assertIn("absent.json", result.stderr)
+
+    def test_launcher_refuses_the_removed_cli_pair(self) -> None:
+        result = self.launch("--urdf", str(self.urdf), "--imu-link", "base_link")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unrecognized arguments", result.stderr)
 
 
 def main() -> int:

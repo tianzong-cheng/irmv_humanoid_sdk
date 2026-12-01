@@ -129,6 +129,79 @@ review. **Follow latest** returns to the tail. A disconnected stream shows
 experiment. These controls only change displayed data; they never start, stop
 or command the robot.
 
+## Bench maintenance
+
+**Bench maintenance** is a read-only pose view of the current Bench-latched Real
+run. It replaces the former empty placeholder; it adds no command endpoint and
+no restart control. The robot description and the IMU mounting are declared
+once in the model layer, not on the command line:
+
+```json
+{
+  "urdf_path": "../assets/robot.urdf",
+  "imu_link": "imu_link"
+}
+```
+
+`urdf_path` resolves against the file that declares it. The URDF's own
+directory is the bundle root. Every referenced mesh must resolve inside it:
+relative paths resolve against the URDF directory, `file://` paths must stay
+inside the root, and `package://<package>/<path>` resolves to `<root>/<path>`.
+A missing or escaping asset makes the pose view explicitly unavailable; the
+service serves only the exact referenced asset files, through an authenticated
+`/bench-asset/<path>` route. No other file in the bundle is reachable, and no
+asset is loaded from outside the localhost service. The server allows only
+`.stl` and `.obj` mesh references, serves their bytes as
+`application/octet-stream` with `X-Content-Type-Options: nosniff`, and opens
+each request from the originally opened bundle root with no symlink following
+and a regular-file check. The browser renders the local geometry itself:
+binary and ASCII STL and OBJ meshes are parsed, box, cylinder and sphere visuals
+use their exact URDF shapes, and any other mesh format is refused with an
+explicit unavailable reason rather than replaced by a placeholder. Parsing is
+bounded; no external browser asset or library is loaded.
+
+`imu_link` names the URDF link rigidly carrying the IMU. It is required when the
+recording metadata says the IMU axis frame is `unknown`, because the runtime
+never guesses it. The documented convention is: the runtime's
+`orientation_rpy` is roll, pitch, yaw in radians and describes that link's
+body-to-world orientation, `R = Rz(yaw) * Ry(pitch) * Rx(roll)`. The link name
+is a declaration about the robot, not a measurement of the mounting; an unknown
+link is refused at startup.
+
+Opening the tab while a fresh Real `ZeroTorque` run is active shows a prompt
+containing the deployment's effective Bench key (default `b`, or the remapped
+binding), the requirement to support the mechanism, and the requirement to
+stop the existing `robot_runtime`, then restart the SDK explicitly with
+`--arm-real` to regain control. Closing or reloading the page never unlocks
+the latch. The page sends no request or device command. Other states and
+non-Real runs never
+show the prompt.
+
+The pose renders only when one coupled current sample has all of: the run is
+Real and fresh, `execution_state` is `Bench`, `output_action` is
+`NoDriveOutput`, `bench_ready` is true, every mapped joint reports a valid
+measured angle, and `imu_valid` is true with a known IMU frame. Missing or
+invalid data shows an explicit unavailable reason; it is never replaced by a
+zero angle. Bench freshness requires verified same-host monotonic clock
+metadata and a matching boot ID; an unavailable or foreign clock fails closed
+instead of using arrival time alone. When freshness expires, the view is
+greyed at the local deadline even if a request is still hanging. The browser
+view is sampled (currently at 250 ms) and can lag the runtime tick; it is
+display evidence only, and the runtime gates the actual heartbeat and IMU
+evidence on each tick. Reported standby is not a PWM acknowledgement and not a
+safe-to-touch signal; physical isolation and mechanical support remain
+independent prerequisites.
+
+URDF joint names must match the runtime joint layout exactly. For a parallel
+ankle, the active layout may be AB: the view never relabels AB as PR. When the
+runtime supplies the optional complete trio `bench_pose_joints`,
+`bench_pose_measured_q` and `bench_pose_joint_valid`, those SDK-resolved output
+coordinates are used; an incomplete trio, an unknown name or a missing
+measurement makes the view unavailable. Without the trio, the normal runtime
+`joints`/`measured_q` layout is used. For a PR-configured ankle that is already
+the solved output coordinate; an AB layout whose URDF names PR joints remains
+an explicit unresolved-mapping state.
+
 ## Chart interaction
 
 - Drag horizontally in a plot to select a shared time range for every chart.
@@ -209,10 +282,10 @@ or command the robot.
   128 MiB and 8 active runs. A refused subscription or an evicted stretch is
   reported; history is never deleted to make room. A transport sequence gap is
   counted, not invented into a recorded gap.
-- **No maintenance writes.** The maintenance page is intentionally empty: the
-  first maintenance task is not part of this release, the maintenance tool
-  still requires its device lock and defaults to dry-run, and the workbench does
-  not stop the runtime for it.
+- **No maintenance writes.** The Bench maintenance page is a read-only pose
+  view. It has no command endpoint, no restart control and no device path; the
+  maintenance tool still requires its device lock and defaults to dry-run, and
+  the workbench does not stop the runtime for it.
 
 ## Tests
 

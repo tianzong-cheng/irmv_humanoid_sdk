@@ -266,13 +266,27 @@ RobotLayers ReadRobotLayers(const Json &run,
   auto &model = result.model;
   CheckKeys(model, kModel,
             {"schema_version", "model_id", "revision", "units", "joints",
-             "parallel_ankles", "buses", "actuators", "imu"});
+             "parallel_ankles", "buses", "actuators", "imu", "urdf_path",
+             "imu_link"});
   CheckVersion(model, kModel);
   // The version is layer metadata, not robot data; it must stay out of the
   // effective configuration identity.
   model.erase("schema_version");
   Nonempty(model, "model_id", kModel);
   Nonempty(model, "revision", kModel);
+  if (model.contains("urdf_path") != model.contains("imu_link")) {
+    Fail("robot_model.urdf_path",
+         "and robot_model.imu_link must be declared together");
+  }
+  if (model.contains("urdf_path")) {
+    for (const char *field : {"urdf_path", "imu_link"}) {
+      const auto value = StringMember(model, field, kModel);
+      if (value.empty() || value.find('\0') != std::string::npos) {
+        Fail(std::string(kModel) + "." + field,
+             "must be a non-empty path or link name");
+      }
+    }
+  }
   const auto &units = ObjectMember(model, "units", kModel);
   CheckKeys(units, "robot_model.units", {"position", "velocity", "torque"});
   if (real) {
@@ -432,6 +446,7 @@ RobotLayers ReadRobotLayers(const Json &run,
       auto &config = binding.config;
       config.pitch_roll = space == "pr";
       binding.active = config.pitch_roll ? pr : ab;
+      config.pr_joint_names = pr;
       config.max_feedback_skew_us =
           PositiveIntegerMember(skews, name, "ankle_feedback_skew_us");
       for (std::size_t i = 0; i < 2; ++i) {

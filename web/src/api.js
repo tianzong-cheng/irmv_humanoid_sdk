@@ -280,6 +280,14 @@ export class Api {
     );
   }
 
+  BenchState({ signal } = {}) {
+    return this._request('/api/bench/state', { signal });
+  }
+
+  BenchUrdf({ signal } = {}) {
+    return this._request('/api/bench/urdf', { signal });
+  }
+
   LiveSnapshot(query, { signal } = {}) {
     return this._request('/api/live/snapshot', {
       params: {

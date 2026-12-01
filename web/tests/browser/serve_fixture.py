@@ -44,6 +44,10 @@ def main() -> int:
             "8766",
             "--telemetry-socket",
             str(data / "live.sock"),
+            "--urdf",
+            str(REPO / "web" / "tests" / "browser" / "fixtures" / "bench.urdf"),
+            "--imu-link",
+            "base_link",
         ],
     )
     return 0

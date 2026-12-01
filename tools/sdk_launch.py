@@ -39,6 +39,7 @@ MODE_KEYS = (
     ("initialize", "initialize"),
     ("start_locomotion", "locomotion"),
     ("zero_torque", "zero torque"),
+    ("bench", "Bench (restart to regain control)"),
     ("reset", "reset"),
     ("exit", "exit"),
 )
@@ -108,12 +109,11 @@ def read_log_tail(path: Path, count: int = 20) -> list[str]:
     return lines[-count:]
 
 
-def render_key_legend(config_path: str) -> list[str]:
+def render_key_legend(config_path: str, *, armed_real: bool = False) -> list[str]:
     """Render the configured bindings as the lines printed before the app starts.
 
-    The application owns the keyboard; the launcher only shows the map the
-    configuration actually contains, so a rebound key is reported correctly and
-    an unbound action is not invented.
+    The application owns the keyboard; the launcher only shows the configured
+    keys and the default Bench key in Real runs.
     """
     try:
         document = json.loads(Path(config_path).read_text(encoding="utf-8"))
@@ -131,7 +131,9 @@ def render_key_legend(config_path: str) -> list[str]:
 
     modes = []
     for action, label in MODE_KEYS:
-        key = key_of(action)
+        if action == "bench" and not armed_real:
+            continue
+        key = "b" if action == "bench" and action not in bindings else key_of(action)
         if key is not None:
             modes.append("%s=%s" % (key, label))
     velocities = []
@@ -333,7 +335,7 @@ def main(argv: list[str]) -> int:
 
     def start_application(preexec_fn=None) -> bool:
         nonlocal application_process
-        for line in render_key_legend(options.config):
+        for line in render_key_legend(options.config, armed_real=options.arm_real):
             print(line, flush=True)
         try:
             application_process = subprocess.Popen(

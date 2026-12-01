@@ -29,28 +29,13 @@ class JsonNumber:
         self.token = token
 
 
-def snapshot_json(value):
-    # C++ validates numeric tokens exactly. Do not round them through float.
-    if isinstance(value, JsonNumber):
-        return value.token
-    if isinstance(value, dict):
-        return (
-            "{"
-            + ",".join(json.dumps(k) + ":" + snapshot_json(v) for k, v in value.items())
-            + "}"
-        )
-    if isinstance(value, list):
-        return "[" + ",".join(map(snapshot_json, value)) + "]"
-    return json.dumps(value)
-
-
 def executable(path):
     if not path.is_file() or not os.access(path, os.X_OK):
         raise ValueError(f"missing executable: {path}")
     return str(path)
 
 
-def with_studio(studio, command, environment, records_root):
+def with_studio(studio, command, environment, records_root, config):
     records_root.mkdir(parents=True, exist_ok=True)
     pending_signal = None
 
@@ -61,12 +46,21 @@ def with_studio(studio, command, environment, records_root):
     with tempfile.TemporaryDirectory(prefix="irmv-web-", dir="/tmp") as directory:
         socket = str(Path(directory) / "live.sock")
         environment["IRMV_WEB_TELEMETRY_SOCKET"] = socket
+        studio_args = [
+            studio,
+            "--config",
+            str(Path(config).resolve()),
+            "--records-root",
+            str(records_root),
+            "--data-dir",
+            directory,
+        ]
         old_int = signal.signal(signal.SIGINT, on_signal)
         old_term = signal.signal(signal.SIGTERM, on_signal)
         service = None
         try:
             service = subprocess.Popen(
-                [studio, "--records-root", str(records_root), "--data-dir", directory],
+                studio_args,
                 stdout=subprocess.PIPE,
                 text=True,
                 start_new_session=True,
@@ -209,42 +203,10 @@ def main():
                     "set IRMV_SIMULATION_PYTHON when configuring the SDK installation"
                 )
             python = executable(BIN / SIMULATION_PYTHON)
-            simulation_ref = unit.get("simulation")
-            if not isinstance(simulation_ref, str) or not simulation_ref:
-                raise ValueError(
-                    f"{instance_path}: expected a simulation file reference"
-                )
-            model_ref = unit.get("robot_model")
-            if not isinstance(model_ref, str) or not model_ref:
-                raise ValueError(f"{instance_path}: expected robot_model")
-            simulation_path = (instance_path.parent / simulation_ref).resolve()
-            simulation = json.loads(
-                simulation_path.read_text(encoding="utf-8"),
-                parse_float=JsonNumber,
-            )
-            if not isinstance(simulation, dict):
-                raise ValueError(f"{simulation_path}: expected a JSON object")
-            xml_ref = simulation.get("model_path")
-            if not isinstance(xml_ref, str) or not xml_ref:
-                raise ValueError(f"{simulation_path}: expected model_path")
-            # Freeze all four config layers. The XML and meshes stay in the
-            # immutable, digest-bound asset bundle; only its path is rebased.
-            model = (instance_path.parent / model_ref).read_bytes()
-            simulation["model_path"] = str((simulation_path.parent / xml_ref).resolve())
-            unit["robot_model"] = "model.json"
-            unit["simulation"] = "simulation.json"
-            data["robot_instance"] = "instance.json"
-            run = Path(tempfile.mkdtemp(prefix="irmv-sim-", dir="/tmp"))
-            (run / "model.json").write_bytes(model)
-            (run / "instance.json").write_text(snapshot_json(unit), encoding="utf-8")
-            simulation["socket_directory"] = str(run / "run")
-            (run / "simulation.json").write_text(
-                snapshot_json(simulation), encoding="utf-8"
-            )
-            snapshot = run / "run.json"
-            snapshot.write_text(snapshot_json(data), encoding="utf-8")
-            common[1] = str(snapshot)
-            notice("Evidence", str(run / "run"))
+            # The launcher resolves the model-selected URDF and prepares a
+            # private run snapshot on every start; this process must not copy
+            # the layers itself, because a copied model would rebase a relative
+            # urdf_path against the private directory.
             command = [launcher, *common, "--python", python, *viewer]
         else:
             command = [executable(BIN / "sdk_launch.py"), *common]
@@ -267,12 +229,13 @@ def main():
             if not isinstance(root, str) or not root:
                 raise ValueError(f"{config}: invalid recorder directory")
             studio = executable(BIN / "irmv_experiment_web")
-            if (
-                backend == "sim"
-                and subprocess.run([*command, "--check-config"]).returncode
-            ):
-                raise ValueError("simulation config or asset validation failed")
-            return with_studio(studio, command, environment, Path(root).resolve())
+            return with_studio(
+                studio,
+                command,
+                environment,
+                Path(root).resolve(),
+                config,
+            )
         os.execve(command[0], command, environment)
     except (OSError, ValueError) as error:
         print(f"irmv-sdk: {error}", file=sys.stderr)

@@ -186,26 +186,8 @@ def _model_limits(names, movable, reference):
     return limits
 
 
-def prepare(
-    urdf,
-    policy,
-    output,
-    run,
-    simulation,
-    metadata_python,
-    initial_pose=None,
-    model_id=None,
-    revision="1",
-    model=None,
-):
-    import mujoco as mj
-
-    reference_path = model
-    urdf, policy, output = (
-        Path(urdf).resolve(),
-        Path(policy).resolve(),
-        Path(output).resolve(),
-    )
+def _policy_contract(urdf, policy, metadata_python):
+    """Read the frozen deployment contract from the policy's ONNX metadata."""
     contract = json.loads(
         subprocess.check_output(
             [
@@ -220,6 +202,11 @@ def prepare(
     )
     if contract["source"]["asset_revision"] != sha256(urdf):
         raise ValueError("policy source URDF digest mismatch")
+    return contract
+
+
+def _preparation_source(simulation):
+    """Validate the preparation-only simulation input and its physics profile."""
     source = json.loads(Path(simulation).read_text())
     if source.get("schema_version") != 1:
         raise ValueError("simulation preparation input requires schema_version 1")
@@ -256,33 +243,59 @@ def prepare(
         raise ValueError(
             "this profile converter only supports explicit disabled self collision"
         )
-    cfg = json.loads(Path(run).read_text())
-    if cfg.get("schema_version") != 1:
-        raise ValueError("run template requires schema_version 1")
-    if "robot" in cfg:
+    return source, engine, physics, physics_dt, physical
+
+
+def _root_link(root):
+    """The URDF link no joint claims as a child, which becomes the free base."""
+    children = {
+        child.get("link")
+        for joint in root.findall("joint")
+        for child in joint.findall("child")
+        if child.get("link")
+    }
+    roots = [
+        link.get("name")
+        for link in root.findall("link")
+        if link.get("name") and link.get("name") not in children
+    ]
+    if len(roots) != 1:
         raise ValueError(
-            "run template uses the retired single-file robot object; "
-            "migrate it to the run/instance/model layers"
+            "URDF must declare exactly one root link, found: "
+            + ", ".join(sorted(roots))
         )
-    retired = [key for key in ("deployment", "backend", "simulation") if key in cfg]
-    if retired:
-        raise ValueError(
-            "run template must not declare "
-            + ", ".join(sorted(retired))
-            + "; pass the simulation input with --simulation"
-        )
-    if cfg.get("ankle_control_space"):
-        raise ValueError("simulation preparation does not support parallel ankles")
+    return roots[0]
+
+
+def _body(root, name):
+    """Find a compiled MuJoCo body by URDF link name, never by position."""
+    if not isinstance(name, str) or not name:
+        raise ValueError("URDF link name must be a non-empty string")
+    for body in root.iter("body"):
+        if body.get("name") == name:
+            return body
+    return None
+
+
+def _prepare_asset(
+    urdf,
+    policy,
+    output,
+    source,
+    contract,
+    initial_pose,
+    reference_model,
+    imu_link,
+):
+    """Convert one URDF into a private MJCF bundle and write its manifest.
+
+    The free base is the URDF root link, never a fixed name. The IMU site is
+    mounted at the origin and identity orientation of the model-declared link,
+    so its body axes are exactly that link's axes.
+    """
+    import mujoco as mj
+
     names = contract["action"]["joints"]
-    if "joint_position_limits" in cfg:
-        if not isinstance(cfg["joint_position_limits"], dict):
-            raise ValueError("joint_position_limits must be an object")
-        unknown = set(cfg["joint_position_limits"]) - set(names)
-        if unknown:
-            raise ValueError(
-                "joint_position_limits names unknown controlled joints: "
-                + ", ".join(sorted(unknown))
-            )
     tree = ET.parse(urdf)
     root = tree.getroot()
     movable = {
@@ -292,7 +305,10 @@ def prepare(
         j.get("type") != "revolute" for j in movable.values()
     ):
         raise ValueError("URDF movable joints must exactly match policy")
-    model_id = model_id or root.get("name") or urdf.stem
+    links = {link.get("name") for link in root.findall("link")}
+    if imu_link is not None and imu_link not in links:
+        raise ValueError("IMU link is not in the URDF: " + str(imu_link))
+    model_id = root.get("name") or urdf.stem
     urdf_limits = {}
     for name in names:
         limit = movable[name].find("limit")
@@ -308,8 +324,9 @@ def prepare(
     q = initial_stance(names, movable, contract["action"]["default_q"], initial_pose)
     # Fail closed before creating any output: a bare URDF needs an explicit
     # model reference for its physical velocity/torque requirements.
-    reference = _reference_limits(reference_path, names)
+    reference = _reference_limits(reference_model, names)
     physical_limits = _model_limits(names, movable, reference)
+    base_body = _root_link(root)
     output.mkdir(parents=True, exist_ok=False)
     (output / "meshes").mkdir()
     sources = {urdf.name: sha256(urdf)}
@@ -346,31 +363,38 @@ def prepare(
     opt = r.find("option")
     if opt is None:
         opt = ET.SubElement(r, "option")
-    opt.set("timestep", str(physics_dt / 1e6))
+    opt.set("timestep", str(source["physics_dt_us"] / 1e6))
     opt.set("gravity", "0 0 -9.81")
     opt.set("iterations", "100")
     opt.set("tolerance", "1e-10")
-    base = r.find('./worldbody/body[@name="pelvis"]')
+    base = _body(r, base_body)
     if base is None:
-        raise ValueError("expected pelvis root")
+        raise ValueError("root link is not a compiled MuJoCo body: " + base_body)
     ET.SubElement(base, "freejoint", name="root")
-    ET.SubElement(base, "site", name="imu", pos="0 0 0", quat="1 0 0 0")
+    imu_body = base_body
+    site_body = base
+    if imu_link is not None:
+        site_body = _body(r, imu_link)
+        if site_body is None:
+            raise ValueError("IMU link is not a compiled MuJoCo body: " + str(imu_link))
+        imu_body = imu_link
+    ET.SubElement(site_body, "site", name="imu", pos="0 0 0", quat="1 0 0 0")
     for joint in r.findall(".//joint"):
         name = joint.get("name")
         if name in names:
             joint.set(
                 "armature",
                 str(
-                    physical["foot_armature"]
+                    source["physics"]["foot_armature"]
                     if "ankle" in name
-                    else physical["leg_armature"]
+                    else source["physics"]["leg_armature"]
                 ),
             )
-            joint.set("damping", str(physical["joint_damping"]))
-            joint.set("frictionloss", str(physical["joint_frictionloss"]))
+            joint.set("damping", str(source["physics"]["joint_damping"]))
+            joint.set("frictionloss", str(source["physics"]["joint_frictionloss"]))
             joint.attrib.pop("actuatorfrcrange", None)
     for geom in r.findall(".//geom"):
-        geom.set("friction", " ".join(map(str, physical["contact_friction"])))
+        geom.set("friction", " ".join(map(str, source["physics"]["contact_friction"])))
         if geom.get("contype", "1") != "0":
             geom.set("contype", "1")
             geom.set("conaffinity", "2")
@@ -382,14 +406,14 @@ def prepare(
         size="5 5 .1",
         contype="2",
         conaffinity="1",
-        friction=" ".join(map(str, physical["contact_friction"])),
+        friction=" ".join(map(str, source["physics"]["contact_friction"])),
     )
     equality = ET.SubElement(r, "equality")
     ET.SubElement(
         equality,
         "weld",
         name="support",
-        body1="pelvis",
+        body1=base_body,
         solref=".002 1",
         solimp=".9999 .9999 .001",
     )
@@ -453,7 +477,152 @@ def prepare(
         lowest = zmin if lowest is None else min(lowest, zmin)
     if lowest is None:
         raise ValueError("no collision geometry for initial support")
-    height = -lowest + physical["ground_clearance_m"]
+    height = -lowest + source["physics"]["ground_clearance_m"]
+    initial_geometry = dict(
+        initial_base_position=[0, 0, height],
+        initial_base_quaternion=[1, 0, 0, 0],
+        initial_joint_position=q,
+    )
+    manifest = dict(
+        source_urdf_sha256=sha256(urdf),
+        source_dependencies=dict(sorted(sources.items())),
+        source_closure_digest=hashlib.sha256(
+            json.dumps(sources, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest(),
+        historical_training_mesh_bytes_attested=False,
+        policy_sha256=sha256(policy),
+        physical_profile=dict(source["physics"], physics_dt_us=source["physics_dt_us"]),
+        simulation_source=source,
+        conversion="MuJoCo URDF inertias/fixed links preserved; free root link/weld/direct motors/body IMU/flat plane added; STL converted to OBJ preserving binary32 triangle coordinates (no decimation); convex mesh collision; self collision disabled; no implicit PD/clipping",
+        tau_est="qfrc_actuator at mapped joint DOF; excludes constraint reactions",
+        imu="site wxyz world orientation; gyro body rad/s; acceleration body specific force including upward gravity at rest",
+        collision_support_version=1,
+        initial_height_m=height,
+        initial_geometry=initial_geometry,
+        prepared_closure=closure(path),
+        base_body=base_body,
+        imu_link=imu_link,
+        imu_body=imu_body,
+    )
+    path.with_suffix(".manifest.json").write_text(json.dumps(manifest, indent=2))
+    return dict(
+        path=path,
+        model_id=model_id,
+        names=names,
+        q=q,
+        urdf_limits=urdf_limits,
+        physical_limits=physical_limits,
+        base_body=base_body,
+        imu_site="imu",
+        imu_body=imu_body,
+        weld_name="support",
+        initial_base_position=initial_geometry["initial_base_position"],
+        initial_base_quaternion=initial_geometry["initial_base_quaternion"],
+        initial_joint_position=dict(zip(names, q)),
+        joint_mapping={name: dict(joint=name, actuator=name) for name in names},
+        asset_sha256=manifest["prepared_closure"]["digest"],
+        engine_sha256=engine_identity()[0],
+        manifest=manifest,
+        source=source,
+    )
+
+
+def prepare_asset(
+    urdf,
+    policy,
+    output,
+    simulation,
+    metadata_python,
+    initial_pose=None,
+    reference_model=None,
+    imu_link=None,
+):
+    """Build only the prepared XML closure for a Sim launch.
+
+    Unlike `prepare`, this writes no run, instance or model layer: a launch
+    preserves the operator's configured deployment and canonical model.
+    """
+    urdf, policy, output = (
+        Path(urdf).resolve(),
+        Path(policy).resolve(),
+        Path(output).resolve(),
+    )
+    contract = _policy_contract(urdf, policy, metadata_python)
+    source, _, _, _, _ = _preparation_source(simulation)
+    return _prepare_asset(
+        urdf,
+        policy,
+        output,
+        source,
+        contract,
+        initial_pose,
+        reference_model,
+        imu_link,
+    )
+
+
+def prepare(
+    urdf,
+    policy,
+    output,
+    run,
+    simulation,
+    metadata_python,
+    initial_pose=None,
+    model_id=None,
+    revision="1",
+    model=None,
+):
+    reference_path = model
+    urdf, policy, output = (
+        Path(urdf).resolve(),
+        Path(policy).resolve(),
+        Path(output).resolve(),
+    )
+    contract = _policy_contract(urdf, policy, metadata_python)
+    source, engine, physics, physics_dt, _ = _preparation_source(simulation)
+    cfg = json.loads(Path(run).read_text())
+    if cfg.get("schema_version") != 1:
+        raise ValueError("run template requires schema_version 1")
+    if "robot" in cfg:
+        raise ValueError(
+            "run template uses the retired single-file robot object; "
+            "migrate it to the run/instance/model layers"
+        )
+    retired = [key for key in ("deployment", "backend", "simulation") if key in cfg]
+    if retired:
+        raise ValueError(
+            "run template must not declare "
+            + ", ".join(sorted(retired))
+            + "; pass the simulation input with --simulation"
+        )
+    if cfg.get("ankle_control_space"):
+        raise ValueError("simulation preparation does not support parallel ankles")
+    names = contract["action"]["joints"]
+    if "joint_position_limits" in cfg:
+        if not isinstance(cfg["joint_position_limits"], dict):
+            raise ValueError("joint_position_limits must be an object")
+        unknown = set(cfg["joint_position_limits"]) - set(names)
+        if unknown:
+            raise ValueError(
+                "joint_position_limits names unknown controlled joints: "
+                + ", ".join(sorted(unknown))
+            )
+    bundle = _prepare_asset(
+        urdf,
+        policy,
+        output,
+        source,
+        contract,
+        initial_pose,
+        reference_path,
+        None,
+    )
+    model_id = model_id or bundle["model_id"]
+    names = bundle["names"]
+    urdf_limits = bundle["urdf_limits"]
+    physical_limits = bundle["physical_limits"]
+    path = bundle["path"]
 
     cfg["runtime"]["damping"]["kd"] = _named(
         cfg["runtime"]["damping"]["kd"], names, "runtime.damping.kd"
@@ -529,18 +698,18 @@ def prepare(
     simulation_document = dict(
         schema_version=1,
         engine=engine,
-        engine_sha256=engine_identity()[0],
+        engine_sha256=bundle["engine_sha256"],
         physics_dt_us=physics_dt,
         socket_directory=str(output / "run"),
-        initial_base_position=[0, 0, height],
-        initial_base_quaternion=[1, 0, 0, 0],
-        initial_joint_position=dict(zip(names, q)),
+        initial_base_position=bundle["initial_base_position"],
+        initial_base_quaternion=bundle["initial_base_quaternion"],
+        initial_joint_position=bundle["initial_joint_position"],
         model_path=path.name,
-        asset_sha256=closure(path)["digest"],
-        base_body="pelvis",
-        imu_site="imu",
-        weld_name="support",
-        joint_mapping={n: dict(joint=n, actuator=n) for n in names},
+        asset_sha256=bundle["asset_sha256"],
+        base_body=bundle["base_body"],
+        imu_site=bundle["imu_site"],
+        weld_name=bundle["weld_name"],
+        joint_mapping=bundle["joint_mapping"],
         physics=dict(physics),
     )
     instance = dict(
@@ -549,28 +718,7 @@ def prepare(
         backend="sim",
         simulation="simulation.json",
     )
-    manifest = dict(
-        source_urdf_sha256=sha256(urdf),
-        source_dependencies=dict(sorted(sources.items())),
-        source_closure_digest=hashlib.sha256(
-            json.dumps(sources, sort_keys=True, separators=(",", ":")).encode()
-        ).hexdigest(),
-        historical_training_mesh_bytes_attested=False,
-        policy_sha256=sha256(policy),
-        physical_profile=physical,
-        simulation_source=source,
-        conversion="MuJoCo URDF inertias/fixed links preserved; free pelvis/weld/direct motors/body IMU/flat plane added; STL converted to OBJ preserving binary32 triangle coordinates (no decimation); convex mesh collision; self collision disabled; no implicit PD/clipping",
-        tau_est="qfrc_actuator at mapped joint DOF; excludes constraint reactions",
-        imu="site wxyz world orientation; gyro body rad/s; acceleration body specific force including upward gravity at rest",
-        collision_support_version=1,
-        initial_height_m=height,
-        initial_geometry=dict(
-            initial_base_position=[0, 0, height],
-            initial_base_quaternion=[1, 0, 0, 0],
-            initial_joint_position=q,
-        ),
-        prepared_closure=closure(path),
-    )
+    manifest = bundle["manifest"]
     # The generated preparation copy must describe exactly the manifest profile;
     # drift here would make the run document claim physics it was not built from.
     if (
@@ -584,7 +732,6 @@ def prepare(
         != manifest["physical_profile"]["physics_dt_us"]
     ):
         raise ValueError("generated simulation physics differs from prepared manifest")
-    path.with_suffix(".manifest.json").write_text(json.dumps(manifest, indent=2))
     (output / "model.json").write_text(json.dumps(model_document, indent=2) + "\n")
     (output / "instance.json").write_text(json.dumps(instance, indent=2) + "\n")
     (output / "simulation.json").write_text(

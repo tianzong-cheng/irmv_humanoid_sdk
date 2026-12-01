@@ -63,16 +63,22 @@ See [simulation preparation](docs/simulation.md) or
 /path/to/sim-sdk/bin/irmv-sdk --config /path/to/run.json --domain 3
 ```
 
-The `sim` package includes Studio but starts it only with `--web`; the
-`robot` package excludes Studio and simulation tooling by default. Viewer
-flags and unavailable features are rejected before starting the SDK. In
-simulation, `x` leaves the application while Ctrl-C requests whole-experiment
-shutdown. The Real runtime requires an explicit `--arm-real`, also accepted by
+Both packages include Studio but start it only with `--web`. The `robot`
+package excludes simulation tooling. Viewer flags and unavailable features
+are rejected before starting the SDK. In simulation, `x` leaves the
+application while Ctrl-C requests whole-experiment shutdown. The Real runtime
+requires an explicit `--arm-real`, also accepted by
 the installed launcher. It permits drive writes; it is not hardware approval.
 Use only a bench-approved deployment configuration and complete the
 [physical release gates](docs/bench-acceptance.md#before-permitting-real-writes).
 For live Studio, enable `telemetry.recorder.enabled` in the deployment config.
 Studio uses the configured recorder directory and prints its local URL.
+For the read-only [Bench pose view](docs/experiment-web.md), declare the robot
+description once in the model layer: `urdf_path` (relative to `model.json`) and
+`imu_link`. Studio and the Bench view read that pair; no launch flag selects
+them. From `ZeroTorque`, the SDK terminal key `b` (configurable) requests drive
+disable and locks out control until runtime restart. Standby feedback is not
+confirmation of power isolation.
 
 ## Run the default Fake deployment
 
@@ -211,15 +217,16 @@ digest and the same instance. The file carries the runtime section plus the
 | `i` | initialize: `Damping` → `Initializing` (a trajectory towards `application.initialization.target_position`), then `Ready` once the target is reached and stable |
 | `l` | locomotion: from `Ready`, arm the source this run was started with - the local policy or the external producer process - and let the first frame it produces become the first frame of the Tracking request; the confirmed context enters `Locomotion`. Refused from any other behaviour |
 | `z` | zero torque: request a zero-torque stop; a confirmed `ZeroTorque` brings a non-faulted behaviour back to `Standby` |
+| `b` | Real Bench: from `ZeroTorque`, request per-axis drive disable and latch out drive commands until runtime restart |
 | `r` | reset: the only way out of a latched `Fault`, and only into `Standby`, on a confirmed fresh `ZeroTorque` |
 | `x` | exit (see below) |
 | `w` / `s` | body-velocity intent forward / backward |
 | `a` / `f` | body-velocity intent left / right |
 | `q` / `e` | body-velocity intent yaw left / right |
 
-The bindings live in `input.bindings` of the configuration, never in the code: a
-byte the file does not bind is inert, and `emergency_stop` must be the space
-character. `w`/`a`/`s`/`f`/`q`/`e` maintain and expire the one body-velocity
+The bindings live in `input.bindings`. The Real-only `bench` action defaults
+to `b` if omitted; other unbound bytes are inert. `emergency_stop` must be the
+space character. `w`/`a`/`s`/`f`/`q`/`e` maintain and expire the one body-velocity
 intent (`input.intent_timeout_us`), which is the command observation the local
 policy tracks while it is in `Locomotion` and the intent the application
 publishes to an external producer; with no source selected and no `l` pressed,

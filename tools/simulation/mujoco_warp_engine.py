@@ -126,13 +126,23 @@ def validate_model(model, config: dict) -> dict:
         or not model.eq_active0[weld]
     ):
         raise ValueError("require one initially active base-to-world weld")
+    # The site is mounted at the model-declared IMU link's origin with that
+    # link's axes. A legacy asset may omit the body, which means the base.
+    imu_body = find(
+        mj.mjtObj.mjOBJ_BODY, config.get("imu_body", config.get("base_body"))
+    )
+    walked = imu_body
+    while walked != 0 and walked != base:
+        walked = int(model.body_parentid[walked])
+    if walked != base:
+        raise ValueError("IMU body must belong to the free-base subtree")
     site = find(mj.mjtObj.mjOBJ_SITE, config.get("imu_site"))
     if (
-        model.site_bodyid[site] != base
+        model.site_bodyid[site] != imu_body
         or not np.array_equal(model.site_quat[site], [1, 0, 0, 0])
         or not np.array_equal(model.site_pos[site], [0, 0, 0])
     ):
-        raise ValueError("IMU must use base axes and origin")
+        raise ValueError("IMU must use the declared link axes and origin")
     mapping = []
     for joint_name, actuator_name in zip(joints, actuators):
         j = find(mj.mjtObj.mjOBJ_JOINT, joint_name)

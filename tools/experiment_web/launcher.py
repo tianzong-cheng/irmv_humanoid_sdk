@@ -17,6 +17,10 @@ def main(argv: list[str] | None = None) -> int:
     prefix = Path(__file__).resolve().parent.parent
     package_root = prefix / "share" / "irmv" / "experiment-web"
     sys.path.insert(0, str(package_root))
+    from experiment_web.run_config import (  # noqa: PLC0415
+        RunConfigError,
+        resolve_bench_model,
+    )
     from experiment_web.server import ExperimentWebServer  # noqa: PLC0415
 
     parser = argparse.ArgumentParser(prog="irmv_experiment_web")
@@ -31,6 +35,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--telemetry-socket", default=None, help="defaults to <data-dir>/live.sock"
+    )
+    parser.add_argument(
+        "--config",
+        default=None,
+        help="run configuration; its model declares the Bench URDF and IMU link",
     )
     options = parser.parse_args(argv)
 
@@ -56,6 +65,11 @@ def main(argv: list[str] | None = None) -> int:
         else Path(options.data_dir) / "live.sock"
     )
     try:
+        bench = resolve_bench_model(Path(options.config)) if options.config else None
+    except RunConfigError as error:
+        print(f"irmv_experiment_web: {error}", file=sys.stderr)
+        return 1
+    try:
         server = ExperimentWebServer(
             records_root=Path(options.records_root),
             data_dir=Path(options.data_dir),
@@ -63,6 +77,8 @@ def main(argv: list[str] | None = None) -> int:
             assets=assets,
             port=options.port,
             telemetry_socket=socket_path,
+            urdf=bench.urdf if bench else None,
+            imu_link=bench.imu_link if bench else None,
         )
     except (OSError, ValueError) as error:
         print(f"irmv_experiment_web: {error}", file=sys.stderr)

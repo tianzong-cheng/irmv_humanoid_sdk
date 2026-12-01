@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<robot name="bench-mini">
+  <link name="base_link">
+    <visual>
+      <geometry><mesh filename="meshes/base.stl"/></geometry>
+    </visual>
+  </link>
+  <link name="hip_link"/>
+  <link name="knee_link"/>
+  <joint name="left_hip" type="revolute">
+    <parent link="base_link"/>
+    <child link="hip_link"/>
+    <origin xyz="0 0 0.1" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1" upper="1" effort="10" velocity="1"/>
+  </joint>
+  <joint name="left_knee" type="continuous">
+    <parent link="hip_link"/>
+    <child link="knee_link"/>
+    <origin xyz="0 0 -0.2" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+  </joint>
+</robot>
