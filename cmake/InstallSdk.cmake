@@ -106,6 +106,41 @@ if(TARGET application)
   )
 endif()
 
+# Deployment integration assets. They are opt-in because a development install
+# must not write service managers or device rules; the robot preset enables
+# them. The unit is installed unarmed for real motion on purpose.
+if(IRMV_INSTALL_PACKAGING)
+  set(IRMV_BINDIR "${CMAKE_INSTALL_FULL_BINDIR}")
+  set(IRMV_SYSCONFDIR "${CMAKE_INSTALL_FULL_SYSCONFDIR}")
+  set(IRMV_DATADIR "${CMAKE_INSTALL_FULL_DATADIR}")
+  set(IRMV_STATEDIR "/var/lib/irmv")
+  configure_file(
+    "${PROJECT_SOURCE_DIR}/packaging/systemd/irmv-sdk.service.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/packaging/irmv-sdk.service"
+    @ONLY
+  )
+  install(
+    FILES "${CMAKE_CURRENT_BINARY_DIR}/packaging/irmv-sdk.service"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/systemd/system"
+    COMPONENT irmv-packaging
+  )
+  install(
+    FILES "${PROJECT_SOURCE_DIR}/packaging/tmpfiles.d/irmv.conf"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/tmpfiles.d"
+    COMPONENT irmv-packaging
+  )
+  install(
+    FILES "${PROJECT_SOURCE_DIR}/packaging/udev/99-irmv-usbcan.rules"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/udev/rules.d"
+    COMPONENT irmv-packaging
+  )
+  install(
+    FILES "${PROJECT_SOURCE_DIR}/packaging/README.md"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/irmv"
+    COMPONENT irmv-packaging
+  )
+endif()
+
 # The default Fake deployment is three sibling documents, because every backend
 # loads the same model/instance/deployment layers. The schemas are part of the
 # configuration contract, not of a test. A Real instance is deliberately not

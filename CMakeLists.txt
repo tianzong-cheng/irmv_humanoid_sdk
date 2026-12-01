@@ -18,6 +18,8 @@ option(IRMV_BUILD_APPLICATION
 # development install set.
 option(IRMV_INSTALL_SIMULATION
        "Install the simulation launcher, normalizer and engine package" ON)
+option(IRMV_INSTALL_PACKAGING
+       "Install the systemd unit, tmpfiles and udev deployment assets" OFF)
 if(IRMV_ENABLE_REAL_BACKEND)
   irmv_make_real_backend_available()
 endif()
@@ -1276,6 +1278,15 @@ set_tests_properties(
     TIMEOUT 180
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
 )
+
+add_test(
+  NAME packaging_assets_test
+  COMMAND
+    "${Python3_EXECUTABLE}"
+    "${PROJECT_SOURCE_DIR}/tests/integration/packaging_assets_test.py"
+    "${PROJECT_SOURCE_DIR}"
+)
+set_tests_properties(packaging_assets_test PROPERTIES LABELS core TIMEOUT 30)
 
 add_test(
   NAME hardware_package_test

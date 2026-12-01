@@ -1,0 +1,30 @@
+[Unit]
+Description=IRMV humanoid SDK (runtime and supervising application)
+Documentation=file:@IRMV_DATADIR@/irmv/README.md
+After=network.target
+ConditionPathExists=@IRMV_SYSCONFDIR@/irmv/run.json
+
+[Service]
+Type=simple
+User=irmv
+Group=irmv
+WorkingDirectory=@IRMV_STATEDIR@
+# The shipped unit is deliberately NOT armed for real motion. A Real run needs
+# the operator's per-run --arm-real authorization; put it in a drop-in that
+# replaces ExecStart, or start the bench/launch command directly. Do not bake
+# the flag into a unit that starts on boot.
+ExecStart=@IRMV_BINDIR@/irmv-sdk --config @IRMV_SYSCONFDIR@/irmv/run.json --stop-all
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=30
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+StateDirectory=irmv
+# The device lease lives in /run/lock/irmv; tmpfiles.d/irmv.conf creates it with
+# the service user and mode 0700. ProtectSystem=full keeps /run writable.
+ReadWritePaths=/run/lock/irmv
+
+[Install]
+WantedBy=multi-user.target

@@ -218,6 +218,39 @@ jobs:
           cmake --build build-real -j2
           ctest --test-dir build-real -L core --output-on-failure
 
+      # The distribution preset is a separate gate from the Debug real build:
+      # it must configure with a clean identity, build maintenance into the
+      # bundle, and install a prefix whose launcher and maintenance entry still
+      # answer after the tree is moved away.
+      - name: Configure the robot release preset
+        run: |
+          cmake --preset robot \
+            -DIRMV_IRMV_CONTROL_SOURCE_DIR=$PWD/deps/irmv_control \
+            -DIRMV_YIS_IMU_SOURCE_DIR=$PWD/deps/yis_imu_driver
+
+      - name: Build the robot release preset
+        run: cmake --build --preset robot -j2
+
+      - name: Install and smoke the robot prefix
+        run: |
+          set -euo pipefail
+          prefix="$RUNNER_TEMP/irmv-robot"
+          rm -rf "$prefix"
+          cmake --install build/robot --prefix "$prefix"
+          test -x "$prefix/bin/robot_runtime"
+          test -x "$prefix/bin/application"
+          test -x "$prefix/bin/irmv_maintenance"
+          test -f "$prefix/lib/systemd/system/irmv-sdk.service"
+          test -f "$prefix/lib/tmpfiles.d/irmv.conf"
+          test -f "$prefix/lib/udev/rules.d/99-irmv-usbcan.rules"
+          grep -a -q '"sdk_git_sha"' "$prefix/bin/robot_runtime"
+          cd "$RUNNER_TEMP"
+          env -u PYTHONPATH -u PYTHONHOME "$prefix/bin/irmv-sdk" --help > launcher-help.txt
+          grep -q -- '--locomotion-source' launcher-help.txt
+          grep -q -- '--stop-all' launcher-help.txt
+          "$prefix/bin/irmv_maintenance" > maintenance-help.txt 2>&1 || true
+          grep -q 'isolated-bench' maintenance-help.txt
+
   simulation-gpu:
     name: Explicit MuJoCo Warp GPU and policy acceptance
     if: vars.IRMV_SIMULATION_GPU_CI == 'on'

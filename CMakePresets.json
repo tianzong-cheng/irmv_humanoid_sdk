@@ -37,6 +37,9 @@
       "cacheVariables": {
         "IRMV_ENABLE_REAL_BACKEND": "ON",
         "IRMV_INSTALL_SIMULATION": "OFF",
+        "IRMV_BUILD_MAINTENANCE": "ON",
+        "IRMV_REQUIRE_CLEAN_BUILD": "ON",
+        "IRMV_INSTALL_PACKAGING": "ON",
         "IRMV_BUILD_EXPERIMENT_WEB": "ON",
         "IRMV_LAUNCH_CONFIG": "../etc/irmv/run.json",
         "IRMV_SIMULATION_PYTHON": ""
