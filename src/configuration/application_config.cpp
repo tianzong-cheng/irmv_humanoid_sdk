@@ -37,6 +37,7 @@ constexpr InputBinding kInputBindings[] = {
     {"damping", InputAction::Damping, true},
     {"initialize", InputAction::Initialize, true},
     {"zero_torque", InputAction::ZeroTorque, true},
+    {"bench", InputAction::Bench, false},
     {"reset", InputAction::Reset, true},
     {"exit", InputAction::Exit, true},
     {"start_locomotion", InputAction::StartLocomotion, false},
@@ -188,7 +189,7 @@ void ReadSupervision(const Json &object, const std::string &path,
   }
 }
 
-void ReadInput(const Json &object, const std::string &path,
+void ReadInput(const Json &object, const std::string &path, char bench_key,
                InputConfig &input) {
   input.intent_timeout_us =
       PositiveIntegerMember(object, "intent_timeout_us", path);
@@ -231,6 +232,7 @@ void ReadInput(const Json &object, const std::string &path,
     owners[byte] = binding.name;
     input.actions[byte] = binding.action;
   }
+  input.actions[static_cast<unsigned char>(bench_key)] = InputAction::Bench;
   for (auto item = bindings.begin(); item != bindings.end(); ++item) {
     bool known = false;
     for (const InputBinding &binding : kInputBindings) {
@@ -490,7 +492,8 @@ ApplicationConfig LoadApplicationConfig(const std::filesystem::path &path,
              config.policy);
   ReadExternalProducer(application, application_path, config.supervision,
                        config.external_producer);
-  ReadInput(ObjectMember(document, "input", ""), "input", config.input);
+  ReadInput(ObjectMember(document, "input", ""), "input",
+            config.runtime.bench_key, config.input);
   if (config.runtime.simulation) {
     // The loop wakes each control tick; periodic work must land on that grid.
     const std::pair<const char *, protocol::TimeUs> periods[] = {

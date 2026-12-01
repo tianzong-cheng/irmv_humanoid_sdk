@@ -102,7 +102,10 @@ BehaviorStep BehaviorFsm::Step(protocol::TimeUs now_us, InputEvent event,
   // Phase 2 - the stops that do not wait for a confirmation: the operator's
   // emergency stop and the exit. Both displace whatever is pending instead of
   // queueing behind it.
-  if (event == InputEvent::EmergencyStop) {
+  const bool bench_locked =
+      view.state_known &&
+      view.state.execution_state == protocol::ExecutionState::Bench;
+  if (event == InputEvent::EmergencyStop && !bench_locked) {
     EmergencyStop(now_us, view);
   }
   if (event == InputEvent::Exit) {
@@ -168,6 +171,14 @@ void BehaviorFsm::FreshStateAndFaults(protocol::TimeUs now_us,
     // pending request are already worthless in the client, and no request of
     // ours can be addressed to the new instance before it is taken over.
     LatchFault(FaultCause::RuntimeRestarted, now_us, false);
+    return;
+  }
+  if (fresh && view.state.execution_state == protocol::ExecutionState::Bench) {
+    if (state_ != BehaviorState::Bench) {
+      CancelInitialization();
+      CancelLocomotion();
+      state_ = BehaviorState::Bench;
+    }
     return;
   }
   if (fresh && view.state.execution_state == protocol::ExecutionState::Fault) {
@@ -368,7 +379,7 @@ void BehaviorFsm::CancelInitialization() {
 
 bool BehaviorFsm::StopPending() const {
   return pending_ == Pending::Damping || pending_ == Pending::ZeroTorque ||
-         pending_ == Pending::Reset;
+         pending_ == Pending::Reset || pending_ == Pending::Bench;
 }
 
 bool BehaviorFsm::StopInFlight() const {
@@ -467,9 +478,12 @@ void BehaviorFsm::ExitStep(protocol::TimeUs now_us, const ClientView &view,
                            RequestOutcome outcome) {
   const bool fresh = view.state_known && view.state_fresh;
 
-  // A runtime already in Fault keeps its own output rule: there is no Damping
-  // to ask for, and the exit only has to report that it proved nothing.
-  if (fresh && view.state.execution_state == protocol::ExecutionState::Fault) {
+  // Fault and Bench own their lower-layer outputs. No Damping request can be
+  // applied, and this exit does not prove a physical stop.
+  if ((fresh &&
+       view.state.execution_state == protocol::ExecutionState::Fault) ||
+      (view.state_known &&
+       view.state.execution_state == protocol::ExecutionState::Bench)) {
     client_.AbandonRequest();
     pending_ = Pending::None;
     exit_ready_ = true;
@@ -604,6 +618,10 @@ BehaviorFsm::Confirmation BehaviorFsm::ApplyConfirmation(
       CancelInitialization();
       state_ = BehaviorState::Standby;
       return Confirmation::Applied;
+    case Pending::Bench:
+      return state.execution_state == protocol::ExecutionState::Bench
+                 ? Confirmation::Applied
+                 : Confirmation::Deferred;
     case Pending::Tracking:
       if (fault_cause_ != FaultCause::None) {
         return Confirmation::Applied;
@@ -687,6 +705,11 @@ void BehaviorFsm::DropHeldConfirmation() {
 void BehaviorFsm::OrdinaryRequests(protocol::TimeUs now_us, InputEvent event,
                                    const ClientView &view, BehaviorStep *out) {
   const bool fresh = view.state_known && view.state_fresh;
+  if ((view.state_known &&
+       view.state.execution_state == protocol::ExecutionState::Bench) ||
+      pending_ == Pending::Bench) {
+    return;
+  }
   switch (state_) {
     case BehaviorState::Starting: {
       const bool ours =
@@ -718,7 +741,11 @@ void BehaviorFsm::OrdinaryRequests(protocol::TimeUs now_us, InputEvent event,
       break;
     }
     case BehaviorState::Standby:
-      if (event == InputEvent::Damping) {
+      if (event == InputEvent::Bench && fresh &&
+          view.state.execution_state == protocol::ExecutionState::ZeroTorque &&
+          config_.runtime.backend == "real" && !client_.request_pending()) {
+        BeginStop(protocol::Operation::EnterBench, Pending::Bench, now_us);
+      } else if (event == InputEvent::Damping) {
         BeginDampingStop(now_us);
       }
       // A ZeroTorque key here is a repeated key of the current behaviour.
@@ -767,6 +794,8 @@ void BehaviorFsm::OrdinaryRequests(protocol::TimeUs now_us, InputEvent event,
       if (AcquireNeeded(now_us, view)) {
         BeginAcquire(now_us);
       }
+      break;
+    case BehaviorState::Bench:
       break;
   }
 }

@@ -141,7 +141,8 @@ protocol::Id MakeSupervisorId() {
 bool IsStopOperation(protocol::Operation operation) {
   return operation == protocol::Operation::Damping ||
          operation == protocol::Operation::ZeroTorque ||
-         operation == protocol::Operation::Reset;
+         operation == protocol::Operation::Reset ||
+         operation == protocol::Operation::EnterBench;
 }
 
 RobotClient::RobotClient(ClientSink &sink,

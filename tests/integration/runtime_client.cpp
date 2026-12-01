@@ -210,6 +210,8 @@ const char *StateName(ExecutionState state) {
       return "Tracking";
     case ExecutionState::Fault:
       return "Fault";
+    case ExecutionState::Bench:
+      return "Bench";
   }
   return "Unknown";
 }
@@ -222,6 +224,8 @@ const char *ActionName(OutputAction action) {
       return "Damping";
     case OutputAction::Tracking:
       return "Tracking";
+    case OutputAction::NoDriveOutput:
+      return "NoDriveOutput";
   }
   return "Unknown";
 }
@@ -242,6 +246,8 @@ const char *OperationName(Operation operation) {
       return "Tracking";
     case Operation::Reset:
       return "Reset";
+    case Operation::EnterBench:
+      return "EnterBench";
   }
   return "Unknown";
 }
@@ -679,7 +685,7 @@ ExecutionRequest RequestFromJson(const json &record) {
   const std::string operation = record.at("operation").get<std::string>();
   for (const Operation candidate :
        {Operation::AcquireSession, Operation::Damping, Operation::ZeroTorque,
-        Operation::Tracking, Operation::Reset}) {
+        Operation::Tracking, Operation::Reset, Operation::EnterBench}) {
     if (operation == OperationName(candidate)) {
       request.operation = candidate;
       break;

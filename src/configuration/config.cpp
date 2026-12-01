@@ -3,6 +3,7 @@
 #include <cmath>
 #include <limits>
 #include <nlohmann/json.hpp>
+#include <string_view>
 #include <unordered_set>
 
 #include "irmv/configuration/sha256.hpp"
@@ -347,6 +348,30 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
 
   auto layers = detail::ReadRobotLayers(document, path);
   config.backend = layers.backend;
+  if (const auto input = document.find("input");
+      input != document.end() && input->is_object()) {
+    if (const auto bindings = input->find("bindings");
+        bindings != input->end() && bindings->is_object()) {
+      const auto bench = bindings->find("bench");
+      if (bench != bindings->end()) {
+        if (!bench->is_string()) {
+          Fail("input.bindings.bench", "must be a printable non-space key");
+        }
+        const auto &key = bench->get_ref<const std::string &>();
+        if (key.size() != 1 || key[0] < '!' || key[0] > '~') {
+          Fail("input.bindings.bench", "must be a printable non-space key");
+        }
+        config.bench_key = key[0];
+      }
+      for (auto it = bindings->begin(); it != bindings->end(); ++it) {
+        if (it.key() != "bench" && it->is_string() &&
+            it->get_ref<const std::string &>() ==
+                std::string_view(&config.bench_key, 1)) {
+          Fail("input.bindings.bench", "is already bound to " + it.key());
+        }
+      }
+    }
+  }
   config.deployment = layers.deployment;
   const bool real_deployment = config.deployment == "real";
   const bool simulation_deployment = config.deployment == "simulation";
@@ -714,6 +739,9 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
     config.simulation = ReadSimulation(layers.simulation, config);
   Json canonical = CanonicalConfig(config);
   canonical["robot_model"] = std::move(layers.model);
+  if (config.backend == "real") {
+    canonical["bench_key"] = std::string(1, config.bench_key);
+  }
   // The pair skew used to be a model field. It is run-owned now, so it must be
   // carried into the digest explicitly rather than silently dropping out of
   // the effective configuration identity.

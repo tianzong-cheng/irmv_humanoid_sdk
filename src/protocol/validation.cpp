@@ -11,6 +11,7 @@ bool IsValid(ExecutionState value) {
     case ExecutionState::Damping:
     case ExecutionState::Tracking:
     case ExecutionState::Fault:
+    case ExecutionState::Bench:
       return true;
   }
   return false;
@@ -21,6 +22,7 @@ bool IsValid(OutputAction value) {
     case OutputAction::ZeroTorque:
     case OutputAction::Damping:
     case OutputAction::Tracking:
+    case OutputAction::NoDriveOutput:
       return true;
   }
   return false;
@@ -33,6 +35,7 @@ bool IsValid(Operation value) {
     case Operation::ZeroTorque:
     case Operation::Tracking:
     case Operation::Reset:
+    case Operation::EnterBench:
       return true;
   }
   return false;

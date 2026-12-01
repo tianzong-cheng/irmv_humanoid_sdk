@@ -1,7 +1,7 @@
 module irmv {
   module protocol {
     module wire {
-      const unsigned long PROTOCOL_VERSION = 2;
+      const unsigned long PROTOCOL_VERSION = 3;
       const unsigned long MAX_JOINTS = 64;
 
       typedef octet Id[16];
@@ -27,13 +27,15 @@ module irmv {
         ZERO_TORQUE,
         DAMPING,
         TRACKING,
-        FAULT
+        FAULT,
+        BENCH
       };
 
       enum OutputAction {
         OUTPUT_ZERO_TORQUE,
         OUTPUT_DAMPING,
-        OUTPUT_TRACKING
+        OUTPUT_TRACKING,
+        NO_DRIVE_OUTPUT
       };
 
       enum Operation {
@@ -41,7 +43,8 @@ module irmv {
         REQUEST_DAMPING,
         REQUEST_ZERO_TORQUE,
         REQUEST_TRACKING,
-        RESET
+        RESET,
+        ENTER_BENCH
       };
 
       enum ResultStatus {

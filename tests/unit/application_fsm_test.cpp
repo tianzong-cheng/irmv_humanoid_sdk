@@ -122,10 +122,13 @@ struct LowerState {
 // over it, the FSM, and the runtime the cases drive.
 class Harness {
  public:
-  explicit Harness(LocomotionSource source = LocomotionSource::None)
+  explicit Harness(LocomotionSource source = LocomotionSource::None,
+                   const char *backend = "fake")
       : config_(LoadApplicationConfig("config/fake/run.json")),
         client_(sink_, config_, MakeId(0x10)),
-        fsm_(config_, client_, source) {}
+        fsm_(config_, client_, source) {
+    config_.runtime.backend = backend;
+  }
 
   const ApplicationConfig &config() const { return config_; }
   RobotClient &client() { return client_; }
@@ -2449,6 +2452,28 @@ int RejectedLocomotionPreservesReadyHold() {
   return 0;
 }
 
+int BenchRequiresFreshRealZeroTorqueAndCannotBeReversed() {
+  Harness fake;
+  CHECK(ToStandby(fake) == 0);
+  fake.Step(InputEvent::Bench);
+  CHECK(fake.last_request_of(Operation::EnterBench) == nullptr);
+
+  Harness real(LocomotionSource::None, "real");
+  CHECK(ToStandby(real) == 0);
+  CHECK(real.Step(InputEvent::Bench).state == BehaviorState::Standby);
+  CHECK(real.last_request()->operation == Operation::EnterBench);
+  real.lower.state = ExecutionState::Bench;
+  real.lower.output = OutputAction::NoDriveOutput;
+  CHECK(real.Answer());
+  CHECK(real.Step().state == BehaviorState::Bench);
+  const std::size_t requests = real.sink().requests.size();
+  CHECK(!real.Step(InputEvent::Damping).send_command);
+  CHECK(!real.Step(InputEvent::Reset).send_command);
+  CHECK(real.Step(InputEvent::Exit).exit_ready);
+  CHECK(real.sink().requests.size() == requests);
+  return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -2483,6 +2508,7 @@ int main() {
   failures += ExternalLocomotion();
   failures += LocomotionRequestToleratesTheReplacedContext();
   failures += RejectedLocomotionPreservesReadyHold();
+  failures += BenchRequiresFreshRealZeroTorqueAndCannotBeReversed();
   if (failures == 0) {
     return 0;
   }

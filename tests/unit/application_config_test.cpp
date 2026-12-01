@@ -431,6 +431,23 @@ int main() {
   CHECK(rebound_config.application_config_id != config.application_config_id);
   CHECK(rebound_config.runtime_config_id() == config.runtime_config_id());
 
+  const TemporaryConfig bench_rebound(
+      ValidBindingsAfter("\"velocity_left\": \"a\"",
+                         "\"velocity_left\": \"a\", \"bench\": \"B\""));
+  const ApplicationConfig bench_config =
+      LoadApplicationConfig(bench_rebound.path());
+  CHECK(bench_config.runtime.bench_key == 'B');
+  CHECK(bench_config.input.actions['B'] == InputAction::Bench);
+  CHECK(bench_config.input.actions['b'] == InputAction::None);
+  CHECK(bench_config.application_config_id != config.application_config_id);
+  CHECK(ThrowsAt(ValidBindingsAfter("\"velocity_left\": \"a\"",
+                                    "\"velocity_left\": \"b\""),
+                 "input.bindings.bench"));
+  CHECK(
+      ThrowsAt(ValidBindingsAfter("\"velocity_left\": \"a\"",
+                                  "\"velocity_left\": \"a\", \"bench\": \"a\""),
+               "input.bindings.bench"));
+
   // Every application/input leaf reaches the digest: mutating any one of them
   // changes application_config_id while the runtime identity stays put. This
   // pins the fields CanonicalApplication restates by name.

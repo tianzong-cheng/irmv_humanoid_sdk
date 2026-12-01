@@ -70,6 +70,8 @@ const char *BehaviorName(BehaviorState state) {
       return "Locomotion";
     case BehaviorState::Fault:
       return "Fault";
+    case BehaviorState::Bench:
+      return "Bench";
   }
   return "Unknown";
 }
@@ -86,6 +88,8 @@ const char *StateName(protocol::ExecutionState state) {
       return "Tracking";
     case protocol::ExecutionState::Fault:
       return "Fault";
+    case protocol::ExecutionState::Bench:
+      return "Bench";
   }
   return "Unknown";
 }
@@ -98,6 +102,8 @@ const char *OutputName(protocol::OutputAction action) {
       return "Damping";
     case protocol::OutputAction::Tracking:
       return "Tracking";
+    case protocol::OutputAction::NoDriveOutput:
+      return "NoDriveOutput";
   }
   return "Unknown";
 }
@@ -114,6 +120,8 @@ const char *OperationName(protocol::Operation operation) {
       return "Tracking";
     case protocol::Operation::Reset:
       return "Reset";
+    case protocol::Operation::EnterBench:
+      return "EnterBench";
   }
   return "-";
 }

@@ -76,11 +76,11 @@ enum class InputAction {
   // for one authorization, and a repeated press while the request is pending is
   // the same request.
   StartLocomotion,
+  Bench,
 };
 
 struct InputConfig {
-  // Byte -> action table. Bytes the file does not bind stay InputAction::None;
-  // nothing derives a fallback binding, so an unbound byte is inert.
+  // Byte -> action table, including the effective Bench key.
   std::array<InputAction, 256> actions{};
   protocol::TimeUs intent_timeout_us{0};  // body-velocity intent expiry
   protocol::TimeUs repeat_guard_us{0};    // one-shot key repeat suppression

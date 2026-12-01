@@ -26,6 +26,7 @@ enum class BehaviorState {
   Ready,
   Locomotion,
   Fault,
+  Bench,
 };
 
 // What the behaviour FSM latched, and only that: the application-local cause of
@@ -209,6 +210,7 @@ class BehaviorFsm {
     ZeroTorque,
     Tracking,
     Reset,
+    Bench,
   };
 
   // What one confirmed request did to the behaviour.

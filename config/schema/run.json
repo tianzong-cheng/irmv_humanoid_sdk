@@ -395,6 +395,11 @@
             "zero_torque": {
               "$ref": "#/$defs/keyByte"
             },
+            "bench": {
+              "type": "string",
+              "pattern": "^[!-~]$",
+              "default": "b"
+            },
             "reset": {
               "$ref": "#/$defs/keyByte"
             },

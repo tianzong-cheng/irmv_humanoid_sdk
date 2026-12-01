@@ -470,9 +470,9 @@ bool RoundTripSamples() {
   }
 
   // Every enum value of every frozen message survives both directions.
-  const Operation operations[] = {Operation::AcquireSession, Operation::Damping,
-                                  Operation::ZeroTorque, Operation::Tracking,
-                                  Operation::Reset};
+  const Operation operations[] = {
+      Operation::AcquireSession, Operation::Damping, Operation::ZeroTorque,
+      Operation::Tracking,       Operation::Reset,   Operation::EnterBench};
   for (const Operation operation : operations) {
     const ExecutionRequest expected = MakeRequest(operation, kAcquireRequestId);
     wire::ExecutionRequest wire;
@@ -485,12 +485,12 @@ bool RoundTripSamples() {
     }
   }
 
-  // The four operations that consume no target frame round trip with the nested
+  // Operations that consume no target frame round trip with the nested
   // command left at its default: nothing in the runtime reads it for them, and
   // an empty frame has to survive both directions unchanged.
   const Operation unused_frame_operations[] = {
       Operation::AcquireSession, Operation::Damping, Operation::ZeroTorque,
-      Operation::Reset};
+      Operation::Reset, Operation::EnterBench};
   for (const Operation operation : unused_frame_operations) {
     ExecutionRequest expected = MakeRequest(operation, kAcquireRequestId);
     expected.first_command = JointCommand{};
@@ -512,8 +512,9 @@ bool RoundTripSamples() {
   }
 
   const ExecutionState states[] = {
-      ExecutionState::Boot, ExecutionState::ZeroTorque, ExecutionState::Damping,
-      ExecutionState::Tracking, ExecutionState::Fault};
+      ExecutionState::Boot,    ExecutionState::ZeroTorque,
+      ExecutionState::Damping, ExecutionState::Tracking,
+      ExecutionState::Fault,   ExecutionState::Bench};
   for (const ExecutionState value : states) {
     const ExecutionResult expected =
         MakeResult(value, OutputAction::Damping, ResultStatus::Rejected,
@@ -528,8 +529,9 @@ bool RoundTripSamples() {
     }
   }
 
-  const OutputAction actions[] = {
-      OutputAction::ZeroTorque, OutputAction::Damping, OutputAction::Tracking};
+  const OutputAction actions[] = {OutputAction::ZeroTorque,
+                                  OutputAction::Damping, OutputAction::Tracking,
+                                  OutputAction::NoDriveOutput};
   for (const OutputAction value : actions) {
     const ExecutionResult expected =
         MakeResult(ExecutionState::Fault, value, ResultStatus::Applied,

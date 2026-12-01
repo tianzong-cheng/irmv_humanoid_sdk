@@ -9,7 +9,7 @@
 
 namespace irmv::protocol {
 
-inline constexpr std::uint32_t kProtocolVersion = 2;
+inline constexpr std::uint32_t kProtocolVersion = 3;
 inline constexpr std::size_t kMaxJoints = 64;
 inline constexpr std::size_t kIdSize = 16;
 inline constexpr std::size_t kMaxNameBytes = 64;
@@ -87,12 +87,14 @@ enum class ExecutionState : std::uint32_t {
   Damping = 2,
   Tracking = 3,
   Fault = 4,
+  Bench = 5,
 };
 
 enum class OutputAction : std::uint32_t {
   ZeroTorque = 0,
   Damping = 1,
   Tracking = 2,
+  NoDriveOutput = 3,
 };
 
 enum class Operation : std::uint32_t {
@@ -101,6 +103,7 @@ enum class Operation : std::uint32_t {
   ZeroTorque = 2,
   Tracking = 3,
   Reset = 4,
+  EnterBench = 5,
 };
 
 enum class ResultStatus : std::uint32_t {

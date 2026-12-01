@@ -29,6 +29,7 @@ enum class InputEvent {
   Exit,
   VelocityIntent,
   StartLocomotion,
+  Bench,
 };
 
 // The body-velocity intent the keys currently hold. Each axis is zero or the
@@ -139,10 +140,8 @@ class InputRouter {
   bool input_lost() const { return input_lost_; }
 
  private:
-  // At most the seven semantic events above can be queued at once, so eight
-  // slots are enough; duplicates are coalesced because a repeated event carries
-  // no more meaning than the one already queued.
-  static constexpr std::size_t kBatchCapacity = 8;
+  // Duplicates are coalesced: at most nine distinct events can be queued.
+  static constexpr std::size_t kBatchCapacity = 9;
   static constexpr std::size_t kKeyCount = 256;
 
   // One-shot routing shared by every mode key: the release and the guarded

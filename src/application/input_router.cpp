@@ -32,6 +32,8 @@ InputEvent InputRouter::OnKey(char key, bool pressed, protocol::TimeUs now_us) {
       return OneShot(byte, pressed, now_us, InputEvent::Initialize);
     case InputAction::ZeroTorque:
       return OneShot(byte, pressed, now_us, InputEvent::ZeroTorque);
+    case InputAction::Bench:
+      return OneShot(byte, pressed, now_us, InputEvent::Bench);
     case InputAction::EmergencyStop:
       return OneShot(byte, pressed, now_us, InputEvent::EmergencyStop);
     case InputAction::Reset:
@@ -261,17 +263,12 @@ void InputRouter::Push(InputEvent event) {
   if (event == InputEvent::None) {
     return;
   }
-  // A repeated event carries no more meaning than the one already queued, so
-  // the batch never holds the same event twice and eight slots cover the seven
-  // semantic events.
+  // A repeated event carries no more meaning than one already queued.
   for (std::size_t index = 0; index < batch_size_; ++index) {
     if (batch_[index] == event) {
       return;
     }
   }
-  // Dedupe caps the batch at the seven distinct events, so this capacity guard
-  // is unreachable by construction: it is the boundary the fixed array needs,
-  // not a case the router can reach.
   if (batch_size_ < kBatchCapacity) {
     batch_[batch_size_] = event;
     ++batch_size_;
@@ -288,21 +285,23 @@ std::size_t InputRouter::Priority(InputEvent event) {
       return 2;
     case InputEvent::ZeroTorque:
       return 3;
-    case InputEvent::Damping:
+    case InputEvent::Bench:
       return 4;
-    case InputEvent::Initialize:
+    case InputEvent::Damping:
       return 5;
+    case InputEvent::Initialize:
+      return 6;
     // The locomotion request ranks with the ordinary mode requests and above
     // the velocity intent: a key that asks for a behaviour must not be held
     // behind the axis keys it would then be driven by.
     case InputEvent::StartLocomotion:
-      return 6;
-    case InputEvent::VelocityIntent:
       return 7;
+    case InputEvent::VelocityIntent:
+      return 8;
     case InputEvent::None:
       break;
   }
-  return 7;
+  return 9;
 }
 
 void InputRouter::ExpireIntent() {

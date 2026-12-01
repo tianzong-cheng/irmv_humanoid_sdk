@@ -421,6 +421,16 @@ int StartLocomotionIsAModeRequest() {
   return 0;
 }
 
+int BenchKeyIsAOneShotRequest() {
+  InputRouter router(Config());
+  const InputEvent event = router.OnKey('b', true, kNowUs);
+  CHECK(event == InputEvent::Bench);
+  CHECK(router.TakeEvent() == InputEvent::Bench);
+  CHECK(router.OnKey('b', true, kNowUs + RepeatUs()) == InputEvent::None);
+  CHECK(router.TakeEvent() == InputEvent::None);
+  return 0;
+}
+
 int main() {
   int failures = 0;
   failures += OnePressRaisesExactlyOneEvent();
@@ -436,6 +446,7 @@ int main() {
   failures += VelocityIntentTracksTheHeldAxes();
   failures += ZeroTorqueAndDampingStopsAreDistinct();
   failures += StartLocomotionIsAModeRequest();
+  failures += BenchKeyIsAOneShotRequest();
   if (failures == 0) {
     return 0;
   }

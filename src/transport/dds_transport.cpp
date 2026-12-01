@@ -93,7 +93,8 @@ EndpointQos ReportEndpointQos(const Endpoint &endpoint, bool reader) {
 bool IsStopLaneOperation(protocol::Operation operation) {
   return operation == protocol::Operation::Damping ||
          operation == protocol::Operation::ZeroTorque ||
-         operation == protocol::Operation::Reset;
+         operation == protocol::Operation::Reset ||
+         operation == protocol::Operation::EnterBench;
 }
 
 // Every DDS entity lives here and is created by the constructor, which only

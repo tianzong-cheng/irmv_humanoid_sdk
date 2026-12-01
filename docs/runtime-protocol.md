@@ -14,10 +14,10 @@ messages or topics on this page.
 
 ## Encoding and bounds
 
-* `protocol_version` is `2`. A packet with any other value is rejected
-  (`VersionMismatch`) and never changes runtime state. Version 2 adds the
-  `condition` field to `FaultDetail`; the topic set, QoS and the remaining
-  message layouts are unchanged.
+* `protocol_version` is `3`. A packet with any other value is rejected
+  (`VersionMismatch`) and never changes runtime state. Version 3 adds the
+  Bench operation, state and no-drive-output action; topic names and QoS are
+  unchanged. Upgrade the runtime and its DDS peers together.
 * Up to **64 joints** per packet. Collections are fixed-size IDL arrays
   (`JointValues[64]`, `JointFeedback[64]`, `FaultDetail[64]`, `Text64Bytes[64]`,
   `Text256Bytes[256]`) plus an explicit count, so a receiver never allocates for
@@ -72,7 +72,7 @@ by exactly one `ExecutionResult`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `protocol_version` | `unsigned long` | 2 |
+| `protocol_version` | `unsigned long` | 3 |
 | `supervisor_id` | `Id` | the requesting supervisor; the issued session is bound to it |
 | `request_id` | `unsigned long long` | request identity, unique per supervisor; the retry key |
 | `session_id` | `Id` | the session the request acts on; **empty for `AcquireSession`** |
@@ -88,7 +88,7 @@ by exactly one `ExecutionResult`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `protocol_version` | `unsigned long` | 2 |
+| `protocol_version` | `unsigned long` | 3 |
 | `supervisor_id`, `request_id` | `Id`, `unsigned long long` | echo of the answered request |
 | `session_id` | `Id` | the session the answer belongs to |
 | `runtime_id` | `Id` | the runtime instance that answered |
@@ -102,7 +102,7 @@ by exactly one `ExecutionResult`.
 | `reason` | `RejectReason` | `REJECT_NONE` when applied |
 
 `Applied` means **the host send path accepted the output that implements the
-request**. It is never a device acknowledgement; this phase has no device.
+request**. It is never a device acknowledgement.
 
 ### `JointCommand` — `irmv/v1/joint_command`
 
@@ -110,7 +110,7 @@ The continuous target lane, one producer per session.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `protocol_version` | `unsigned long` | 2 |
+| `protocol_version` | `unsigned long` | 3 |
 | `runtime_id`, `session_id`, `producer_id` | `Id` | routing identity; all three must match the authorized session and producer |
 | `epoch` | `unsigned long long` | must equal the current watermark (`EpochMismatch` otherwise) |
 | `command_seq` | `unsigned long long` | strictly increasing per producer; older or repeated values are `StaleRequest` |
@@ -123,7 +123,7 @@ The continuous target lane, one producer per session.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `protocol_version` | `unsigned long` | 2 |
+| `protocol_version` | `unsigned long` | 3 |
 | `supervisor_id`, `session_id`, `runtime_id` | `Id` | the owner of the session and the instance it talks to |
 | `heartbeat_seq` | `unsigned long long` | **strictly increasing**; an equal or older value does not refresh the lease |
 | `stamp_us` | `unsigned long long` | sender stamp |
@@ -134,7 +134,7 @@ Published by the runtime as the machine state of record.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `protocol_version` | `unsigned long` | 2 |
+| `protocol_version` | `unsigned long` | 3 |
 | `runtime_id`, `session_id`, `producer_id` | `Id` | live instance, session and authorizing producer |
 | `epoch` | `unsigned long long` | authorization watermark |
 | `state_seq` | `unsigned long long` | strictly increasing state sequence |
@@ -163,10 +163,11 @@ set.
 ## Enums
 
 ```
-ExecutionState { BOOT=0, ZERO_TORQUE=1, DAMPING=2, TRACKING=3, FAULT=4 }
-OutputAction   { OUTPUT_ZERO_TORQUE=0, OUTPUT_DAMPING=1, OUTPUT_TRACKING=2 }
+ExecutionState { BOOT=0, ZERO_TORQUE=1, DAMPING=2, TRACKING=3, FAULT=4, BENCH=5 }
+OutputAction   { OUTPUT_ZERO_TORQUE=0, OUTPUT_DAMPING=1, OUTPUT_TRACKING=2,
+                 NO_DRIVE_OUTPUT=3 }
 Operation      { ACQUIRE_SESSION=0, REQUEST_DAMPING=1, REQUEST_ZERO_TORQUE=2,
-                 REQUEST_TRACKING=3, RESET=4 }
+                 REQUEST_TRACKING=3, RESET=4, ENTER_BENCH=5 }
 ResultStatus   { APPLIED=0, REJECTED=1 }
 ```
 
@@ -175,7 +176,7 @@ Reject reasons (frozen set, `REJECT_NONE` for an applied request):
 | Reason | Raised when |
 |---|---|
 | `MALFORMED` | a field violates its bounds: version-independent layout, counts, joint indices, text bounds, missing identity |
-| `VERSION_MISMATCH` | `protocol_version` is not 2 |
+| `VERSION_MISMATCH` | `protocol_version` is not 3 |
 | `WRONG_INSTANCE` | `runtime_id` is neither empty nor the live instance |
 | `WRONG_SESSION` | the addressed session is not the live one (or the operation needs one and none is given), or the request does not come from the supervisor the session is bound to |
 | `SESSION_BUSY` | `ACQUIRE_SESSION` while another supervisor owns the session |
@@ -256,6 +257,12 @@ Stop reasons: `STOP_NONE`, `STOP_REQUESTED`, `COMMAND_TIMEOUT`,
   `DAMPING` stop in between. Producer identity is a component, not a mode. The
   old epoch stops being executable the moment the switch is committed, and a
   true replay is answered from the stored result without re-authorizing.
+
+`ENTER_BENCH` is Real-only and accepted from `ZERO_TORQUE`. It latches out
+motion and issues individual drive-disable requests. A failed submission
+does not release the latch. In `BENCH` the runtime continues reading feedback
+without commanding drive output; no request returns it to control. Drive
+standby heartbeats report firmware mode, not electrical isolation.
 
 Across backends, runtime position and speed protection use measured joint
 feedback (`JointPositionExceeded` and `JointVelocityExceeded`). Finite tracking

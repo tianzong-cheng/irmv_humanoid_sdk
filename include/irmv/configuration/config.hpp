@@ -67,6 +67,7 @@ struct ImuConfig {
 struct ParallelAnkleConfig {
   std::array<std::size_t, 2> slots{};
   bool pitch_roll{false};
+  std::array<std::string, 2> pr_joint_names{};
   hardware::ParallelAnkleGeometry geometry;
   hardware::AnklePair seed{};
   hardware::AnklePair actuator_min{};
@@ -188,6 +189,7 @@ struct RuntimeConfig {
   std::uint32_t schema_version{0};
   std::string deployment;
   std::string backend;
+  char bench_key{'b'};
 
   std::vector<std::string> joint_names;
   JointArray position_min{};
