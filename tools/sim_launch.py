@@ -69,6 +69,7 @@ class Experiment:
         viewer_follow=False,
         viewer_factory=None,
         viewer_no_shadow=False,
+        locomotion_source=None,
     ):
         self.config = Path(config).resolve()
         self.active_config = self.config
@@ -94,6 +95,7 @@ class Experiment:
         self.viewer_enabled = viewer
         self.viewer_follow = viewer_follow
         self.viewer_no_shadow = viewer_no_shadow
+        self.locomotion_source = locomotion_source
         self.viewer_factory = viewer_factory
         self.viewer = None
         self.application_output = None
@@ -322,7 +324,12 @@ class Experiment:
                         if self.domain is not None
                         else []
                     )
-                    + (["--viewer-input-fd", str(fds[0])] if fds else []),
+                    + (["--viewer-input-fd", str(fds[0])] if fds else [])
+                    + (
+                        ["--locomotion-source", self.locomotion_source]
+                        if name == "application" and self.locomotion_source
+                        else []
+                    ),
                     pass_fds=fds,
                     stdin=self.application_stdin
                     if name == "application"
@@ -479,6 +486,18 @@ def main():
         "--simulation-worker", action="store_true", help=argparse.SUPPRESS
     )
     parser.add_argument(
+        "--locomotion-source",
+        default=None,
+        choices=["none", "local", "external"],
+        help="select the application's locomotion source for this run",
+    )
+    parser.add_argument(
+        "--stop-all",
+        action="store_true",
+        help="accepted for launcher parity; the simulation launcher already "
+        "owns and stops the whole run",
+    )
+    parser.add_argument(
         "--check-config",
         action="store_true",
         help="validate configuration and asset binding without starting the engine",
@@ -505,6 +524,7 @@ def main():
         viewer=args.viewer,
         viewer_follow=args.camera_follow,
         viewer_no_shadow=args.no_shadow,
+        locomotion_source=args.locomotion_source,
     )
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, experiment.notify_shutdown)

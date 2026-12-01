@@ -137,6 +137,18 @@ def main():
         action="store_true",
         help="start Studio, print its URL, and open it on a desktop if available",
     )
+    parser.add_argument(
+        "--locomotion-source",
+        choices=["none", "local", "external"],
+        help="select the application's locomotion source for this run; "
+        "forwarded to the application",
+    )
+    parser.add_argument(
+        "--stop-all",
+        action="store_true",
+        help="after the application exits, also stop the runtime; the "
+        "simulation launcher owns the whole run and always stops both peers",
+    )
     for flag, help_text in VIEWER_FLAGS.items():
         parser.add_argument("--" + flag, action="store_true", help=help_text)
     args = parser.parse_args()
@@ -196,6 +208,10 @@ def main():
             # Runtime-only: sdk_launch forwards this to robot_runtime and never
             # to the application.
             common += ["--arm-real"]
+        if args.locomotion_source is not None:
+            common += ["--locomotion-source", args.locomotion_source]
+        if args.stop_all:
+            common += ["--stop-all"]
         if backend == "sim":
             launcher = executable(BIN / "sim_launch.py")
             if not SIMULATION_PYTHON:

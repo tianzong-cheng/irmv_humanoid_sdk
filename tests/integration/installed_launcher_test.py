@@ -98,6 +98,13 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1
+        for option in ("--locomotion-source", "--stop-all"):
+            if option not in help_run.stdout:
+                print(
+                    f"the installed entry does not expose {option}\n" + help_run.stdout,
+                    file=sys.stderr,
+                )
+                return 1
     return 0
 
 
