@@ -49,6 +49,26 @@ Json JointMap(const std::vector<std::string> &names, const JointArray &values) {
   return mapping;
 }
 
+// The vendor driver selects a serial device by substring match against the
+// operating system's hardware id. A short id such as "yis" can therefore match
+// more than one device and silently pick the first. The deployment id must be
+// the complete identity the OS reports, including the USB serial number, so at
+// most one device can match.
+bool CanonicalImuHardwareId(std::string_view id) {
+  const std::size_t vid = id.find("VID:PID=");
+  const std::size_t snr = id.find("SNR=");
+  if (vid == std::string_view::npos || snr == std::string_view::npos ||
+      snr < vid) {
+    return false;
+  }
+  std::string_view serial = id.substr(snr + 4);
+  const std::size_t space = serial.find(' ');
+  if (space != std::string_view::npos) {
+    serial = serial.substr(0, space);
+  }
+  return !serial.empty();
+}
+
 // Reject typos instead of silently excluding an intended behavior from
 // identity.
 void RejectUnknown(const Json &object, const std::string &path,
@@ -235,6 +255,10 @@ Json CanonicalConfig(const RuntimeConfig &config) {
           {"torque_limits", JointMap(config.joint_names, config.torque_limits)},
           {"target_velocity_limits",
            JointMap(config.joint_names, config.target_velocity_limits)},
+          {"command_limits",
+           {{"kp", JointMap(config.joint_names, config.max_kp)},
+            {"kd", JointMap(config.joint_names, config.max_kd)},
+            {"tau_ff", JointMap(config.joint_names, config.max_tau_ff)}}},
           {"timeouts",
            {{"command_us", config.timeouts.command_us},
             {"source_state_us", config.timeouts.source_state_us},
@@ -520,6 +544,11 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
       Fail("robot_instance.imu.hardware_id",
            "must contain 1 to 128 bytes without NUL bytes");
     }
+    if (!CanonicalImuHardwareId(imu.hardware_id)) {
+      Fail("robot_instance.imu.hardware_id",
+           "must be the complete USB hardware id including VID:PID= and "
+           "SNR=<serial>; a substring can select another device");
+    }
     imu.baudrate = static_cast<std::uint32_t>(PositiveInteger(
         Member(*imu_member, "baudrate", field), "robot_instance.imu.baudrate",
         std::numeric_limits<std::uint32_t>::max()));
@@ -567,6 +596,24 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
   ReadJointMap(Member(safety, "target_velocity_limits", "runtime.safety"),
                "runtime.safety.target_velocity_limits", config.joint_names,
                JointValueRule::Positive, config.target_velocity_limits);
+  const Json &command_limits =
+      ObjectMember(safety, "command_limits", "runtime.safety");
+  ReadJointMap(Member(command_limits, "kp", "runtime.safety.command_limits"),
+               "runtime.safety.command_limits.kp", config.joint_names,
+               JointValueRule::NonNegative, config.max_kp);
+  ReadJointMap(Member(command_limits, "kd", "runtime.safety.command_limits"),
+               "runtime.safety.command_limits.kd", config.joint_names,
+               JointValueRule::NonNegative, config.max_kd);
+  ReadJointMap(
+      Member(command_limits, "tau_ff", "runtime.safety.command_limits"),
+      "runtime.safety.command_limits.tau_ff", config.joint_names,
+      JointValueRule::Positive, config.max_tau_ff);
+  for (std::size_t i = 0; i < config.joint_count(); ++i) {
+    if (config.max_tau_ff[i] > config.torque_limits[i]) {
+      Fail("runtime.safety.command_limits.tau_ff." + config.joint_names[i],
+           "exceeds the joint torque limit");
+    }
+  }
 
   const Json &timeouts = ObjectMember(safety, "timeouts", "runtime.safety");
   config.timeouts.command_us =

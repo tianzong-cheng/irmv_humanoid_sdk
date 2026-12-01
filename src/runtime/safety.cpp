@@ -468,6 +468,23 @@ protocol::ValidationResult ValidateTrackingCommand(
   if (command.layout_id.View() != config.layout_id) {
     return {false, protocol::RejectReason::Malformed};
   }
+  for (std::size_t index = 0; index < joint_count; ++index) {
+    const protocol::JointVector &joints = command.joints;
+    if (joints.q[index] < config.position_min[index] ||
+        joints.q[index] > config.position_max[index]) {
+      return {false, protocol::RejectReason::InvalidCommand};
+    }
+    if (!(std::abs(joints.dq[index]) <= config.target_velocity_limits[index])) {
+      return {false, protocol::RejectReason::InvalidCommand};
+    }
+    if (joints.kp[index] > config.max_kp[index] ||
+        joints.kd[index] > config.max_kd[index]) {
+      return {false, protocol::RejectReason::InvalidCommand};
+    }
+    if (!(std::abs(joints.tau_ff[index]) <= config.max_tau_ff[index])) {
+      return {false, protocol::RejectReason::InvalidCommand};
+    }
+  }
   return {true, protocol::RejectReason::None};
 }
 

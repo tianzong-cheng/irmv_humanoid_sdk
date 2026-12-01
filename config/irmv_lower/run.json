@@ -68,6 +68,50 @@
         "feedback_us": 20000,
         "imu_us": 20000,
         "supervisor_us": 300000
+      },
+      "command_limits": {
+        "kp": {
+          "left_hip_pitch": null,
+          "left_hip_roll": null,
+          "left_hip_yaw": null,
+          "left_knee": null,
+          "left_ankle_pitch": null,
+          "left_ankle_roll": null,
+          "right_hip_pitch": null,
+          "right_hip_roll": null,
+          "right_hip_yaw": null,
+          "right_knee": null,
+          "right_ankle_pitch": null,
+          "right_ankle_roll": null
+        },
+        "kd": {
+          "left_hip_pitch": null,
+          "left_hip_roll": null,
+          "left_hip_yaw": null,
+          "left_knee": null,
+          "left_ankle_pitch": null,
+          "left_ankle_roll": null,
+          "right_hip_pitch": null,
+          "right_hip_roll": null,
+          "right_hip_yaw": null,
+          "right_knee": null,
+          "right_ankle_pitch": null,
+          "right_ankle_roll": null
+        },
+        "tau_ff": {
+          "left_hip_pitch": null,
+          "left_hip_roll": null,
+          "left_hip_yaw": null,
+          "left_knee": null,
+          "left_ankle_pitch": null,
+          "left_ankle_roll": null,
+          "right_hip_pitch": null,
+          "right_hip_roll": null,
+          "right_hip_yaw": null,
+          "right_knee": null,
+          "right_ankle_pitch": null,
+          "right_ankle_roll": null
+        }
       }
     },
     "boot": {
@@ -144,18 +188,54 @@
         "right_ankle_roll": null
       },
       "gains": {
-        "left_hip_pitch": {"kp": null, "kd": null},
-        "left_hip_roll": {"kp": null, "kd": null},
-        "left_hip_yaw": {"kp": null, "kd": null},
-        "left_knee": {"kp": null, "kd": null},
-        "left_ankle_pitch": {"kp": null, "kd": null},
-        "left_ankle_roll": {"kp": null, "kd": null},
-        "right_hip_pitch": {"kp": null, "kd": null},
-        "right_hip_roll": {"kp": null, "kd": null},
-        "right_hip_yaw": {"kp": null, "kd": null},
-        "right_knee": {"kp": null, "kd": null},
-        "right_ankle_pitch": {"kp": null, "kd": null},
-        "right_ankle_roll": {"kp": null, "kd": null}
+        "left_hip_pitch": {
+          "kp": null,
+          "kd": null
+        },
+        "left_hip_roll": {
+          "kp": null,
+          "kd": null
+        },
+        "left_hip_yaw": {
+          "kp": null,
+          "kd": null
+        },
+        "left_knee": {
+          "kp": null,
+          "kd": null
+        },
+        "left_ankle_pitch": {
+          "kp": null,
+          "kd": null
+        },
+        "left_ankle_roll": {
+          "kp": null,
+          "kd": null
+        },
+        "right_hip_pitch": {
+          "kp": null,
+          "kd": null
+        },
+        "right_hip_roll": {
+          "kp": null,
+          "kd": null
+        },
+        "right_hip_yaw": {
+          "kp": null,
+          "kd": null
+        },
+        "right_knee": {
+          "kp": null,
+          "kd": null
+        },
+        "right_ankle_pitch": {
+          "kp": null,
+          "kd": null
+        },
+        "right_ankle_roll": {
+          "kp": null,
+          "kd": null
+        }
       },
       "trajectory": {
         "duration_us": 500000,

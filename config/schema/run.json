@@ -111,6 +111,7 @@
             "joint_velocity_limits",
             "torque_limits",
             "target_velocity_limits",
+            "command_limits",
             "timeouts"
           ],
           "properties": {
@@ -122,6 +123,29 @@
             },
             "target_velocity_limits": {
               "$ref": "#/$defs/positiveJointMap"
+            },
+            "command_limits": {
+              "type": "object",
+              "required": [
+                "kp",
+                "kd",
+                "tau_ff"
+              ],
+              "properties": {
+                "kp": {
+                  "$ref": "#/$defs/nonNegativeJointMap",
+                  "$comment": "N*m/rad; a command with a larger per-joint kp is rejected, not clamped."
+                },
+                "kd": {
+                  "$ref": "#/$defs/nonNegativeJointMap",
+                  "$comment": "N*m*s/rad; a command with a larger per-joint kd is rejected, not clamped."
+                },
+                "tau_ff": {
+                  "$ref": "#/$defs/positiveJointMap",
+                  "$comment": "Nm; a command with a larger per-joint feed-forward torque is rejected. LoadConfig requires each value not to exceed runtime.safety.torque_limits for the same joint."
+                }
+              },
+              "$comment": "Per-joint maxima of one accepted tracking command. Position targets are bounded by robot.joints[].position_min/max and target velocities by target_velocity_limits; these three bound the gains and feed-forward term. A rejected command faults CommandInvalid in the owning session instead of being run with a clamped or truncated request."
             },
             "timeouts": {
               "type": "object",

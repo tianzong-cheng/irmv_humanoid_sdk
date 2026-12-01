@@ -67,8 +67,12 @@ struct ControlOutput {
   hardware::TorqueOutput output;
 };
 
-// Validates the protocol shape, joint layout, and command values. Targets
-// must be finite, but position and speed bounds are checked on feedback.
+// Validates the protocol shape, joint layout, and command values. Every value
+// must be finite. A command is rejected when a position target leaves the
+// joint's position limits, a target velocity exceeds target_velocity_limits,
+// kp/kd exceeds runtime.safety.command_limits.kp/kd, or the feed-forward torque
+// exceeds runtime.safety.command_limits.tau_ff. A rejected command is not
+// clamped or partially applied; the owning session treats it as invalid.
 protocol::ValidationResult ValidateTrackingCommand(
     const configuration::RuntimeConfig &config,
     const protocol::JointCommand &command);

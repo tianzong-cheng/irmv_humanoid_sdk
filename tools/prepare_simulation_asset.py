@@ -633,6 +633,12 @@ def prepare(
             names,
             "runtime.safety." + field,
         )
+    for field in ("kp", "kd", "tau_ff"):
+        cfg["runtime"]["safety"]["command_limits"][field] = _named(
+            cfg["runtime"]["safety"]["command_limits"][field],
+            names,
+            "runtime.safety.command_limits." + field,
+        )
     for field in cfg["runtime"]["continuity"]:
         cfg["runtime"]["continuity"][field] = _named(
             cfg["runtime"]["continuity"][field],

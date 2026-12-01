@@ -28,6 +28,20 @@
         "feedback_us": 20000,
         "imu_us": 20000,
         "supervisor_us": 300000
+      },
+      "command_limits": {
+        "kp": {
+          "test_left": 100.0,
+          "test_right": 100.0
+        },
+        "kd": {
+          "test_left": 10.0,
+          "test_right": 10.0
+        },
+        "tau_ff": {
+          "test_left": 20.0,
+          "test_right": 20.0
+        }
       }
     },
     "boot": {
@@ -64,8 +78,14 @@
         "test_right": 0.0
       },
       "gains": {
-        "test_left": { "kp": 10.0, "kd": 1.0 },
-        "test_right": { "kp": 10.0, "kd": 1.0 }
+        "test_left": {
+          "kp": 10.0,
+          "kd": 1.0
+        },
+        "test_right": {
+          "kp": 10.0,
+          "kd": 1.0
+        }
       },
       "trajectory": {
         "duration_us": 500000,

@@ -28,6 +28,20 @@
         "feedback_us": 20000,
         "imu_us": 20000,
         "supervisor_us": 300000
+      },
+      "command_limits": {
+        "kp": {
+          "test_left": 100.0,
+          "test_right": 100.0
+        },
+        "kd": {
+          "test_left": 10.0,
+          "test_right": 10.0
+        },
+        "tau_ff": {
+          "test_left": 20.0,
+          "test_right": 20.0
+        }
       }
     },
     "boot": {

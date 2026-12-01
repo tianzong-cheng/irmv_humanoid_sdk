@@ -79,6 +79,10 @@ Json Deployment() {
          {{"joint_velocity_limits", {{"test_left", 10}, {"test_right", 10}}},
           {"torque_limits", {{"test_left", 20}, {"test_right", 20}}},
           {"target_velocity_limits", {{"test_left", 10}, {"test_right", 10}}},
+          {"command_limits",
+           {{"kp", {{"test_left", 100}, {"test_right", 100}}},
+            {"kd", {{"test_left", 10}, {"test_right", 10}}},
+            {"tau_ff", {{"test_left", 20}, {"test_right", 20}}}}},
           {"timeouts",
            {{"command_us", 100000},
             {"source_state_us", 150000},
@@ -319,12 +323,25 @@ int main() {
     Json model = HardwareModel();
     model["imu"] = {{"baudrate", 921600}};
     Json instance = RealInstance();
-    instance["imu"] = {{"hardware_id", "yis-0"}};
+    instance["imu"] = {
+        {"hardware_id", "USB VID:PID=0483:5740 SNR=399037573137"}};
     const TemporaryLayers imu_file(imu, instance, model);
     const auto config = LoadConfig(imu_file.path());
     CHECK(config.hardware->imu.has_value());
     CHECK(config.hardware->imu->baudrate == 921600);
-    CHECK(config.hardware->imu->hardware_id == "yis-0");
+    CHECK(config.hardware->imu->hardware_id ==
+          "USB VID:PID=0483:5740 SNR=399037573137");
+  }
+  {
+    // A substring id can select another serial device; only the complete USB
+    // identity with its serial number is accepted.
+    Json imu = Deployment();
+    imu["runtime"]["imu_required"] = true;
+    Json model = HardwareModel();
+    model["imu"] = {{"baudrate", 921600}};
+    Json instance = RealInstance();
+    instance["imu"] = {{"hardware_id", "yis-0"}};
+    CHECK(ThrowsAt(imu, instance, model, "robot_instance.imu.hardware_id"));
   }
   {
     Json model = HardwareModel();
@@ -333,7 +350,8 @@ int main() {
   }
   {
     Json instance = RealInstance();
-    instance["imu"] = {{"hardware_id", "yis-0"}};
+    instance["imu"] = {
+        {"hardware_id", "USB VID:PID=0483:5740 SNR=399037573137"}};
     CHECK(ThrowsAt(Deployment(), instance, HardwareModel(), "robot_model.imu"));
   }
 

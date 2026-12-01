@@ -532,8 +532,11 @@ int main() {
     CHECK(gate.last_valid_command_rx_us() == 60'000);
   }
 
-  // Finite position and velocity targets are accepted unchanged even when
-  // outside the limits used for feedback protection or target generation.
+  // The accepted command is bounded per joint: position targets stay inside
+  // the joint limits, target velocity inside target_velocity_limits, gains
+  // inside command_limits.kp/kd and the feed-forward term inside
+  // command_limits.tau_ff. Equality is accepted; a larger finite magnitude is
+  // an invalid owner command, never a clamped or truncated request.
   {
     CommandGate gate(config);
     gate.RecordState(10, 55'000);
@@ -541,22 +544,57 @@ int main() {
 
     JointCommand boundary = CommandFor(config);
     boundary.source_state_seq = 10;
-    boundary.joints.q[0] = config.position_max[0] + 0.001;
-    boundary.joints.q[1] = config.position_min[1] - 0.001;
-    boundary.joints.dq[0] = config.target_velocity_limits[0] + 1.0;
-    boundary.joints.dq[1] = -config.target_velocity_limits[1] - 1.0;
-    boundary.joints.kp[0] = 4.0;
-    boundary.joints.tau_ff[1] = 1.5;
+    boundary.command_seq = 1;
+    boundary.joints.q[0] = config.position_max[0];
+    boundary.joints.q[1] = config.position_min[1];
+    boundary.joints.dq[0] = config.target_velocity_limits[0];
+    boundary.joints.dq[1] = -config.target_velocity_limits[1];
+    boundary.joints.kp[0] = config.max_kp[0];
+    boundary.joints.kd[1] = config.max_kd[1];
+    boundary.joints.tau_ff[1] = config.max_tau_ff[1];
     CHECK(gate.Accept({boundary, 60'000}, 60'000).accepted());
-    CHECK(gate.current_target().joints.q[0] == boundary.joints.q[0]);
-    CHECK(gate.current_target().joints.q[1] == boundary.joints.q[1]);
 
-    boundary.joints.kp[0] = 42.0;
-    boundary.joints.tau_ff[1] = 42.0;
-    CHECK(gate.current_target().joints.kp[0] == 4.0);
-    CHECK(gate.current_target().joints.tau_ff[1] == 1.5);
-    CHECK(gate.current_target().joints.dq[0] == boundary.joints.dq[0]);
-    CHECK(gate.current_target().joints.dq[1] == boundary.joints.dq[1]);
+    const auto rejected = [&](const JointCommand &command) {
+      const GateResult result = gate.Accept({command, 60'000}, 60'000);
+      return !result.accepted() &&
+             result.reason == RejectReason::InvalidCommand;
+    };
+
+    JointCommand outside = boundary;
+    outside.command_seq = 2;
+    outside.joints.q[0] = config.position_max[0] + 0.001;
+    CHECK(rejected(outside));
+
+    outside = boundary;
+    outside.command_seq = 2;
+    outside.joints.q[1] = config.position_min[1] - 0.001;
+    CHECK(rejected(outside));
+
+    outside = boundary;
+    outside.command_seq = 2;
+    outside.joints.dq[0] = config.target_velocity_limits[0] + 1.0;
+    CHECK(rejected(outside));
+
+    outside = boundary;
+    outside.command_seq = 2;
+    outside.joints.dq[1] = -config.target_velocity_limits[1] - 1.0;
+    CHECK(rejected(outside));
+
+    outside = boundary;
+    outside.command_seq = 2;
+    outside.joints.kp[0] = config.max_kp[0] + 1.0;
+    CHECK(rejected(outside));
+
+    outside = boundary;
+    outside.command_seq = 2;
+    outside.joints.kd[1] = config.max_kd[1] + 1.0;
+    CHECK(rejected(outside));
+
+    outside = boundary;
+    outside.command_seq = 2;
+    outside.joints.tau_ff[1] = config.max_tau_ff[1] + 1.0;
+    CHECK(rejected(outside));
+    CHECK(gate.current_target().command_seq == 1);
     CHECK(gate.current_target().source_state_seq == 10);
   }
 

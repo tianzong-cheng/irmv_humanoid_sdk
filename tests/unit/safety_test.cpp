@@ -150,6 +150,9 @@ RuntimeConfig ManyJointConfig(std::size_t joint_count) {
   config.joint_velocity_limits.fill(10.0);
   config.torque_limits.fill(20.0);
   config.target_velocity_limits.fill(10.0);
+  config.max_kp.fill(100.0);
+  config.max_kd.fill(10.0);
+  config.max_tau_ff.fill(20.0);
   config.timeouts.command_us = 100'000;
   config.timeouts.source_state_us = 150'000;
   config.timeouts.feedback_us = 20'000;
@@ -1169,15 +1172,15 @@ int main() {
   CHECK(output.valid);
   CHECK(output.output.torque[0] == 5.0);
 
+  // A feed-forward term above command_limits.tau_ff is an invalid command,
+  // not a request to clamp it to the torque limit.
   command.joints.tau_ff[0] = 100.0;
   output = ComputeTracking(config, command, HealthyFeedback(config));
-  CHECK(output.valid);
-  CHECK(output.output.torque[0] == 20.0);
+  CHECK(!output.valid);
 
   command.joints.tau_ff[0] = -100.0;
   output = ComputeTracking(config, command, HealthyFeedback(config));
-  CHECK(output.valid);
-  CHECK(output.output.torque[0] == -20.0);
+  CHECK(!output.valid);
 
   command.joints.tau_ff[0] = -5.0;
   output = ComputeTracking(config, command, HealthyFeedback(config));
@@ -1261,27 +1264,27 @@ int main() {
   output = ComputeTracking(config, command, HealthyFeedback(config));
   CHECK(!output.valid);
 
-  // Finite targets outside the feedback bounds still produce PD torque.
+  // Finite targets outside the command bounds are invalid, never clamped or
+  // run as a plausible target.
   command = CommandFor(config);
   command.joints.q[0] = config.position_max[0] + 0.5;
   output = ComputeTracking(config, command, HealthyFeedback(config));
-  CHECK(output.valid);
+  CHECK(!output.valid);
 
   command = CommandFor(config);
   command.joints.q[0] = config.position_min[0] - 0.5;
   output = ComputeTracking(config, command, HealthyFeedback(config));
-  CHECK(output.valid);
+  CHECK(!output.valid);
 
-  // Finite velocity targets are not limited by the initialization rate cap.
   command = CommandFor(config);
   command.joints.dq[0] = config.target_velocity_limits[0] + 0.01;
   output = ComputeTracking(config, command, HealthyFeedback(config));
-  CHECK(output.valid);
+  CHECK(!output.valid);
 
   command = CommandFor(config);
   command.joints.dq[0] = -config.target_velocity_limits[0] - 0.01;
   output = ComputeTracking(config, command, HealthyFeedback(config));
-  CHECK(output.valid);
+  CHECK(!output.valid);
 
   // A finite but huge gain that overflows a product must not produce a
   // clamped or NaN torque.

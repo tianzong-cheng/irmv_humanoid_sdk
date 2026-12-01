@@ -48,6 +48,11 @@ constexpr std::string_view kConfigTemplate = R"({
       "joint_velocity_limits": {"test_right": 10, "test_left": 10},
       "torque_limits": {"test_left": 20, "test_right": 20},
       "target_velocity_limits": {"test_left": 10, "test_right": 10},
+      "command_limits": {
+        "kp": {"test_left": 100, "test_right": 100},
+        "kd": {"test_left": 10, "test_right": 10},
+        "tau_ff": {"test_left": 20, "test_right": 20}
+      },
       "timeouts": {"command_us": 100000, "source_state_us": 150000,
         "feedback_us": 20000, "imu_us": 20000, "supervisor_us": 300000}
     },
@@ -880,6 +885,31 @@ int main() {
     } catch (const ConfigError& error) {
       CHECK(error.field_path() ==
             "application.supervision.heartbeat_period_us");
+    }
+  }
+
+  // A Real deployment that runs the local policy needs IMU feedback for the
+  // projected-gravity and base-angular-velocity observations.
+  {
+    std::ifstream run_stream("tests/support/hardware/real_two_joint.json");
+    std::ifstream instance_stream(
+        "tests/support/hardware/real_two_joint.instance.json");
+    std::ifstream model_stream(
+        "tests/support/hardware/real_two_joint.model.json");
+    nlohmann::json real_run = nlohmann::json::parse(run_stream);
+    nlohmann::json real_instance = nlohmann::json::parse(instance_stream);
+    const nlohmann::json real_model = nlohmann::json::parse(model_stream);
+    real_run.erase("_comment");
+    real_run["robot_instance"] = "instance.json";
+    real_instance["robot_model"] = "model.json";
+    real_run["application"]["policy"]["model_path"] = "policy.onnx";
+    real_run["runtime"]["imu_required"] = false;
+    const TemporaryConfig real_file(real_run, real_instance, real_model);
+    try {
+      static_cast<void>(LoadApplicationConfig(real_file.path()));
+      CHECK(false);
+    } catch (const ConfigError& error) {
+      CHECK(error.field_path() == "runtime.imu_required");
     }
   }
   return 0;
