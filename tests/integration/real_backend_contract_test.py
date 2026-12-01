@@ -93,7 +93,7 @@ def make_config(source, workspace, imu_required=False):
     if imu_required:
         document["runtime"]["imu_required"] = True
         model["imu"] = {"baudrate": 921600}
-        instance["imu"] = {"hardware_id": "test-imu"}
+        instance["imu"] = {"hardware_id": "USB VID:PID=0483:5740 SNR=399037573137"}
     path = workspace / ("config-imu.json" if imu_required else "config.json")
     write_robot(path, document, model, instance)
     return path
@@ -105,7 +105,7 @@ def main() -> int:
     client = Path(sys.argv[3]).resolve()
     with tempfile.TemporaryDirectory(prefix="irmv-real-contract-") as directory:
         workspace = Path(directory)
-        (workspace / "locks").mkdir()
+        (workspace / "locks").mkdir(mode=0o700)
         config = make_config(source, workspace)
         imu_config = make_config(source, workspace, imu_required=True)
 

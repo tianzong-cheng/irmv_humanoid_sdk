@@ -1,5 +1,7 @@
 #include "irmv/hardware/real_backend.hpp"
 
+#include <sys/stat.h>
+
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -35,6 +37,7 @@ class TemporaryLockDirectory {
     path_ = std::filesystem::temp_directory_path() /
             ("irmv-real-backend-test-" + std::to_string(next_id++));
     std::filesystem::create_directories(path_);
+    ::chmod(path_.c_str(), 0700);
     ::setenv("IRMV_LOCK_DIR", path_.c_str(), 1);
   }
   ~TemporaryLockDirectory() {

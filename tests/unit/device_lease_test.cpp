@@ -1,5 +1,7 @@
 #include "irmv/hardware/device_lease.hpp"
 
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -26,6 +28,9 @@ class TemporaryLockDirectory {
             ("irmv-lock-test-" + std::to_string(::getpid()) + "-" +
              std::to_string(next_id++));
     std::filesystem::create_directories(path_);
+    // The lease refuses a group- or world-writable directory; the test's own
+    // temporary root must be as protected as the installed one.
+    ::chmod(path_.c_str(), 0700);
   }
   ~TemporaryLockDirectory() {
     std::error_code ignored;
@@ -105,6 +110,24 @@ bool AcquireFails(const HardwareConfig &config,
            std::string_view::npos;
   }
   return false;
+}
+
+std::filesystem::path FreshDirectory(const std::filesystem::path &root,
+                                     const std::string &name) {
+  const std::filesystem::path directory = root / name;
+  std::filesystem::create_directories(directory);
+  ::chmod(directory.c_str(), 0700);
+  return directory;
+}
+
+bool CreateFile(const std::filesystem::path &path, mode_t mode) {
+  const int descriptor =
+      ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  if (descriptor < 0) {
+    return false;
+  }
+  ::close(descriptor);
+  return ::chmod(path.c_str(), mode) == 0;
 }
 
 }  // namespace
@@ -202,6 +225,65 @@ int main() {
     DeviceLease lease = DeviceLease::Acquire(with_imu, lock_directory.path());
     CHECK(lease.identities() ==
           (std::vector<std::string>{"can-41-0", "imu-YIS_IMU_0"}));
+  }
+
+  // A group- or world-writable lock directory lets another user plant the lock
+  // file this process would trust, so it is refused before any lock is taken.
+  {
+    const auto directory =
+        FreshDirectory(lock_directory.path(), "writable-directory");
+    CHECK(::chmod(directory.c_str(), 0777) == 0);
+    CHECK(AcquireFails(OneBus("can0", 0, 0), directory,
+                       "group- or world-writable"));
+  }
+
+  // A lock-directory symlink is not a directory the lease will trust.
+  {
+    const auto target = FreshDirectory(lock_directory.path(), "symlink-target");
+    const auto link = lock_directory.path() / "lock-directory-link";
+    CHECK(::symlink(target.c_str(), link.c_str()) == 0);
+    CHECK(AcquireFails(OneBus("can0", 0, 0), link, "is not a directory"));
+  }
+
+  // A planted lock-file symlink is refused by O_NOFOLLOW.
+  {
+    const auto directory =
+        FreshDirectory(lock_directory.path(), "symlink-lock-file");
+    const auto target = directory / "target";
+    CHECK(CreateFile(target, 0600));
+    CHECK(::symlink(target.c_str(), (directory / "can-41-0.lock").c_str()) ==
+          0);
+    CHECK(
+        AcquireFails(OneBus("can0", 0, 0), directory, "cannot open the lock"));
+  }
+
+  // A non-regular lock file is refused after the open.
+  {
+    const auto directory =
+        FreshDirectory(lock_directory.path(), "fifo-lock-file");
+    CHECK(::mkfifo((directory / "can-41-0.lock").c_str(), 0600) == 0);
+    CHECK(
+        AcquireFails(OneBus("can0", 0, 0), directory, "is not a regular file"));
+  }
+
+  // A hard-linked lock file can be shared outside the lock directory and is
+  // refused, even though it is a regular file owned by this user.
+  {
+    const auto directory =
+        FreshDirectory(lock_directory.path(), "hardlink-lock-file");
+    const auto path = directory / "can-41-0.lock";
+    CHECK(CreateFile(path, 0600));
+    CHECK(::link(path.c_str(), (directory / "second-name").c_str()) == 0);
+    CHECK(AcquireFails(OneBus("can0", 0, 0), directory, "multiple hard links"));
+  }
+
+  // A group- or world-writable lock file that already exists is refused.
+  {
+    const auto directory =
+        FreshDirectory(lock_directory.path(), "writable-lock-file");
+    CHECK(CreateFile(directory / "can-41-0.lock", 0666));
+    CHECK(AcquireFails(OneBus("can0", 0, 0), directory,
+                       "group- or world-writable"));
   }
   return 0;
 }
