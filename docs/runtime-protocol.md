@@ -184,7 +184,7 @@ Reject reasons (frozen set, `REJECT_NONE` for an applied request):
 | `REQUEST_CONFLICT` | the same `request_id` of the same supervisor with a different payload |
 | `EPOCH_MISMATCH` | `expected_epoch` does not equal the watermark, or `proposed_epoch` does not exceed it |
 | `INVALID_TRANSITION` | the operation is not allowed in the current state |
-| `INVALID_COMMAND` | the target payload is invalid for the configured layout (unknown or repeated joints, non-finite values, count mismatch) |
+| `INVALID_COMMAND` | the target payload is invalid for the configured layout or command bounds (unknown or repeated joints, non-finite values, count mismatch, position/velocity/gain/feed-forward bound, or a configured in-session slew bound) |
 | `STALE_SOURCE` | the source state the target was computed from is older than the source-state deadline |
 | `DISCONTINUITY` | the first frame, or a jump beyond the configured continuity limits |
 | `RECOVERY_NOT_READY` | the request needs the recovery/healthy window that has not elapsed yet |
@@ -277,13 +277,25 @@ torque the runtime computes for an accepted frame is still limited to
 
 The continuity bounds (`runtime.continuity.{position,velocity,torque}_delta`)
 apply only when a `Tracking` context is authorized: the first frame is compared
-with the measured feedback and with the degraded output it replaces. They are
-not a continuous slew limit on later frames of the same context - the runtime
-does not invent a per-frame position or velocity ramp - so a streaming producer
-may move within its per-frame command bounds, while each tick's output remains
-bounded by `torque_limits`. The application's `target_velocity_limits` also
-bound initialization trajectories, and they are the same runtime command
-rejection threshold described above.
+with the measured feedback and with the degraded output it replaces. They are a
+separate entry/reauthorization check, not a continuous slew limit on later
+frames of the same context. A deployment may opt into such a limit with
+`runtime.safety.command_slew_limits`: each later frame is then compared with the
+last accepted target of the same authorization over the runtime-clock interval
+since it was accepted. All frames processed in one tick share that committed
+baseline and interval, so several in-budget updates are accepted with the last
+one winning; their changes cannot accumulate. `position_rate` and
+`velocity_rate` bound the target
+changes; `torque_rate` bounds the change of
+`kp*(q_target-q)+kd*(dq_target-dq)+tau_ff` at the same measured feedback, so
+gain-only and combined target/gain changes are included. The last bound is a
+command-induced torque rate, not an actuator or feedback-induced torque bound;
+every written torque remains limited by `torque_limits`. A frame beyond any
+bound is rejected as `InvalidCommand`, does not refresh the command deadline or
+advance the accepted target, and faults the owning session. The section is
+absent unless explicitly configured, and no guessed Real rates are shipped. The
+application's `target_velocity_limits` also bound initialization trajectories,
+and they are the same runtime command rejection threshold described above.
 
 ## Timeouts and fallbacks
 

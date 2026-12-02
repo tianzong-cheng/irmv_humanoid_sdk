@@ -8,7 +8,7 @@ itself.
 
 | Installed path | Purpose |
 | --- | --- |
-| `lib/systemd/system/irmv-sdk.service` | Unit for a terminal-driven SDK session. It is **not armed** for real motion and is **not a daemon**. |
+| `lib/systemd/system/irmv-sdk.service` | Unit for a terminal-driven SDK session in the administrator-provisioned `/run/netns/irmv-dds` namespace. It is **not armed** for real motion and is **not a daemon**. |
 | `lib/tmpfiles.d/irmv.conf` | Creates `/run/lock/irmv` with mode `0700` and the `irmv` service user. |
 | `lib/udev/rules.d/99-irmv-usbcan.rules` | Grants the `irmv` group access to the pinned CAN-FD adapter and IMU USB ids. |
 | `share/irmv/README.md` | This file. |
@@ -62,6 +62,22 @@ step refuses to render such a prefix; choose a prefix without those characters.
 5. Reload the device rules with `sudo udevadm control --reload` and verify the
    ids with `udevadm info --attribute-walk` before relying on them.
 6. `sudo systemctl daemon-reload` after copying the unit.
+7. Provision the isolated DDS namespace as root (systemd 242 or newer and
+   iproute2 are required; packaging never creates or changes it):
+
+   ```sh
+   sudo ip netns add irmv-dds
+   sudo ip -n irmv-dds link set lo up
+   test -e /run/netns/irmv-dds
+   sudo ip netns exec irmv-dds ip link show
+   ```
+
+   It must contain only loopback; do not add veth pairs or NAT. An
+   `ip netns` namespace does not survive a reboot, so re-run this
+   provisioning (or do it from the host boot configuration outside this
+   package) before starting the SDK. Then verify the unit parses:
+   `systemd-analyze verify /usr/lib/systemd/system/irmv-sdk.service` (use the
+   path the asset was copied to).
 
 ### Upgrading a previously enabled unit
 
@@ -90,14 +106,125 @@ the same `ExecStart`, and with an armed drop-in that would begin another Real
 run without a fresh operator authorization. A stopped application is an
 ordinary exit, not a claim that the machine is physically safe.
 
+The unit sets `NetworkNamespacePath=/run/netns/irmv-dds`, so the runtime and
+the supervising application both run in that one administrator-provisioned
+Linux network namespace. `AssertPathExists=/run/netns/irmv-dds` makes a missing
+namespace a start failure instead of a host-network fallback. This is the
+deployment isolation, not the DDS domain or a loopback bind; see the trust
+boundary below.
+
+## Network isolation and trust boundary
+
+The unit and the transient Real command use the same explicit namespace:
+`NetworkNamespacePath=/run/netns/irmv-dds` (systemd 242 or newer). It is
+provisioned by a capable administrator with iproute2 and is never created or
+changed by this package. It contains only its own loopback interface; do not
+add veth pairs, NAT or host interfaces. Provision it as shown in step 7 and
+verify it before motion with `sudo ip netns exec irmv-dds ip link show` and
+`test -e /run/netns/irmv-dds`. An `ip netns` namespace does not survive a
+reboot, so re-provision it after every boot before starting the SDK.
+`AssertPathExists=` checks only that the mount path exists, and a systemd
+executor may ignore a failed `setns` for `NetworkNamespacePath=`. The launcher
+therefore also receives `--require-network-namespace /run/netns/irmv-dds` and,
+before spawning any child, compares `/proc/self/ns/net` with that path. It
+refuses a missing, unreadable or mismatched namespace without changing any
+namespace or using privilege. `PrivateNetwork=yes` is intentionally not used
+because systemd may refuse to create it and it is not the deployment's
+isolation control.
+
+The deployment config must keep `"dds": {"interface": "lo", ...}` (with a
+normal integer `domain`). A physical host interface name in `dds.interface`
+does not exist inside the namespace, so the SDK fails at startup instead of
+silently leaving the namespace. A domain number or a `lo` bind selects a DDS
+bus; it does not authenticate a peer.
+
+* **Trusted:** root or another capable administrator, and any process
+  deliberately started inside `/run/netns/irmv-dds` (with
+  `ip netns exec irmv-dds` or the same `NetworkNamespacePath=`). The namespace
+  does not authenticate a trusted peer: an injected process that can enter the
+  namespace, or an administrator who can create it, is indistinguishable from
+  the intended peer at the DDS layer.
+* **Outside this deployment:** other processes on the same host that are not
+  in the namespace, and every remote host. They have no interface or route into
+  this namespace's loopback, so network DDS discovery and data do not reach
+  them. Do not bridge or publish the namespace to make a peer reachable.
+* **Same UID is a separate trust boundary:** a process running as `irmv`
+  outside the namespace can still read and write the same files, signal
+  processes, use the same devices allowed to the group, or attach to
+  shared-memory transport if the stack uses it. File modes, the dedicated
+  `irmv` UID, the device lease and the udev rules protect those resources; the
+  network namespace does not.
+* **External locomotion source:** if `--locomotion-source external` is used,
+  start the armed transient `irmv-sdk-real.service` with that option, then run
+  the approved producer explicitly in `/run/netns/irmv-dds` (`sudo ip netns
+  exec irmv-dds ...`, or a transient `systemd-run` with the same
+  `NetworkNamespacePath=/run/netns/irmv-dds`) while that armed unit is running.
+  Use the same run configuration and DDS domain for both. A producer on the
+  host outside the namespace or on another machine cannot be discovered. Do
+  not use the shipped unarmed `irmv-sdk.service` for this mode.
+
+The packaged unit does not change DDS types, topics or QoS. The supported armed
+form is a transient system service created by the administrator, not a
+root-owned long-lived launcher and not a `systemd-run --user` session.
+
 ## Real motion
 
 The unit deliberately omits `--arm-real`. That flag is the operator's per-run
 authorization and must not be baked into a unit that starts on boot or into a
 persistent `ExecStart` drop-in: a retained flag authorizes every later start
-without a new decision. For Real motion, start an explicitly authorized
-supervised command directly (for example `irmv-sdk --arm-real --config ...`
-from the operator's terminal session), or use the approved bench command.
+without a new decision. For Real motion, use a transient systemd service that
+applies the same namespace and runs as the dedicated `irmv` UID. This is a
+manual per-run authorization; do not add `--arm-real` to the shipped unit or to
+a drop-in. Replace the example prefix `/opt/irmv` with the installed prefix:
+
+```sh
+sudo systemd-run --unit=irmv-sdk-real --pty --wait --collect \
+  --uid=irmv --gid=irmv \
+  --property=NetworkNamespacePath=/run/netns/irmv-dds \
+  --property=AssertPathExists=/run/netns/irmv-dds \
+  --property=PrivateTmp=yes \
+  --property=NoNewPrivileges=yes \
+  --property=ProtectHome=yes \
+  --property=ProtectSystem=full \
+  --property=StateDirectory=irmv \
+  --property=ReadWritePaths=/run/lock/irmv \
+  --property=WorkingDirectory=/var/lib/irmv \
+  --property=TimeoutStopSec=30 \
+  /opt/irmv/bin/irmv-sdk --arm-real \
+  --config /opt/irmv/etc/irmv/run.json --stop-all \
+  --require-network-namespace /run/netns/irmv-dds
+```
+
+This command does not modify the shipped unit or create a drop-in. Do not run
+`irmv-sdk --arm-real` directly on the host network; there is no supported
+unisolated armed path. `systemd-run` is invoked with the administrator's
+privilege to attach the transient service to the provisioned namespace, but
+the service -- launcher, runtime and application -- runs as `irmv`; no root SDK
+launcher process remains. The launcher's
+`--require-network-namespace /run/netns/irmv-dds` re-checks the inherited
+namespace before starting any child, so an executor that ignored a failed
+`setns` cannot start the Real run on the host network. `--pty` attaches the
+service to this terminal so the application's configured exit key works. A
+terminal EOF or disconnect at the systemd-run client stops only the pty
+forwarding; it does not by itself stop the armed transient service, which can
+keep running. Check `systemctl status irmv-sdk-real.service`. Use the
+configured exit key, or recover with a separate
+`sudo systemctl stop irmv-sdk-real.service`. That stop is a host request, not
+proof of physical stop. `--wait` keeps systemd-run attached until the service
+ends, `--property=TimeoutStopSec=30` matches the shipped unit, and `--collect`
+removes the transient unit after exit. The unit is not enabled and does not
+survive the run.
+
+The transient service does not inherit the administrator's shell environment.
+Use the launcher's install defaults and the `/var/lib/irmv` working directory
+(the runtime log is written below it), and pass a deployment-specific setting
+explicitly, for example `-E IRMV_LOCK_DIR=/run/lock/irmv`. Ensure a custom lock
+directory is also used by `irmv_maintenance` and is provisioned for `irmv`. The
+launcher removes an ambient `IRMV_WEB_TELEMETRY_SOCKET` unless `--web` starts
+Studio; `--web` binds a loopback URL inside the namespace, which a browser
+outside the namespace cannot reach. Do not add host networking or publish that
+port to make it work.
+
 `--stop-all` stops the runtime after the application exits; it is a host
 request, not proof of physical motion. An accepted host write is never proof of
 physical motion.

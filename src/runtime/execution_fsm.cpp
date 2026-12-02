@@ -22,16 +22,6 @@ std::random_device &SessionEntropy() {
   return device;
 }
 
-// Unclamped expected torque of one tracking frame on the measured state, used
-// by the entry continuity guard.
-double RawTrackingTorque(const protocol::JointVector &joints,
-                         const protocol::FeedbackSnapshot &feedback,
-                         std::size_t index) {
-  return joints.kp[index] * (joints.q[index] - feedback.joints[index].q) +
-         joints.kd[index] * (joints.dq[index] - feedback.joints[index].dq) +
-         joints.tau_ff[index];
-}
-
 }  // namespace
 
 ExecutionFsm::ExecutionFsm(const configuration::RuntimeConfig &config,
@@ -222,11 +212,15 @@ void ExecutionFsm::ProcessRequests(TickScope &scope, const TickInput &input) {
 }
 
 void ExecutionFsm::ProcessCommands(TickScope &scope, const TickInput &input) {
+  // One command batch per runtime tick: the gate snapshots the committed slew
+  // baseline once and reuses it for every packet below. A distinct Tick that
+  // happens to carry the same clock stamp still starts a new batch.
+  gate_.BeginCommandBatch();
   const std::size_t count =
       std::min(input.command_count, kCommandBatchCapacity);
   for (std::size_t index = 0; index < count; ++index) {
     const GateResult gate_result =
-        gate_.Accept(input.commands[index], scope.now_us);
+        gate_.Accept(input.commands[index], scope.now_us, scope.feedback);
     if (gate_result.accepted()) {
       last_applied_command_seq_ = input.commands[index].value.command_seq;
       continue;
@@ -702,7 +696,7 @@ void ExecutionFsm::HandleTracking(
   gate_.Authorize(runtime_id_, session_id_, request.producer_id,
                   request.proposed_epoch);
   const GateResult gate_result =
-      gate_.Accept({first, packet.rx_us}, scope.now_us);
+      gate_.Accept({first, packet.rx_us}, scope.now_us, scope.feedback);
   if (!gate_result.accepted()) {
     // Every gate precondition was validated above, so this is defensive. The
     // motion context is dropped together with the gate: the FSM never names an

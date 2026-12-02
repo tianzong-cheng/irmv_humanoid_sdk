@@ -247,47 +247,60 @@ Json CanonicalConfig(const RuntimeConfig &config) {
                       {"baudrate", config.hardware->imu->baudrate}};
     }
   }
+  Json runtime = {
+      {"control_hz", config.control_hz},
+      {"damping", {{"kd", JointMap(config.joint_names, config.damping_kd)}}},
+      {"safety",
+       {{"joint_velocity_limits",
+         JointMap(config.joint_names, config.joint_velocity_limits)},
+        {"torque_limits", JointMap(config.joint_names, config.torque_limits)},
+        {"target_velocity_limits",
+         JointMap(config.joint_names, config.target_velocity_limits)},
+        {"command_limits",
+         {{"kp", JointMap(config.joint_names, config.max_kp)},
+          {"kd", JointMap(config.joint_names, config.max_kd)},
+          {"tau_ff", JointMap(config.joint_names, config.max_tau_ff)}}},
+        {"timeouts",
+         {{"command_us", config.timeouts.command_us},
+          {"source_state_us", config.timeouts.source_state_us},
+          {"feedback_us", config.timeouts.feedback_us},
+          {"imu_us", config.timeouts.imu_us},
+          {"supervisor_us", config.timeouts.supervisor_us}}}}},
+      {"boot",
+       {{"frequency_grace_us", config.boot.frequency_grace_us},
+        {"healthy_window_us", config.boot.healthy_window_us},
+        {"deadline_us", config.boot.deadline_us},
+        {"minimum_frequency_hz", config.boot.minimum_frequency_hz}}},
+      {"recovery",
+       {{"healthy_window_us", config.recovery.healthy_window_us},
+        {"minimum_frequency_hz", config.recovery.minimum_frequency_hz}}},
+      {"imu_required", config.imu_required},
+      {"continuity",
+       {{"position_delta",
+         JointMap(config.joint_names, config.continuity.position_delta)},
+        {"velocity_delta",
+         JointMap(config.joint_names, config.continuity.velocity_delta)},
+        {"torque_delta",
+         JointMap(config.joint_names, config.continuity.torque_delta)}}},
+      {"state_window_capacity", config.state_window_capacity}};
+  // A disabled section is omitted: its absence is the documented opt-in state,
+  // so adding guessed values here would change every deployment identity
+  // without changing behavior. When enabled, the rates are part of identity.
+  if (config.command_slew_limits.enabled) {
+    runtime["safety"]["command_slew_limits"] = {
+        {"position_rate", JointMap(config.joint_names,
+                                   config.command_slew_limits.position_rate)},
+        {"velocity_rate", JointMap(config.joint_names,
+                                   config.command_slew_limits.velocity_rate)},
+        {"torque_rate",
+         JointMap(config.joint_names, config.command_slew_limits.torque_rate)}};
+  }
   return {
       {"schema_version", config.schema_version},
       {"deployment", config.deployment},
       {"backend", config.backend},
       {"robot", std::move(robot)},
-      {"runtime",
-       {{"control_hz", config.control_hz},
-        {"damping", {{"kd", JointMap(config.joint_names, config.damping_kd)}}},
-        {"safety",
-         {{"joint_velocity_limits",
-           JointMap(config.joint_names, config.joint_velocity_limits)},
-          {"torque_limits", JointMap(config.joint_names, config.torque_limits)},
-          {"target_velocity_limits",
-           JointMap(config.joint_names, config.target_velocity_limits)},
-          {"command_limits",
-           {{"kp", JointMap(config.joint_names, config.max_kp)},
-            {"kd", JointMap(config.joint_names, config.max_kd)},
-            {"tau_ff", JointMap(config.joint_names, config.max_tau_ff)}}},
-          {"timeouts",
-           {{"command_us", config.timeouts.command_us},
-            {"source_state_us", config.timeouts.source_state_us},
-            {"feedback_us", config.timeouts.feedback_us},
-            {"imu_us", config.timeouts.imu_us},
-            {"supervisor_us", config.timeouts.supervisor_us}}}}},
-        {"boot",
-         {{"frequency_grace_us", config.boot.frequency_grace_us},
-          {"healthy_window_us", config.boot.healthy_window_us},
-          {"deadline_us", config.boot.deadline_us},
-          {"minimum_frequency_hz", config.boot.minimum_frequency_hz}}},
-        {"recovery",
-         {{"healthy_window_us", config.recovery.healthy_window_us},
-          {"minimum_frequency_hz", config.recovery.minimum_frequency_hz}}},
-        {"imu_required", config.imu_required},
-        {"continuity",
-         {{"position_delta",
-           JointMap(config.joint_names, config.continuity.position_delta)},
-          {"velocity_delta",
-           JointMap(config.joint_names, config.continuity.velocity_delta)},
-          {"torque_delta",
-           JointMap(config.joint_names, config.continuity.torque_delta)}}},
-        {"state_window_capacity", config.state_window_capacity}}},
+      {"runtime", std::move(runtime)},
       {"telemetry",
        {{"level", LogLevelName(config.telemetry.level)},
         {"directory", config.telemetry.directory.string()},
@@ -582,6 +595,12 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
   ReadJointMap(Member(damping, "kd", "runtime.damping"), "runtime.damping.kd",
                config.joint_names, JointValueRule::Positive, config.damping_kd);
   const Json &safety = ObjectMember(runtime, "safety", "runtime");
+  // A misspelled section name must not silently disable it: the safety object
+  // is closed over exactly the keys this loader (and the run schema) accepts.
+  RejectUnknown(
+      safety, "runtime.safety",
+      {"joint_velocity_limits", "torque_limits", "target_velocity_limits",
+       "command_limits", "timeouts", "command_slew_limits"});
   ReadJointMap(Member(safety, "joint_velocity_limits", "runtime.safety"),
                "runtime.safety.joint_velocity_limits", config.joint_names,
                JointValueRule::Positive, config.joint_velocity_limits);
@@ -619,6 +638,30 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
       Fail("runtime.safety.command_limits.tau_ff." + config.joint_names[i],
            "exceeds the joint torque limit");
     }
+  }
+  // In-session slew bounds are optional. Their absence leaves the machine with
+  // only the per-command bounds above, which is the documented behavior of a
+  // deployment that has not signed per-unit rates yet; this loader never
+  // invents them from torque limits or control period.
+  if (safety.contains("command_slew_limits")) {
+    constexpr auto slew_path = "runtime.safety.command_slew_limits";
+    const Json &slew =
+        ObjectMember(safety, "command_slew_limits", "runtime.safety");
+    RejectUnknown(slew, slew_path,
+                  {"position_rate", "velocity_rate", "torque_rate"});
+    config.command_slew_limits.enabled = true;
+    ReadJointMap(Member(slew, "position_rate", slew_path),
+                 std::string(slew_path) + ".position_rate", config.joint_names,
+                 JointValueRule::Positive,
+                 config.command_slew_limits.position_rate);
+    ReadJointMap(Member(slew, "velocity_rate", slew_path),
+                 std::string(slew_path) + ".velocity_rate", config.joint_names,
+                 JointValueRule::Positive,
+                 config.command_slew_limits.velocity_rate);
+    ReadJointMap(Member(slew, "torque_rate", slew_path),
+                 std::string(slew_path) + ".torque_rate", config.joint_names,
+                 JointValueRule::Positive,
+                 config.command_slew_limits.torque_rate);
   }
 
   const Json &timeouts = ObjectMember(safety, "timeouts", "runtime.safety");

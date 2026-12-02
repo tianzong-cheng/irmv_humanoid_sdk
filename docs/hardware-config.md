@@ -150,9 +150,27 @@ The deployment may narrow, never widen them:
   feed-forward torque exceeds `tau_ff` is rejected as `InvalidCommand`; it is
   never clamped or partially applied. `tau_ff` may not exceed the joint's
   `torque_limits`.
-- `runtime.continuity.{position,velocity,torque}_delta` applies to the first
-  frame when entering Tracking or changing authorization. Subsequent frames
-  are subject to the per-command limits above, not a frame-to-frame slew limit.
+- `runtime.safety.command_slew_limits` is optional and disabled unless all
+  three joint maps are present. When configured, it bounds a later frame of one
+  authorized tracking context against the last accepted target and the runtime
+  clock time elapsed since that target was accepted: `position_rate` (rad/s),
+  `velocity_rate` (rad/s²) and `torque_rate` (N·m/s). Every frame the runtime
+  processes in one tick shares the same committed baseline and interval, so
+  several in-budget updates are accepted with the last one winning instead of
+  their changes accumulating. The torque rate applies to
+  the change of `kp*(q_target-q)+kd*(dq_target-dq)+tau_ff` between the candidate
+  and the accepted target at the same measured feedback, so a gain-only or
+  combined target/gain change cannot evade it. It bounds the command-induced
+  torque step only, not feedback-induced or physical actuator torque. A frame
+  outside any of the three bounds is rejected as `InvalidCommand`; it does not
+  refresh the command deadline or advance the accepted target, and the owning
+  session faults. This is opt-in: do not invent Real rates from torque limits
+  or the control period, because the deployment must sign per-unit values
+  first. Unlike this in-session bound, the separate
+  `runtime.continuity.{position,velocity,torque}_delta` check applies only to
+  the first frame when entering Tracking or changing authorization.
+  `runtime.safety` is a closed object: an unknown or misspelled key is a
+  configuration error, never a silently ignored bound.
 - For a PR pair, the PR joint bounds also define the allowed PR workspace. AB
   actuator position, velocity and torque limits come from the `ab` joints and
   are kept separately; neither space substitutes for the other.
@@ -193,18 +211,38 @@ supplies `imu.hardware_id` and the model supplies `imu.baudrate`.
 Use the full Linux USB selector, for example
 `USB VID:PID=0483:5740 SNR=399037573137`. VID and PID are four lowercase hex
 digits each, and the serial is nonempty printable ASCII without spaces. The
-pinned driver still selects the first substring match; this syntax check is
-not a uniqueness guarantee. Do not deploy with ambiguous IMU identities. A
-Real run that selects the local policy must set `runtime.imu_required: true`:
-the projected-gravity and base-angular-velocity observations use the IMU.
+driver opens a serial port only when exactly one enumerated port has that
+complete ID. No match or multiple matches prevent IMU startup; an IMU required
+by the run must be available before tracking. A Real run that selects the local
+policy must set `runtime.imu_required: true`: the projected-gravity and
+base-angular-velocity observations use the IMU.
 The local ONNX policy must also declare the checkpoint and training
-environment configuration SHA-256 values, training repository, and full Git
-commit. These metadata checks do not verify the original training artifacts
-or replace a signed policy acceptance record.
+environment configuration file names and SHA-256 values, the training
+repository and a full Git commit. For a Real run the SDK verifies the claimed
+artifacts before it creates a DDS transport: the checkpoint and environment
+files, plus the agent configuration when one is claimed, are looked up as
+relative paths below the directory that holds the run file passed with
+`--config` (for example the directory of `run.json`). Each must be a non-empty
+regular file - no symbolic link, FIFO or path escaping that directory - and its
+streamed SHA-256 must match the declared digest. A missing, unreadable or
+mismatching artifact refuses startup. The training repository and commit remain
+operator claims: the SDK starts no Git process and fetches nothing from the
+training network, so this verification does not replace a signed policy
+acceptance record. A run directory may, for example, hold `run.json`,
+`model_2999.pt`, `params/env.yaml` and `params/agent.yaml`; the contract's
+`*_file` values name the last three relative to that directory. The lookup
+uses Linux `openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`, so this
+Real-local gate requires Linux 5.6 or newer (CI uses Ubuntu 24.04); a kernel
+without that lookup refuses startup instead of falling back to a path that
+could follow a symbolic link.
 
 The Real model defines each bus's vendor type, bit rates, ISO mode and
-termination. The model's `actuators` object defines each motor's `bus`,
-`motor_id`, `direction`, effective `reduction_ratio`, `torque_constant`,
+termination. If the adapter rejects any of these settings, the runtime stops
+startup before enabling any motor. Verify the actual settings on the target
+adapter; host acceptance is not a readback.
+
+The model's `actuators` object defines each motor's `bus`, `motor_id`,
+`direction`, effective `reduction_ratio`, `torque_constant`,
 and optional `motor_model`. For a parallel ankle use the AB actuator names,
 even in a PR run. The run's `ankle_feedback_skew_us` maps each ankle pair to the
 maximum receive-stamp difference accepted for a pair; it is not geometry or
@@ -235,8 +273,10 @@ a second time.
 
 Opening a device is not enabling it. `RuntimeIo::Open` opens channels and
 starts reception only. A Real run requires an operator's `--arm-real`; without
-it the runtime refuses startup before opening devices. On an authorized start,
-runtime services and signal handlers are set up before device initialization.
+it the runtime refuses startup before opening devices. Deploy the runtime and
+application together in the [private DDS namespace](../packaging/README.md#real-motion).
+On an authorized start, runtime services and signal handlers are set up before
+device initialization.
 The backend submits zero torque before enabling individual motors, then submits
 zero again. On a partial startup failure it attempts zero torque and per-motor
 disable under the device lease. These are host send results, not proof of

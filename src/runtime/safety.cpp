@@ -456,6 +456,14 @@ void CheckFeedback(const configuration::RuntimeConfig &config,
   }
 }
 
+double RawTrackingTorque(const protocol::JointVector &joints,
+                         const protocol::FeedbackSnapshot &feedback,
+                         std::size_t index) {
+  return joints.kp[index] * (joints.q[index] - feedback.joints[index].q) +
+         joints.kd[index] * (joints.dq[index] - feedback.joints[index].dq) +
+         joints.tau_ff[index];
+}
+
 protocol::ValidationResult ValidateTrackingCommand(
     const configuration::RuntimeConfig &config,
     const protocol::JointCommand &command) {

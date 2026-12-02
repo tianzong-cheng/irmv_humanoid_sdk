@@ -3,6 +3,10 @@ Description=IRMV humanoid SDK (terminal-driven runtime and supervising applicati
 Documentation=file:@IRMV_DATADIR@/irmv/README.md
 After=network.target
 ConditionPathExists=@IRMV_SYSCONFDIR@/irmv/run.json
+# The isolated DDS namespace is provisioned by the administrator with iproute2,
+# not by this unit or by the installer. Asserting the path makes a missing
+# namespace a start failure instead of silently using the host network.
+AssertPathExists=/run/netns/irmv-dds
 
 [Service]
 # The application is driven by its controlling terminal: it puts that terminal
@@ -27,12 +31,23 @@ WorkingDirectory=@IRMV_STATEDIR@
 # the operator's per-run --arm-real authorization. Do not bake the flag into
 # this unit or into a persistent drop-in that replaces ExecStart: that would
 # retain the authorization for every later start. For a Real run, start an
-# explicitly authorized supervised command directly. Do not add a headless
-# arming path here.
-ExecStart=@IRMV_BINDIR@/irmv-sdk --config @IRMV_SYSCONFDIR@/irmv/run.json --stop-all
+# explicitly authorized transient supervised unit instead (the packaging README
+# gives the supported systemd-run form). Do not add a headless arming path here.
+ExecStart=@IRMV_BINDIR@/irmv-sdk --config @IRMV_SYSCONFDIR@/irmv/run.json --stop-all --require-network-namespace /run/netns/irmv-dds
 Restart=no
 TimeoutStopSec=30
 NoNewPrivileges=yes
+# The runtime and the supervising application are children of this one
+# service, so both are placed in the same explicit network namespace. DDS
+# discovery and data stay on its loopback; unrelated host processes and remote
+# hosts have no interface into it. This is isolation, not peer authentication:
+# a process deliberately started inside the namespace, or by a capable
+# administrator, is trusted. The deployment config must keep dds.interface on
+# "lo", which is the only interface in this namespace; the DDS domain and a
+# loopback bind do not authenticate a peer. NetworkNamespacePath= (systemd 242
+# or newer) is used instead of PrivateNetwork=, which systemd may refuse to
+# create; the administrator provisions and checks the namespace in the README.
+NetworkNamespacePath=/run/netns/irmv-dds
 PrivateTmp=yes
 ProtectHome=yes
 ProtectSystem=full

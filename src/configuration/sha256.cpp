@@ -2,7 +2,7 @@
 
 #include <array>
 #include <cstdint>
-#include <vector>
+#include <cstring>
 
 namespace irmv::configuration {
 namespace {
@@ -28,87 +28,142 @@ std::uint32_t RotateRight(std::uint32_t value, std::uint32_t count) {
 
 }  // namespace
 
-std::string Sha256(std::string_view input) {
-  std::vector<std::uint8_t> message(input.begin(), input.end());
-  const std::uint64_t bit_length =
-      static_cast<std::uint64_t>(input.size()) * 8U;
-  message.push_back(0x80U);
-  while (message.size() % 64U != 56U) {
-    message.push_back(0U);
+Sha256Hasher::Sha256Hasher()
+    : state_{0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU,
+             0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U} {}
+
+void Sha256Hasher::Transform(const std::uint8_t *block) {
+  std::array<std::uint32_t, 64> words{};
+  for (std::size_t index = 0; index < 16U; ++index) {
+    const std::size_t offset = index * 4U;
+    words[index] = (static_cast<std::uint32_t>(block[offset]) << 24U) |
+                   (static_cast<std::uint32_t>(block[offset + 1U]) << 16U) |
+                   (static_cast<std::uint32_t>(block[offset + 2U]) << 8U) |
+                   static_cast<std::uint32_t>(block[offset + 3U]);
+  }
+  for (std::size_t index = 16; index < words.size(); ++index) {
+    const std::uint32_t s0 = RotateRight(words[index - 15U], 7U) ^
+                             RotateRight(words[index - 15U], 18U) ^
+                             (words[index - 15U] >> 3U);
+    const std::uint32_t s1 = RotateRight(words[index - 2U], 17U) ^
+                             RotateRight(words[index - 2U], 19U) ^
+                             (words[index - 2U] >> 10U);
+    words[index] = words[index - 16U] + s0 + words[index - 7U] + s1;
+  }
+
+  std::uint32_t a = state_[0];
+  std::uint32_t b = state_[1];
+  std::uint32_t c = state_[2];
+  std::uint32_t d = state_[3];
+  std::uint32_t e = state_[4];
+  std::uint32_t f = state_[5];
+  std::uint32_t g = state_[6];
+  std::uint32_t h = state_[7];
+  for (std::size_t index = 0; index < words.size(); ++index) {
+    const std::uint32_t sum1 =
+        RotateRight(e, 6U) ^ RotateRight(e, 11U) ^ RotateRight(e, 25U);
+    const std::uint32_t choice = (e & f) ^ (~e & g);
+    const std::uint32_t temporary1 =
+        h + sum1 + choice + kRoundConstants[index] + words[index];
+    const std::uint32_t sum0 =
+        RotateRight(a, 2U) ^ RotateRight(a, 13U) ^ RotateRight(a, 22U);
+    const std::uint32_t majority = (a & b) ^ (a & c) ^ (b & c);
+    const std::uint32_t temporary2 = sum0 + majority;
+    h = g;
+    g = f;
+    f = e;
+    e = d + temporary1;
+    d = c;
+    c = b;
+    b = a;
+    a = temporary1 + temporary2;
+  }
+  state_[0] += a;
+  state_[1] += b;
+  state_[2] += c;
+  state_[3] += d;
+  state_[4] += e;
+  state_[5] += f;
+  state_[6] += g;
+  state_[7] += h;
+}
+
+void Sha256Hasher::AppendByte(std::uint8_t byte) {
+  buffer_[buffered_++] = byte;
+  if (buffered_ == buffer_.size()) {
+    Transform(buffer_.data());
+    buffered_ = 0;
+  }
+}
+
+void Sha256Hasher::Update(std::string_view input) {
+  // A finalized hash cannot absorb more bytes without changing the message it
+  // already committed to. The caller is expected to make a new hasher; this
+  // implementation simply ignores the late update rather than silently
+  // producing a digest of a different message.
+  if (finalized_) {
+    return;
+  }
+  length_ += static_cast<std::uint64_t>(input.size());
+  const std::uint8_t *bytes =
+      reinterpret_cast<const std::uint8_t *>(input.data());
+  std::size_t index = 0;
+  if (buffered_ != 0) {
+    // Complete the one pending block, then fall through to the bulk path
+    // instead of continuing byte by byte for the rest of the input.
+    const std::size_t pending = buffer_.size() - buffered_;
+    const std::size_t remaining = input.size();
+    const std::size_t take = pending < remaining ? pending : remaining;
+    if (take != 0) {
+      std::memcpy(buffer_.data() + buffered_, bytes, take);
+      buffered_ += take;
+      index += take;
+    }
+    if (buffered_ == buffer_.size()) {
+      Transform(buffer_.data());
+      buffered_ = 0;
+    }
+  }
+  while (input.size() - index >= buffer_.size()) {
+    Transform(bytes + index);
+    index += buffer_.size();
+  }
+  if (index < input.size()) {
+    const std::size_t remaining = input.size() - index;
+    std::memcpy(buffer_.data(), bytes + index, remaining);
+    buffered_ = remaining;
+  }
+}
+
+std::string Sha256Hasher::Final() {
+  if (finalized_) {
+    return {};
+  }
+  const std::uint64_t bit_length = length_ * 8U;
+  AppendByte(0x80U);
+  while (buffered_ != 56U) {
+    AppendByte(0x00U);
   }
   for (int shift = 56; shift >= 0; shift -= 8) {
-    message.push_back(static_cast<std::uint8_t>(bit_length >> shift));
+    AppendByte(static_cast<std::uint8_t>(bit_length >> shift));
   }
-
-  std::array<std::uint32_t, 8> hash{0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U,
-                                    0xa54ff53aU, 0x510e527fU, 0x9b05688cU,
-                                    0x1f83d9abU, 0x5be0cd19U};
-  std::array<std::uint32_t, 64> words{};
-
-  for (std::size_t block = 0; block < message.size(); block += 64U) {
-    for (std::size_t index = 0; index < 16U; ++index) {
-      const std::size_t offset = block + index * 4U;
-      words[index] = (static_cast<std::uint32_t>(message[offset]) << 24U) |
-                     (static_cast<std::uint32_t>(message[offset + 1U]) << 16U) |
-                     (static_cast<std::uint32_t>(message[offset + 2U]) << 8U) |
-                     static_cast<std::uint32_t>(message[offset + 3U]);
-    }
-    for (std::size_t index = 16; index < words.size(); ++index) {
-      const std::uint32_t s0 = RotateRight(words[index - 15U], 7U) ^
-                               RotateRight(words[index - 15U], 18U) ^
-                               (words[index - 15U] >> 3U);
-      const std::uint32_t s1 = RotateRight(words[index - 2U], 17U) ^
-                               RotateRight(words[index - 2U], 19U) ^
-                               (words[index - 2U] >> 10U);
-      words[index] = words[index - 16U] + s0 + words[index - 7U] + s1;
-    }
-
-    std::uint32_t a = hash[0];
-    std::uint32_t b = hash[1];
-    std::uint32_t c = hash[2];
-    std::uint32_t d = hash[3];
-    std::uint32_t e = hash[4];
-    std::uint32_t f = hash[5];
-    std::uint32_t g = hash[6];
-    std::uint32_t h = hash[7];
-    for (std::size_t index = 0; index < words.size(); ++index) {
-      const std::uint32_t sum1 =
-          RotateRight(e, 6U) ^ RotateRight(e, 11U) ^ RotateRight(e, 25U);
-      const std::uint32_t choice = (e & f) ^ (~e & g);
-      const std::uint32_t temporary1 =
-          h + sum1 + choice + kRoundConstants[index] + words[index];
-      const std::uint32_t sum0 =
-          RotateRight(a, 2U) ^ RotateRight(a, 13U) ^ RotateRight(a, 22U);
-      const std::uint32_t majority = (a & b) ^ (a & c) ^ (b & c);
-      const std::uint32_t temporary2 = sum0 + majority;
-      h = g;
-      g = f;
-      f = e;
-      e = d + temporary1;
-      d = c;
-      c = b;
-      b = a;
-      a = temporary1 + temporary2;
-    }
-    hash[0] += a;
-    hash[1] += b;
-    hash[2] += c;
-    hash[3] += d;
-    hash[4] += e;
-    hash[5] += f;
-    hash[6] += g;
-    hash[7] += h;
-  }
+  finalized_ = true;
 
   constexpr std::string_view kHexDigits = "0123456789abcdef";
   std::string output;
-  output.reserve(hash.size() * 8U);
-  for (const std::uint32_t value : hash) {
+  output.reserve(state_.size() * 8U);
+  for (const std::uint32_t value : state_) {
     for (int shift = 28; shift >= 0; shift -= 4) {
       output.push_back(kHexDigits[(value >> shift) & 0x0fU]);
     }
   }
   return output;
+}
+
+std::string Sha256(std::string_view input) {
+  Sha256Hasher hasher;
+  hasher.Update(input);
+  return hasher.Final();
 }
 
 }  // namespace irmv::configuration

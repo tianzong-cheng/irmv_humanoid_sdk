@@ -67,6 +67,20 @@ struct ControlOutput {
   hardware::TorqueOutput output;
 };
 
+// Unclamped command-induced torque of one joint for a candidate command at the
+// given measured state:
+//
+//   kp * (q_target - q) + kd * (dq_target - dq) + tau_ff
+//
+// Entry continuity and the optional in-session slew bound compare this value
+// against the same expression for another command at the same feedback. It is
+// a command expression, not an actuator torque: measured-state changes and the
+// physical plant are not included, and the written torque is still clamped to
+// torque_limits.
+double RawTrackingTorque(const protocol::JointVector &joints,
+                         const protocol::FeedbackSnapshot &feedback,
+                         std::size_t index);
+
 // Validates the protocol shape, joint layout, and command values. Every value
 // must be finite. A command is rejected when a position target leaves the
 // joint's position limits, a target velocity exceeds target_velocity_limits,

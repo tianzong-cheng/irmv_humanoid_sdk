@@ -6,6 +6,11 @@
 // training side can validate the very same documents against the same schema.
 #include "irmv/policy/deployment.hpp"
 
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -14,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "irmv/configuration/sha256.hpp"
 #include "support/check.hpp"
 
 namespace {
@@ -27,6 +33,7 @@ using irmv::policy::JointMapping;
 using irmv::policy::LastActionStage;
 using irmv::policy::NormalizerLocation;
 using irmv::policy::ObservationTermKind;
+using irmv::policy::SourceContract;
 
 constexpr const char *kTwoAxisPath =
     "tests/support/deployment/valid_two_axis.json";
@@ -104,6 +111,93 @@ bool RefusedToMap(const DeploymentContract &contract,
   } catch (const DeploymentError &error) {
     if (error.field_path() != path) {
       std::cerr << note << ": expected field path \"" << path << "\", got \""
+                << error.field_path() << "\" (" << error.what() << ")\n";
+      return false;
+    }
+    return true;
+  }
+  std::cerr << note << ": expected a DeploymentError\n";
+  return false;
+}
+
+// A directory that removes itself, so the artifact tests need no fixture and
+// leave nothing behind in a failed run.
+class TemporaryDirectory {
+ public:
+  TemporaryDirectory() {
+    static unsigned long counter = 0;
+    std::filesystem::path candidate;
+    do {
+      candidate = std::filesystem::temp_directory_path() /
+                  ("irmv-deployment-" + std::to_string(::getpid()) + "-" +
+                   std::to_string(counter++));
+    } while (std::filesystem::exists(candidate));
+    std::filesystem::create_directories(candidate);
+    path_ = candidate;
+  }
+  ~TemporaryDirectory() {
+    std::error_code error;
+    std::filesystem::remove_all(path_, error);
+  }
+  const std::filesystem::path &path() const { return path_; }
+
+ private:
+  std::filesystem::path path_;
+};
+
+bool WriteFile(const std::filesystem::path &path, const std::string &content) {
+  std::error_code error;
+  std::filesystem::create_directories(path.parent_path(), error);
+  if (error) {
+    std::cerr << "cannot create " << path.parent_path() << ": "
+              << error.message() << '\n';
+    return false;
+  }
+  std::ofstream file(path, std::ios::binary | std::ios::trunc);
+  file.write(content.data(), static_cast<std::streamsize>(content.size()));
+  return static_cast<bool>(file);
+}
+
+bool VerifyAccepted(const SourceContract &source,
+                    const std::filesystem::path &root,
+                    const std::string &note) {
+  try {
+    irmv::policy::VerifyRealPolicyArtifacts(source, root);
+  } catch (const DeploymentError &error) {
+    std::cerr << note << ": expected acceptance, got " << error.what() << '\n';
+    return false;
+  }
+  return true;
+}
+
+bool VerifyRefusedAt(const SourceContract &source,
+                     const std::filesystem::path &root, const std::string &path,
+                     const std::string &note) {
+  try {
+    irmv::policy::VerifyRealPolicyArtifacts(source, root);
+  } catch (const DeploymentError &error) {
+    if (error.field_path() != path) {
+      std::cerr << note << ": expected field path \"" << path << "\", got \""
+                << error.field_path() << "\" (" << error.what() << ")\n";
+      return false;
+    }
+    return true;
+  }
+  std::cerr << note << ": expected a DeploymentError\n";
+  return false;
+}
+
+bool VerifyRefusedMessage(const SourceContract &source,
+                          const std::filesystem::path &root,
+                          const std::string &path, const std::string &fragment,
+                          const std::string &note) {
+  try {
+    irmv::policy::VerifyRealPolicyArtifacts(source, root);
+  } catch (const DeploymentError &error) {
+    if (error.field_path() != path ||
+        std::string(error.what()).find(fragment) == std::string::npos) {
+      std::cerr << note << ": expected field path \"" << path
+                << "\" and message containing \"" << fragment << "\", got \""
                 << error.field_path() << "\" (" << error.what() << ")\n";
       return false;
     }
@@ -209,34 +303,221 @@ int main() {
   CHECK(two_axis.source.missing.empty());
   CHECK(two_axis.source.software.size() == 5);
 
-  // A Real policy must identify the training inputs even though the generic
-  // parser accepts an explainably incomplete provenance block.
-  irmv::policy::RequireRealPolicyProvenance(two_axis.source);
-  const auto real_provenance_rejected = [&](const char *field, auto mutate) {
-    auto source = two_axis.source;
-    mutate(source);
-    try {
-      irmv::policy::RequireRealPolicyProvenance(source);
-    } catch (const DeploymentError &error) {
-      return error.field_path() == field;
-    }
-    return false;
+  // A Real policy must prove the training inputs it claims: the checkpoint and
+  // environment configuration are required, the agent configuration only when
+  // claimed, and every claimed file must be a regular file below the deployment
+  // configuration directory whose streamed SHA-256 matches.
+  const TemporaryDirectory artifact_directory;
+  const std::filesystem::path &artifact_root = artifact_directory.path();
+  SourceContract artifact_source = two_axis.source;
+  const std::string checkpoint_content(200000, 'c');
+  const std::string env_content = "env: {}\n";
+  const std::string agent_content = "agent: {}\n";
+  artifact_source.checkpoint_sha256 =
+      irmv::configuration::Sha256(checkpoint_content);
+  artifact_source.env_config_sha256 = irmv::configuration::Sha256(env_content);
+  artifact_source.agent_config_sha256 =
+      irmv::configuration::Sha256(agent_content);
+
+  const std::filesystem::path checkpoint_path =
+      artifact_root / *artifact_source.checkpoint_file;
+  const std::filesystem::path env_path =
+      artifact_root / *artifact_source.env_config_file;
+  const std::filesystem::path agent_path =
+      artifact_root / *artifact_source.agent_config_file;
+  const auto write_artifacts = [&]() {
+    return WriteFile(checkpoint_path, checkpoint_content) &&
+           WriteFile(env_path, env_content) &&
+           WriteFile(agent_path, agent_content);
   };
-  CHECK(real_provenance_rejected("source.checkpoint_sha256", [](auto &source) {
-    source.checkpoint_sha256.reset();
-  }));
-  CHECK(real_provenance_rejected("source.env_config_sha256", [](auto &source) {
-    source.env_config_sha256.reset();
-  }));
-  CHECK(real_provenance_rejected("source.training_repo", [](auto &source) {
-    source.training_repo.reset();
-  }));
-  CHECK(real_provenance_rejected("source.training_commit", [](auto &source) {
-    source.training_commit.reset();
-  }));
-  CHECK(real_provenance_rejected("source.training_commit", [](auto &source) {
-    source.training_commit = "deadbeef";
-  }));
+  CHECK(write_artifacts());
+
+  // The streaming implementation is the same hash as the one-shot form, which
+  // is what lets a file larger than one buffer be verified without loading it.
+  CHECK(irmv::configuration::Sha256("abc") ==
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  irmv::configuration::Sha256Hasher streamed;
+  streamed.Update("a");
+  streamed.Update("bc");
+  CHECK(streamed.Final() == irmv::configuration::Sha256("abc"));
+
+  // A partial block followed by input large enough to require bulk transforms
+  // must resume bulk processing after completing that one pending block.
+  irmv::configuration::Sha256Hasher resumed;
+  const std::string first_part = "partial";
+  const std::string bulk(1000, 'z');
+  resumed.Update(first_part);
+  resumed.Update(bulk);
+  CHECK(resumed.Final() == irmv::configuration::Sha256(first_part + bulk));
+
+  CHECK(VerifyAccepted(artifact_source, artifact_root, "complete artifacts"));
+
+  // An unclaimed agent configuration is legal; claiming one requires both
+  // halves of the pair and then verifies the file.
+  SourceContract no_agent = artifact_source;
+  no_agent.agent_config_file.reset();
+  no_agent.agent_config_sha256.reset();
+  CHECK(VerifyAccepted(no_agent, artifact_root, "no agent configuration"));
+
+  SourceContract agent_file_only = artifact_source;
+  agent_file_only.agent_config_sha256.reset();
+  CHECK(VerifyRefusedAt(agent_file_only, artifact_root,
+                        "source.agent_config_sha256",
+                        "agent file without digest"));
+
+  SourceContract agent_digest_only = artifact_source;
+  agent_digest_only.agent_config_file.reset();
+  CHECK(VerifyRefusedAt(agent_digest_only, artifact_root,
+                        "source.agent_config_file",
+                        "agent digest without file"));
+
+  SourceContract no_checkpoint_digest = artifact_source;
+  no_checkpoint_digest.checkpoint_sha256.reset();
+  CHECK(VerifyRefusedAt(no_checkpoint_digest, artifact_root,
+                        "source.checkpoint_sha256",
+                        "missing checkpoint digest"));
+
+  SourceContract no_checkpoint_file = artifact_source;
+  no_checkpoint_file.checkpoint_file.reset();
+  CHECK(VerifyRefusedAt(no_checkpoint_file, artifact_root,
+                        "source.checkpoint_file", "missing checkpoint path"));
+
+  SourceContract no_environment_digest = artifact_source;
+  no_environment_digest.env_config_sha256.reset();
+  CHECK(VerifyRefusedAt(no_environment_digest, artifact_root,
+                        "source.env_config_sha256",
+                        "missing environment digest"));
+
+  SourceContract no_training_repo = artifact_source;
+  no_training_repo.training_repo.reset();
+  CHECK(VerifyRefusedAt(no_training_repo, artifact_root, "source.training_repo",
+                        "missing training repository"));
+
+  SourceContract no_training_commit = artifact_source;
+  no_training_commit.training_commit.reset();
+  CHECK(VerifyRefusedAt(no_training_commit, artifact_root,
+                        "source.training_commit", "missing training commit"));
+
+  SourceContract short_training_commit = artifact_source;
+  short_training_commit.training_commit = "deadbeef";
+  CHECK(VerifyRefusedAt(short_training_commit, artifact_root,
+                        "source.training_commit", "short training commit"));
+
+  // Missing and empty files are refused by the field that names the file.
+  CHECK(std::filesystem::remove(checkpoint_path));
+  CHECK(VerifyRefusedAt(artifact_source, artifact_root,
+                        "source.checkpoint_file", "missing checkpoint file"));
+  CHECK(WriteFile(checkpoint_path, checkpoint_content));
+
+  CHECK(WriteFile(checkpoint_path, ""));
+  CHECK(VerifyRefusedAt(artifact_source, artifact_root,
+                        "source.checkpoint_file", "empty checkpoint file"));
+  CHECK(WriteFile(checkpoint_path, checkpoint_content));
+
+  CHECK(std::filesystem::remove(env_path));
+  CHECK(VerifyRefusedAt(artifact_source, artifact_root,
+                        "source.env_config_file", "missing environment file"));
+  CHECK(WriteFile(env_path, env_content));
+
+  CHECK(std::filesystem::remove(agent_path));
+  CHECK(VerifyRefusedAt(artifact_source, artifact_root,
+                        "source.agent_config_file", "missing agent file"));
+  CHECK(WriteFile(agent_path, agent_content));
+
+  // A digest mismatch is attributed to the digest field, never to the file.
+  CHECK(WriteFile(checkpoint_path, checkpoint_content + "changed"));
+  CHECK(VerifyRefusedAt(artifact_source, artifact_root,
+                        "source.checkpoint_sha256",
+                        "checkpoint digest mismatch"));
+  CHECK(WriteFile(checkpoint_path, checkpoint_content));
+
+  CHECK(WriteFile(env_path, env_content + "changed"));
+  CHECK(VerifyRefusedAt(artifact_source, artifact_root,
+                        "source.env_config_sha256",
+                        "environment digest mismatch"));
+  CHECK(WriteFile(env_path, env_content));
+
+  CHECK(WriteFile(agent_path, agent_content + "changed"));
+  CHECK(VerifyRefusedAt(artifact_source, artifact_root,
+                        "source.agent_config_sha256", "agent digest mismatch"));
+  CHECK(WriteFile(agent_path, agent_content));
+
+  // A path that lexically escapes the run directory is refused before any file
+  // is opened, whether it climbs with `..` or is absolute.
+  SourceContract escaping = artifact_source;
+  escaping.checkpoint_file = "../escape.pt";
+  CHECK(VerifyRefusedAt(escaping, artifact_root, "source.checkpoint_file",
+                        "parent path escape"));
+
+  SourceContract nested_escape = artifact_source;
+  nested_escape.checkpoint_file = "params/../../escape.pt";
+  CHECK(VerifyRefusedAt(nested_escape, artifact_root, "source.checkpoint_file",
+                        "nested path escape"));
+
+  SourceContract absolute = artifact_source;
+  absolute.checkpoint_file = checkpoint_path.string();
+  CHECK(VerifyRefusedAt(absolute, artifact_root, "source.checkpoint_file",
+                        "absolute artifact path"));
+
+  // A path whose terminal component is `/` or `/.` names a directory as
+  // written. It is refused lexically instead of being normalized into the
+  // file it happens to contain.
+  const auto suffix_refused = [&](const std::string &path,
+                                  const std::string &note) {
+    SourceContract suffix = artifact_source;
+    suffix.checkpoint_file = path;
+    return VerifyRefusedMessage(suffix, artifact_root, "source.checkpoint_file",
+                                "must not end with", note);
+  };
+  CHECK(suffix_refused("model_2999.pt/", "trailing slash"));
+  CHECK(suffix_refused("model_2999.pt/.", "trailing slash dot"));
+  CHECK(suffix_refused(".", "current directory"));
+  CHECK(suffix_refused("./", "current directory slash"));
+  CHECK(suffix_refused("params/env.yaml/.", "nested trailing slash dot"));
+
+  SourceContract internal_current = artifact_source;
+  internal_current.checkpoint_file = "./model_2999.pt";
+  CHECK(VerifyAccepted(internal_current, artifact_root,
+                       "leading current-directory component"));
+
+  // An intermediate directory symbolic link is refused by RESOLVE_NO_SYMLINKS,
+  // even when its target is outside the run directory.
+  SourceContract directory_escape = artifact_source;
+  directory_escape.checkpoint_file = "escaped/checkpoint.pt";
+  std::error_code directory_error;
+  std::filesystem::create_directory_symlink(
+      std::filesystem::temp_directory_path(), artifact_root / "escaped",
+      directory_error);
+  CHECK(!directory_error);
+  CHECK(VerifyRefusedAt(directory_escape, artifact_root,
+                        "source.checkpoint_file",
+                        "symlinked directory escape"));
+  CHECK(std::filesystem::remove(artifact_root / "escaped"));
+
+  // A symbolic link is refused even when it points at a regular file inside the
+  // run directory, and even when the link would resolve outside it.
+  CHECK(std::filesystem::remove(checkpoint_path));
+  std::error_code link_error;
+  std::filesystem::create_symlink(env_path, checkpoint_path, link_error);
+  CHECK(!link_error);
+  CHECK(std::filesystem::is_symlink(checkpoint_path));
+  CHECK(VerifyRefusedAt(artifact_source, artifact_root,
+                        "source.checkpoint_file",
+                        "symlink inside run directory"));
+  CHECK(std::filesystem::remove(checkpoint_path));
+  CHECK(WriteFile(checkpoint_path, checkpoint_content));
+
+  // A FIFO is not a regular file; O_NONBLOCK keeps the refusal from waiting for
+  // a writer.
+  CHECK(std::filesystem::remove(checkpoint_path));
+  CHECK(::mkfifo(checkpoint_path.c_str(), 0600) == 0);
+  CHECK(VerifyRefusedAt(artifact_source, artifact_root,
+                        "source.checkpoint_file", "FIFO artifact"));
+  CHECK(std::filesystem::remove(checkpoint_path));
+  CHECK(WriteFile(checkpoint_path, checkpoint_content));
+
+  CHECK(VerifyAccepted(artifact_source, artifact_root,
+                       "artifacts restored after refusals"));
 
   const JointMapping two_axis_mapping =
       irmv::policy::BuildJointMapping(two_axis, kRobotTwo);

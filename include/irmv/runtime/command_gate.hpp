@@ -63,10 +63,34 @@ class CommandGate {
   void Authorize(protocol::Id runtime_id, protocol::Id session_id,
                  protocol::Id producer_id, protocol::Sequence epoch);
 
+  // Marks the start of one Tick's command batch. The runtime calls this once
+  // per tick before accepting that tick's commands. It discards the per-tick
+  // slew snapshot so the first bounded packet snapshots the committed target
+  // and the interval since that target was accepted; later packets of the same
+  // tick reuse that immutable snapshot. It allocates nothing and does no work
+  // when the slew bound is disabled.
+  void BeginCommandBatch();
+
   // Classifies one received packet. Only an Accepted packet refreshes the
-  // command deadline and the stored source generation time.
+  // command deadline, the stored source generation time and the in-session
+  // slew reference.
+  //
+  // `slew_feedback` is the measured state of the tick evaluating the packet. A
+  // configured in-session slew bound compares every packet of one tick against
+  // the same committed target and the runtime-clock interval since that target
+  // was accepted, and needs the same measured state for both command torques.
+  // The caller starts that tick with BeginCommandBatch(); a distinct tick is a
+  // distinct batch even if it carries the same clock stamp.
+  // Several packets of a tick that each stay inside that budget are accepted,
+  // so the last one wins without their changes accumulating. The first frame
+  // of an authorization is not slew-bounded: entry continuity judges it
+  // against the measured state and the output it replaces; further frames of
+  // that same tick are bounded against it with a zero interval. The pointer
+  // may be null while the bound is disabled or no target exists; a bound that
+  // cannot be evaluated refuses the packet instead of being skipped.
   GateResult Accept(const Received<protocol::JointCommand> &packet,
-                    protocol::TimeUs now_us);
+                    protocol::TimeUs now_us,
+                    const protocol::FeedbackSnapshot *slew_feedback = nullptr);
 
   // Deadline of the accepted target, checked in this order: no authorization or
   // no accepted target reports None, the command timeout takes precedence over
@@ -132,6 +156,21 @@ class CommandGate {
   protocol::Sequence last_command_seq_{0};
   protocol::TimeUs last_valid_rx_us_{0};
   protocol::TimeUs source_generation_us_{0};
+  // Runtime tick time of the last accepted target. The in-session slew bound
+  // measures from this stamp, never from the transport receive stamp, so a
+  // backlogged packet cannot buy extra motion budget. Cleared with the target.
+  protocol::TimeUs last_accept_us_{0};
+
+  // Immutable per-tick slew reference. BeginCommandBatch invalidates it; the
+  // first packet of the tick that reaches the bound snapshots the committed
+  // target and its torque, and every later packet of that tick reuses it. The
+  // arrays are bounded by kMaxJoints and allocated only with the object; a
+  // disabled configuration never fills them.
+  bool slew_batch_valid_{false};
+  protocol::TimeUs slew_batch_base_us_{0};
+  configuration::JointArray slew_base_position_{};
+  configuration::JointArray slew_base_velocity_{};
+  configuration::JointArray slew_base_torque_{};
 };
 
 }  // namespace irmv::runtime

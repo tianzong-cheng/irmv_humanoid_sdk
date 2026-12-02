@@ -12,10 +12,12 @@ namespace {
 
 using irmv::configuration::LoadConfig;
 using irmv::configuration::RuntimeConfig;
+using irmv::protocol::FeedbackSnapshot;
 using irmv::protocol::Id;
 using irmv::protocol::JointCommand;
 using irmv::protocol::kProtocolVersion;
 using irmv::protocol::RejectReason;
+using irmv::protocol::Sequence;
 using irmv::protocol::StopReason;
 using irmv::protocol::TimeUs;
 using irmv::runtime::CommandGate;
@@ -95,6 +97,36 @@ int CheckRejectedOwnerFrame(const RuntimeConfig &config, const Id &runtime,
   CHECK(gate.Accept({retry, 70'000}, 70'000).accepted());
   CHECK(gate.last_valid_command_rx_us() == 70'000);
   return 0;
+}
+
+// Arms the optional in-session slew bound with the same rate on every joint.
+RuntimeConfig SlewConfig(RuntimeConfig config, double position_rate,
+                         double velocity_rate, double torque_rate) {
+  config.command_slew_limits.enabled = true;
+  for (std::size_t index = 0; index < config.joint_count(); ++index) {
+    config.command_slew_limits.position_rate[index] = position_rate;
+    config.command_slew_limits.velocity_rate[index] = velocity_rate;
+    config.command_slew_limits.torque_rate[index] = torque_rate;
+  }
+  return config;
+}
+
+// The measured state the command-induced torque expression is evaluated at.
+FeedbackSnapshot FeedbackFor(const RuntimeConfig &config, double q, double dq) {
+  FeedbackSnapshot feedback;
+  feedback.count = static_cast<std::uint32_t>(config.joint_count());
+  feedback.joints[0].q = q;
+  feedback.joints[0].dq = dq;
+  return feedback;
+}
+
+// Publishes one fresh source-state record for the runtime tick and points the
+// command at it, so the slew decision is never pre-empted by source staleness.
+void StampSource(CommandGate &gate, JointCommand &command, TimeUs now_us,
+                 Sequence *source_seq) {
+  ++*source_seq;
+  gate.RecordState(*source_seq, now_us > 1'000 ? now_us - 1'000 : 0);
+  command.source_state_seq = *source_seq;
 }
 
 }  // namespace
@@ -662,6 +694,358 @@ int main() {
     CHECK(dropped.decision == GateDecision::Ignored);
     CHECK(dropped.reason == RejectReason::StaleSource);
     CHECK(gate.current_target().command_seq == 1);
+  }
+
+  // ---- in-session slew: first frame, position boundary, no refresh ----
+  {
+    const RuntimeConfig slew = SlewConfig(config, 1.0, 1.0, 1'000.0);
+    const FeedbackSnapshot feedback = FeedbackFor(slew, 0.0, 0.0);
+    constexpr TimeUs kBase = 10'000'000;
+    CommandGate gate(slew);
+    Sequence source_seq = 10;
+    gate.Authorize(runtime, session, producer, 1);
+
+    // The first frame of the authorization is judged by entry continuity, not
+    // by the in-session bound, even though it is far from the measured state.
+    JointCommand first = CommandFor(slew);
+    first.command_seq = 1;
+    first.joints.q[0] = 2.0;
+    StampSource(gate, first, kBase, &source_seq);
+    CHECK(gate.Accept({first, kBase}, kBase, &feedback).accepted());
+
+    // 0.25 rad in 249999 us is one microsecond short of a 1 rad/s budget.
+    gate.BeginCommandBatch();
+    JointCommand too_soon = first;
+    too_soon.command_seq = 2;
+    too_soon.joints.q[0] = 1.75;
+    StampSource(gate, too_soon, kBase + 249'999, &source_seq);
+    const GateResult early =
+        gate.Accept({too_soon, kBase + 249'999}, kBase + 249'999, &feedback);
+    CHECK(early.decision == GateDecision::InvalidOwnerCommand);
+    CHECK(early.reason == RejectReason::InvalidCommand);
+    CHECK(gate.current_target().command_seq == 1);
+    CHECK(gate.last_valid_command_rx_us() == kBase);
+
+    // Exactly at the boundary the same sequence is still usable, because the
+    // rejected frame advanced neither the sequence nor the slew reference.
+    gate.BeginCommandBatch();
+    JointCommand boundary = too_soon;
+    StampSource(gate, boundary, kBase + 250'000, &source_seq);
+    CHECK(gate.Accept({boundary, kBase + 250'000}, kBase + 250'000, &feedback)
+              .accepted());
+    CHECK(gate.current_target().joints.q[0] == 1.75);
+
+    // A refused target cannot refresh the command deadline or move the target.
+    JointCommand over = boundary;
+    over.command_seq = 3;
+    over.joints.q[0] = 1.50;
+    StampSource(gate, over, kBase + 250'000, &source_seq);
+    const GateResult refused =
+        gate.Accept({over, kBase + 900'000}, kBase + 250'000, &feedback);
+    CHECK(refused.reason == RejectReason::InvalidCommand);
+    CHECK(gate.current_target().command_seq == 2);
+    CHECK(gate.current_target().joints.q[0] == 1.75);
+    CHECK(gate.last_valid_command_rx_us() == kBase + 250'000);
+    CHECK(gate.ExpireReason(kBase + 250'000 + kCommandTimeoutUs) ==
+          StopReason::None);
+    CHECK(gate.ExpireReason(kBase + 250'001 + kCommandTimeoutUs) ==
+          StopReason::CommandTimeout);
+
+    // The reference is still 1.75 at the later acceptance time, so an equal
+    // target is accepted with zero elapsed runtime time.
+    JointCommand repeat = over;
+    repeat.joints.q[0] = 1.75;
+    StampSource(gate, repeat, kBase + 250'000, &source_seq);
+    CHECK(gate.Accept({repeat, kBase + 250'001}, kBase + 250'000, &feedback)
+              .accepted());
+    CHECK(gate.current_target().command_seq == 3);
+  }
+
+  // ---- velocity rate, multiple commands in one tick, time boundary ----
+  {
+    const RuntimeConfig slew = SlewConfig(config, 1'000.0, 1.0, 1'000.0);
+    const FeedbackSnapshot feedback = FeedbackFor(slew, 0.0, 0.0);
+    constexpr TimeUs kBase = 20'000'000;
+    CommandGate gate(slew);
+    Sequence source_seq = 20;
+    gate.Authorize(runtime, session, producer, 1);
+
+    JointCommand first = CommandFor(slew);
+    first.command_seq = 1;
+    StampSource(gate, first, kBase, &source_seq);
+    CHECK(gate.Accept({first, kBase}, kBase, &feedback).accepted());
+
+    // 0.1 s of budget is 0.1 rad/s of target-velocity change.
+    const TimeUs tick = kBase + 100'000;
+    gate.BeginCommandBatch();
+    JointCommand accepted = first;
+    accepted.command_seq = 2;
+    accepted.joints.dq[0] = 0.05;
+    StampSource(gate, accepted, tick, &source_seq);
+    CHECK(gate.Accept({accepted, tick}, tick, &feedback).accepted());
+
+    // A second non-identical command in the same tick is compared with the
+    // same committed baseline and budget, so it is accepted and the last
+    // in-budget update wins.
+    JointCommand batched = accepted;
+    batched.command_seq = 3;
+    batched.joints.dq[0] = 0.10;
+    StampSource(gate, batched, tick, &source_seq);
+    CHECK(gate.Accept({batched, tick}, tick, &feedback).accepted());
+    CHECK(gate.current_target().command_seq == 3);
+    CHECK(gate.current_target().joints.dq[0] == 0.10);
+
+    // The batch cannot chain beyond that one budget: 0.1001 rad/s is outside
+    // the 0.1 rad/s interval measured from the committed baseline.
+    JointCommand beyond = batched;
+    beyond.command_seq = 4;
+    beyond.joints.dq[0] = 0.1001;
+    StampSource(gate, beyond, tick, &source_seq);
+    const GateResult chained = gate.Accept({beyond, tick}, tick, &feedback);
+    CHECK(chained.decision == GateDecision::InvalidOwnerCommand);
+    CHECK(chained.reason == RejectReason::InvalidCommand);
+    CHECK(gate.current_target().command_seq == 3);
+
+    // Repeating the last accepted target in the same tick is harmless.
+    JointCommand repeat = batched;
+    repeat.command_seq = 4;
+    StampSource(gate, repeat, tick, &source_seq);
+    CHECK(gate.Accept({repeat, tick}, tick, &feedback).accepted());
+    CHECK(gate.current_target().command_seq == 4);
+
+    // The next tick measures from the last accepted target: 0.05 rad/s more
+    // needs exactly 50000 us, and one microsecond less is refused.
+    gate.BeginCommandBatch();
+    JointCommand premature = repeat;
+    premature.command_seq = 5;
+    premature.joints.dq[0] = 0.15;
+    StampSource(gate, premature, tick + 49'999, &source_seq);
+    CHECK(gate.Accept({premature, tick + 49'999}, tick + 49'999, &feedback)
+              .reason == RejectReason::InvalidCommand);
+    CHECK(gate.current_target().command_seq == 4);
+
+    gate.BeginCommandBatch();
+    JointCommand exact = premature;
+    StampSource(gate, exact, tick + 50'000, &source_seq);
+    CHECK(gate.Accept({exact, tick + 50'000}, tick + 50'000, &feedback)
+              .accepted());
+    CHECK(gate.current_target().joints.dq[0] == 0.15);
+  }
+
+  // ---- torque rate catches gain-only and combined target/gain changes ----
+  {
+    const RuntimeConfig slew = SlewConfig(config, 1'000.0, 1'000.0, 2.0);
+    const FeedbackSnapshot feedback = FeedbackFor(slew, 0.0, 0.0);
+    constexpr TimeUs kBase = 30'000'000;
+    CommandGate gate(slew);
+    Sequence source_seq = 30;
+    gate.Authorize(runtime, session, producer, 1);
+
+    JointCommand first = CommandFor(slew);
+    first.command_seq = 1;
+    first.joints.q[0] = 0.1;
+    StampSource(gate, first, kBase, &source_seq);
+    CHECK(gate.Accept({first, kBase}, kBase, &feedback).accepted());
+
+    // 0.5 s of budget is 1.0 Nm of command-torque change. A gain-only change
+    // with the same position target produces exactly that and is accepted.
+    const TimeUs tick = kBase + 500'000;
+    gate.BeginCommandBatch();
+    JointCommand gain = first;
+    gain.command_seq = 2;
+    gain.joints.kp[0] = 10.0;
+    StampSource(gate, gain, tick, &source_seq);
+    CHECK(gate.Accept({gain, tick}, tick, &feedback).accepted());
+    CHECK(gate.current_target().joints.q[0] == 0.1);
+
+    // A further gain-only change at the same tick exceeds the immutable batch
+    // budget: the position and velocity targets are unchanged, so only the
+    // torque expression can catch it.
+    JointCommand gain_only = gain;
+    gain_only.command_seq = 3;
+    gain_only.joints.kp[0] = 11.0;
+    StampSource(gate, gain_only, tick, &source_seq);
+    CHECK(gate.Accept({gain_only, tick}, tick, &feedback).reason ==
+          RejectReason::InvalidCommand);
+    CHECK(gate.current_target().command_seq == 2);
+
+    // A position target change combined with the gain change is also refused
+    // because the combined step exceeds the batch budget even though the
+    // position rate alone would allow it.
+    JointCommand combined = gain;
+    combined.command_seq = 3;
+    combined.joints.q[0] = 0.15;
+    StampSource(gate, combined, tick, &source_seq);
+    CHECK(gate.Accept({combined, tick}, tick, &feedback).reason ==
+          RejectReason::InvalidCommand);
+    CHECK(gate.current_target().command_seq == 2);
+
+    // The feed-forward term is part of the same expression: 1.0 Nm more over
+    // the next 0.5 s is exactly at the boundary.
+    gate.BeginCommandBatch();
+    JointCommand torque = gain;
+    torque.command_seq = 4;
+    torque.joints.tau_ff[0] = 1.0;
+    StampSource(gate, torque, tick + 500'000, &source_seq);
+    CHECK(gate.Accept({torque, tick + 500'000}, tick + 500'000, &feedback)
+              .accepted());
+    CHECK(gate.current_target().joints.tau_ff[0] == 1.0);
+  }
+
+  // ---- reauthorization starts a new slew reference ----
+  {
+    const RuntimeConfig slew = SlewConfig(config, 1.0, 1'000.0, 1'000.0);
+    const FeedbackSnapshot feedback = FeedbackFor(slew, 0.5, 0.0);
+    constexpr TimeUs kBase = 40'000'000;
+    CommandGate gate(slew);
+    Sequence source_seq = 40;
+    gate.Authorize(runtime, session, producer, 1);
+
+    JointCommand first = CommandFor(slew);
+    first.command_seq = 1;
+    StampSource(gate, first, kBase, &source_seq);
+    CHECK(gate.Accept({first, kBase}, kBase, &feedback).accepted());
+    gate.BeginCommandBatch();
+    JointCommand bounded = first;
+    bounded.command_seq = 2;
+    bounded.joints.q[0] = 0.25;
+    StampSource(gate, bounded, kBase + 250'000, &source_seq);
+    CHECK(gate.Accept({bounded, kBase + 250'000}, kBase + 250'000, &feedback)
+              .accepted());
+
+    // A new epoch has no accepted target of its own: its first frame is the
+    // entry frame, so the old target and elapsed time cannot bound it.
+    gate.Authorize(runtime, session, producer, 2);
+    JointCommand reauthorized = CommandFor(slew);
+    reauthorized.epoch = 2;
+    reauthorized.command_seq = 1;
+    reauthorized.joints.q[0] = 2.0;
+    StampSource(gate, reauthorized, kBase + 260'000, &source_seq);
+    CHECK(
+        gate.Accept({reauthorized, kBase + 260'000}, kBase + 260'000, &feedback)
+            .accepted());
+    CHECK(gate.current_target().epoch == 2);
+    CHECK(gate.current_target().joints.q[0] == 2.0);
+
+    JointCommand after = reauthorized;
+    after.command_seq = 2;
+    after.joints.q[0] = 1.5;
+    StampSource(gate, after, kBase + 260'000, &source_seq);
+    CHECK(gate.Accept({after, kBase + 260'000}, kBase + 260'000, &feedback)
+              .reason == RejectReason::InvalidCommand);
+    CHECK(gate.current_target().joints.q[0] == 2.0);
+  }
+
+  // ---- an enabled bound refuses when it cannot be evaluated ----
+  {
+    const RuntimeConfig slew = SlewConfig(config, 1.0, 1.0, 1'000.0);
+    const FeedbackSnapshot feedback = FeedbackFor(slew, 0.0, 0.0);
+    CommandGate gate(slew);
+    Sequence source_seq = 50;
+    gate.Authorize(runtime, session, producer, 1);
+
+    JointCommand first = CommandFor(slew);
+    first.command_seq = 1;
+    StampSource(gate, first, 50'000'000, &source_seq);
+    CHECK(gate.Accept({first, 50'000'000}, 50'000'000, &feedback).accepted());
+
+    gate.BeginCommandBatch();
+    JointCommand next = first;
+    next.command_seq = 2;
+    next.joints.q[0] = 0.1;
+    StampSource(gate, next, 50'100'000, &source_seq);
+    // No measured state: the bound is not skipped, the frame is refused.
+    CHECK(gate.Accept({next, 50'100'000}, 50'100'000).reason ==
+          RejectReason::InvalidCommand);
+    CHECK(gate.current_target().command_seq == 1);
+    CHECK(gate.Accept({next, 50'100'000}, 50'100'000, &feedback).accepted());
+  }
+
+  // ---- explicit batch boundary with an unchanged clock stamp ----
+  {
+    const RuntimeConfig slew = SlewConfig(config, 1.0, 1.0, 10.0);
+    const FeedbackSnapshot feedback = FeedbackFor(slew, 0.0, 0.0);
+    constexpr TimeUs kBase = 60'000'000;
+    const TimeUs tick = kBase + 1'000'000;
+    CommandGate gate(slew);
+    Sequence source_seq = 70;
+    gate.Authorize(runtime, session, producer, 1);
+
+    // kp is non-zero, so a position target change also changes the command
+    // torque at this feedback.
+    JointCommand first = CommandFor(slew);
+    first.command_seq = 1;
+    first.joints.kp[0] = 1.0;
+    StampSource(gate, first, kBase, &source_seq);
+    CHECK(gate.Accept({first, kBase}, kBase, &feedback).accepted());
+
+    // One batch: two different in-budget updates are both accepted, and the
+    // last one wins at exactly the 1 rad budget of 1 s.
+    gate.BeginCommandBatch();
+    JointCommand partial = first;
+    partial.command_seq = 2;
+    partial.joints.q[0] = 0.5;
+    StampSource(gate, partial, tick, &source_seq);
+    CHECK(gate.Accept({partial, tick}, tick, &feedback).accepted());
+    JointCommand boundary = first;
+    boundary.command_seq = 3;
+    boundary.joints.q[0] = 1.0;
+    StampSource(gate, boundary, tick, &source_seq);
+    CHECK(gate.Accept({boundary, tick}, tick, &feedback).accepted());
+    CHECK(gate.current_target().command_seq == 3);
+    CHECK(gate.current_target().joints.q[0] == 1.0);
+
+    // A distinct tick carrying the same clock stamp starts a new batch with
+    // zero elapsed time. This change is inside the previous batch's budget
+    // (0.5 rad from its baseline) but not inside the new one from the accepted
+    // target, so it must not reuse the stale base or feedback torque.
+    gate.BeginCommandBatch();
+    JointCommand same_stamp = first;
+    same_stamp.command_seq = 4;
+    same_stamp.joints.q[0] = 0.5;
+    StampSource(gate, same_stamp, tick, &source_seq);
+    const GateResult stale_base =
+        gate.Accept({same_stamp, tick}, tick, &feedback);
+    CHECK(stale_base.decision == GateDecision::InvalidOwnerCommand);
+    CHECK(stale_base.reason == RejectReason::InvalidCommand);
+    CHECK(gate.current_target().command_seq == 3);
+    CHECK(gate.current_target().joints.q[0] == 1.0);
+    CHECK(gate.current_target().joints.kp[0] == 1.0);
+
+    // Within the new batch an identical target is still acceptable.
+    JointCommand identical = boundary;
+    identical.command_seq = 4;
+    StampSource(gate, identical, tick, &source_seq);
+    CHECK(gate.Accept({identical, tick}, tick, &feedback).accepted());
+    CHECK(gate.current_target().command_seq == 4);
+
+    // A further distinct tick at the same stamp must recompute the baseline
+    // torque with that tick's feedback. The command is unchanged, so it is
+    // accepted; reusing the previous batch's torque would falsely reject it.
+    gate.BeginCommandBatch();
+    const FeedbackSnapshot moved = FeedbackFor(slew, 0.1, 0.0);
+    JointCommand unchanged = boundary;
+    unchanged.command_seq = 5;
+    StampSource(gate, unchanged, tick, &source_seq);
+    CHECK(gate.Accept({unchanged, tick}, tick, &moved).accepted());
+    CHECK(gate.current_target().command_seq == 5);
+  }
+
+  // ---- without the optional section the gate applies no slew bound ----
+  {
+    CommandGate gate(config);
+    Sequence source_seq = 60;
+    gate.Authorize(runtime, session, producer, 1);
+    JointCommand first = CommandFor(config);
+    first.command_seq = 1;
+    first.joints.q[0] = 2.0;
+    StampSource(gate, first, 60'000'000, &source_seq);
+    CHECK(gate.Accept({first, 60'000'000}, 60'000'000).accepted());
+    JointCommand opposite = first;
+    opposite.command_seq = 2;
+    opposite.joints.q[0] = -2.0;
+    StampSource(gate, opposite, 60'000'000, &source_seq);
+    CHECK(gate.Accept({opposite, 60'000'000}, 60'000'000).accepted());
   }
 
   return 0;

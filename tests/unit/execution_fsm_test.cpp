@@ -1342,6 +1342,77 @@ int CheckOwnedInvalidCommandLatches() {
   return 0;
 }
 
+// Several owner commands in one tick are compared with one immutable slew
+// baseline: non-identical in-budget updates are accepted with the last one
+// winning, while a later change that would need a carried-over budget faults
+// the session before any violating target is held or written.
+int CheckCommandSlewBatchCannotBypass() {
+  RuntimeConfig config = RuntimeFixture::LoadFixtureConfig();
+  config.command_slew_limits.enabled = true;
+  for (std::size_t index = 0; index < config.joint_count(); ++index) {
+    config.command_slew_limits.position_rate[index] = 2.0;
+    config.command_slew_limits.velocity_rate[index] = 1'000.0;
+    config.command_slew_limits.torque_rate[index] = 1'000.0;
+  }
+  RuntimeFixture f(std::move(config));
+  f.BootToZeroTorque();
+  f.Acquire();
+  CHECK(f.Request(Operation::Damping).applied());
+  CHECK(f.StartTracking().applied());
+  f.SetCommandEnabled(false);
+  const Sequence epoch = f.state().epoch;
+  const JointCommand accepted = f.last_frame();
+
+  // Fifty milliseconds of runtime budget is 0.1 rad of position target, and
+  // stays inside the 100 ms command deadline of the target accepted at entry.
+  f.Advance(25 * f.ControlPeriodUs());
+
+  JointCommand first = accepted;
+  first.command_seq = accepted.command_seq + 1;
+  first.source_state_seq = f.state().state_seq;
+  first.joints.q[0] = accepted.joints.q[0] + 0.05;
+  f.QueueCommand(first);
+
+  // Both are inside the same 0.1 rad budget measured from the entry target,
+  // so the second is accepted and becomes the target of the tick.
+  JointCommand second = first;
+  second.command_seq = first.command_seq + 1;
+  second.joints.q[0] = accepted.joints.q[0] + 0.09;
+  f.QueueCommand(second);
+  f.Step();
+
+  CHECK(f.state().execution_state == kTracking);
+  CHECK(f.fsm().has_target());
+  CHECK(f.fsm().current_target().command_seq == second.command_seq);
+  CHECK(f.fsm().current_target().joints.q[0] == second.joints.q[0]);
+  CHECK(f.state().last_applied_command_seq == second.command_seq);
+
+  // A distinct Tick carrying the same clock stamp starts a new batch with zero
+  // elapsed time. This target is inside the previous batch's budget (0.05 rad
+  // from the entry target) but not inside the new one from the accepted target
+  // (0.04 rad backwards at zero interval), so it must not reuse the stale
+  // baseline or feedback torque.
+  JointCommand same_stamp = first;
+  same_stamp.command_seq = second.command_seq + 1;
+  same_stamp.source_state_seq = f.state().state_seq;
+  f.QueueCommand(same_stamp);
+  f.Step();
+
+  CHECK(f.state().execution_state == kFault);
+  const RuntimeEvent *latched =
+      FindEvent(f.last_tick(), EventCode::FaultLatched);
+  CHECK(latched != nullptr);
+  CHECK(latched->fault_reason == FaultReason::CommandInvalid);
+  // The violating target is never held or commanded: the fault revokes the
+  // motion context and the healthy feedback keeps damping output.
+  CHECK(!f.fsm().has_target());
+  CHECK(f.state().producer_id == irmv::protocol::kNoId);
+  CHECK(f.state().epoch == epoch);
+  CHECK(f.state().output_action == kActionDamping);
+  CHECK(f.last_tick().output.torque[0] == kDampingTorque0);
+  return 0;
+}
+
 int CheckBoundedResultCapacity() {
   RuntimeFixture f;
   f.BootToZeroTorque();
@@ -3310,6 +3381,7 @@ int main() {
   CHECK(CheckEpochWatermarkExhaustion() == 0);
   CHECK(CheckStateRulesAndPublication() == 0);
   CHECK(CheckOwnedInvalidCommandLatches() == 0);
+  CHECK(CheckCommandSlewBatchCannotBypass() == 0);
   CHECK(CheckBoundedResultCapacity() == 0);
   CHECK(CheckSameTickDuplicateIsConfirmedOnce() == 0);
   CHECK(CheckTrackingSupersededByCommandFault() == 0);

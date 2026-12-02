@@ -297,6 +297,8 @@ int main() {
   CHECK(config.continuity.position_delta[0] == 0.1);
   CHECK(config.continuity.velocity_delta[1] == 0.5);
   CHECK(config.continuity.torque_delta[0] == 5.0);
+  // In-session slew bounds are opt-in: the shipped configuration has none.
+  CHECK(!config.command_slew_limits.enabled);
   CHECK(config.state_window_capacity == 1024);
   CHECK(config.telemetry.level == LogLevel::Info);
   CHECK(config.telemetry.directory == "logs");
@@ -362,6 +364,23 @@ int main() {
   CHECK(ThrowsAt(
       ReplaceOnce(ValidConfig(), "\"level\": \"INFO\"", "\"level\": \"info\""),
       "telemetry.level"));
+
+  // In-session slew limits are optional and keyed by joint. An explicit
+  // section enables them, joins the configuration identity, and must carry
+  // all three complete maps; absence is the documented disabled state.
+  const std::string with_slew = ReplaceOnce(
+      ValidConfig(), "\"timeouts\": {",
+      R"("command_slew_limits": {"position_rate": {"test_left": 1.5, "test_right": 2.5}, "velocity_rate": {"test_left": 3.5, "test_right": 4.5}, "torque_rate": {"test_left": 5.5, "test_right": 6.5}}, "timeouts": {)");
+  const TemporaryConfig slew_file(with_slew);
+  const auto slew_config = LoadConfig(slew_file.path());
+  CHECK(slew_config.command_slew_limits.enabled);
+  CHECK(slew_config.command_slew_limits.position_rate[0] == 1.5);
+  CHECK(slew_config.command_slew_limits.position_rate[1] == 2.5);
+  CHECK(slew_config.command_slew_limits.velocity_rate[0] == 3.5);
+  CHECK(slew_config.command_slew_limits.velocity_rate[1] == 4.5);
+  CHECK(slew_config.command_slew_limits.torque_rate[0] == 5.5);
+  CHECK(slew_config.command_slew_limits.torque_rate[1] == 6.5);
+  CHECK(slew_config.config_id != config.config_id);
 
   CHECK(config.dds.domain == 1);
   CHECK(config.dds.interface == "lo");
@@ -533,6 +552,37 @@ int main() {
                              "\"tau_ff\": {\"test_left\": 21, "
                              "\"test_right\": 20}"),
                  "runtime.safety.command_limits.tau_ff.test_left"));
+  // The optional slew section is all-or-nothing, names only configured joints,
+  // and never accepts zero, null or an unknown key as a rate.
+  CHECK(ThrowsAt(ReplaceOnce(with_slew,
+                             "\"velocity_rate\": {\"test_left\": 3.5, "
+                             "\"test_right\": 4.5}, ",
+                             ""),
+                 "runtime.safety.command_slew_limits.velocity_rate"));
+  CHECK(
+      ThrowsAt(ReplaceOnce(with_slew,
+                           "\"position_rate\": {\"test_left\": 1.5, "
+                           "\"test_right\": 2.5}",
+                           "\"position_rate\": {\"test_left\": 1.5, "
+                           "\"test_right\": 2.5, \"test_extra\": 3.5}"),
+               "runtime.safety.command_slew_limits.position_rate.test_extra"));
+  // A misspelled section name is rejected instead of silently disabling the
+  // bound, both for the optional section and an existing required one.
+  CHECK(ThrowsAt(ReplaceOnce(with_slew, "\"command_slew_limits\":",
+                             "\"command_slew_limit\":"),
+                 "runtime.safety.command_slew_limit"));
+  CHECK(ThrowsAt(ReplaceOnce(ValidConfig(), "\"target_velocity_limits\":",
+                             "\"target_velocity_limit\":"),
+                 "runtime.safety.target_velocity_limit"));
+  CHECK(ThrowsAt(
+      ReplaceOnce(with_slew, "\"test_left\": 1.5", "\"test_left\": null"),
+      "runtime.safety.command_slew_limits.position_rate.test_left"));
+  CHECK(ThrowsAt(
+      ReplaceOnce(with_slew, "\"test_left\": 1.5", "\"test_left\": 0.0"),
+      "runtime.safety.command_slew_limits.position_rate.test_left"));
+  CHECK(ThrowsAt(
+      ReplaceOnce(with_slew, "\"torque_rate\": {", "\"tau_ff_rate\": {"),
+      "runtime.safety.command_slew_limits.tau_ff_rate"));
   CHECK(ThrowsAt(ReplaceOnce(ValidConfig(), "\"deadline_us\": 2000000",
                              "\"deadline_us\": 1100000"),
                  "runtime.boot.deadline_us"));

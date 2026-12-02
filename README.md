@@ -69,7 +69,8 @@ are rejected before starting the SDK. In simulation, `x` leaves the
 application while Ctrl-C requests whole-experiment shutdown. The Real runtime
 requires an explicit `--arm-real`, also accepted by
 the installed launcher. It permits drive writes; it is not hardware approval.
-Use only a bench-approved deployment configuration and complete the
+Use the [isolated Real deployment](packaging/README.md#real-motion) with a
+bench-approved configuration and complete the
 [physical release gates](docs/bench-acceptance.md#before-permitting-real-writes).
 The installed launcher also forwards `--locomotion-source
 none|local|external` to the application and `--stop-all` to the selected

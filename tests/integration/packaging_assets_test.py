@@ -40,9 +40,41 @@ def full_dir(prefix: Path, directory: str) -> Path:
     return path if path.is_absolute() else prefix / path
 
 
+def logical_lines(text: str) -> list[str]:
+    """Join systemd continuations before parsing.
+
+    A trailing backslash is replaced by a space and the following physical
+    line is appended; comment-only and empty lines inside a continuation are
+    ignored. This keeps a wrapped directive from disappearing or being read as
+    two different settings.
+    """
+    lines = []
+    pending = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if pending is None:
+            if not line or line.startswith(("#", ";")):
+                continue
+            if line.endswith("\\"):
+                pending = line[:-1] + " "
+                continue
+            lines.append(line)
+            continue
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.endswith("\\"):
+            pending += line[:-1] + " "
+            continue
+        lines.append(pending + line)
+        pending = None
+    if pending is not None:
+        lines.append(pending)
+    return lines
+
+
 def parse_unit(text: str) -> dict:
     values = {}
-    for raw in text.splitlines():
+    for raw in logical_lines(text):
         line = raw.strip()
         if not line or line.startswith("#") or line.startswith("["):
             continue
@@ -50,6 +82,25 @@ def parse_unit(text: str) -> dict:
         if separator:
             values.setdefault(key.strip(), []).append(value.strip())
     return values
+
+
+def parse_sections(text: str) -> dict:
+    sections = {}
+    section = None
+    for raw in logical_lines(text):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1]
+            sections.setdefault(section, {})
+            continue
+        if section is None:
+            continue
+        key, separator, value = line.partition("=")
+        if separator:
+            sections[section].setdefault(key.strip(), []).append(value.strip())
+    return sections
 
 
 def render(
@@ -89,6 +140,7 @@ def render(
 
 def check_unit_contract(text: str, label: str) -> bool:
     values = parse_unit(text)
+    sections = parse_sections(text)
     exec_start = values.get("ExecStart", [""])[0]
     ok = True
     ok &= check(exec_start != "", f"{label}: the unit has no ExecStart line")
@@ -124,10 +176,27 @@ def check_unit_contract(text: str, label: str) -> bool:
         "--stop-all" in exec_start,
         f"{label}: the unit must stop the runtime with the application",
     )
+    ok &= check(
+        "--require-network-namespace /run/netns/irmv-dds" in exec_start,
+        f"{label}: the launcher must verify the inherited network namespace",
+    )
     ok &= check("User=irmv" in text, f"{label}: the unit must run as the service user")
     ok &= check(
         "ReadWritePaths=/run/lock/irmv" in text,
         f"{label}: the lease directory must stay writable",
+    )
+    ok &= check(
+        sections.get("Service", {}).get("NetworkNamespacePath")
+        == ["/run/netns/irmv-dds"],
+        f"{label}: [Service] must use the provisioned DDS namespace",
+    )
+    ok &= check(
+        sections.get("Unit", {}).get("AssertPathExists") == ["/run/netns/irmv-dds"],
+        f"{label}: [Unit] must assert the provisioned DDS namespace",
+    )
+    ok &= check(
+        "PrivateNetwork" not in values,
+        f"{label}: isolation must use the explicit namespace path, not PrivateNetwork",
     )
     return ok
 
@@ -148,7 +217,9 @@ def check_rendered(source: Path, cmake: str, temporary: Path) -> bool:
     ok &= check(
         values.get("ExecStart")
         == [
-            f"{prefix / bindir}/irmv-sdk --config {prefix / sysconfdir}/irmv/run.json --stop-all"
+            f"{prefix / bindir}/irmv-sdk "
+            f"--config {prefix / sysconfdir}/irmv/run.json --stop-all "
+            "--require-network-namespace /run/netns/irmv-dds"
         ],
         "the unit ExecStart does not name the install prefix it was rendered for",
     )
@@ -301,7 +372,8 @@ def check_installed(
         values.get("ExecStart")
         == [
             f"{full_dir(prefix, bindir)}/irmv-sdk "
-            f"--config {full_dir(prefix, sysconfdir)}/irmv/run.json --stop-all"
+            f"--config {full_dir(prefix, sysconfdir)}/irmv/run.json --stop-all "
+            "--require-network-namespace /run/netns/irmv-dds"
         ],
         "the installed unit does not name the installed prefix and config",
     )

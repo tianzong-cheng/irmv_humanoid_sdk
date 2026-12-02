@@ -702,9 +702,17 @@ int RunApplication(const ApplicationOptions &options,
       model = policy::OnnxModel::Load(config.policy.model_path,
                                       config.joint_names());
       if (config.runtime.deployment == "real") {
-        // A Real run needs the artifact's provenance before it may command
-        // hardware; a Fake/Sim run exercises the same model without it.
-        policy::RequireRealPolicyProvenance(model->contract().source);
+        // A Real run must prove the training inputs it claims before it may
+        // command hardware: the checkpoint and environment configuration (and
+        // the agent configuration when claimed) are regular files in the
+        // directory of the run file passed with --config, and their streamed
+        // SHA-256 must match the metadata. A Fake/Sim/external run does not
+        // consult this gate.
+        const std::filesystem::path run_config_directory =
+            std::filesystem::weakly_canonical(options.config_path)
+                .parent_path();
+        policy::VerifyRealPolicyArtifacts(model->contract().source,
+                                          run_config_directory);
       }
     } catch (const std::exception &error) {
       std::fprintf(stderr, "application: %s\n", error.what());

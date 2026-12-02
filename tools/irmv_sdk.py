@@ -35,6 +35,36 @@ def executable(path):
     return str(path)
 
 
+def require_network_namespace(path):
+    """Refuse to start unless this process is in the named network namespace.
+
+    systemd may silently ignore a failed setns for NetworkNamespacePath, so the
+    installed launcher checks the namespace it actually inherited before it
+    spawns the runtime, application, Studio or simulation launcher. This is a
+    read-only comparison; it changes no namespace and needs no privilege.
+    """
+    target = Path(path)
+    try:
+        matches = os.path.samefile("/proc/self/ns/net", target)
+    except FileNotFoundError:
+        raise ValueError(
+            f"required network namespace does not exist: {target}"
+        ) from None
+    except PermissionError:
+        raise ValueError(
+            f"required network namespace is not readable: {target}"
+        ) from None
+    except OSError as error:
+        raise ValueError(
+            f"cannot verify required network namespace {target}: {error}"
+        ) from error
+    if not matches:
+        raise ValueError(
+            f"required network namespace does not match {target}; "
+            "run the SDK in the provisioned namespace"
+        )
+
+
 def with_studio(studio, command, environment, records_root, config):
     records_root.mkdir(parents=True, exist_ok=True)
     pending_signal = None
@@ -150,12 +180,21 @@ def main():
         "leaving it running; the simulation launcher closes its runtime-only "
         "session through the coordinator's ordered shutdown",
     )
+    parser.add_argument(
+        "--require-network-namespace",
+        type=Path,
+        metavar="PATH",
+        help="fail before starting any child unless PATH is the network "
+        "namespace this process actually inherited",
+    )
     for flag, help_text in VIEWER_FLAGS.items():
         parser.add_argument("--" + flag, action="store_true", help=help_text)
     args = parser.parse_args()
     if not args.viewer and (args.camera_follow or args.no_shadow):
         parser.error("--camera-follow and --no-shadow require --viewer")
     try:
+        if args.require_network_namespace is not None:
+            require_network_namespace(args.require_network_namespace)
         config = args.config or (BIN / DEFAULT_CONFIG if DEFAULT_CONFIG else None)
         if config is None or not config.is_file():
             raise ValueError(

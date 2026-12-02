@@ -97,6 +97,29 @@ def main() -> int:
     assert level == {"enum": ["TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "FATAL"]}
     assert fixture_run["telemetry"]["level"] in level["enum"]
 
+    # In-session slew bounds are an optional all-or-nothing section: absence is
+    # the disabled state, so it must not join the required list.
+    safety = run["properties"]["runtime"]["properties"]["safety"]
+    assert safety["additionalProperties"] is False
+    assert set(safety["required"]) == {
+        "joint_velocity_limits",
+        "torque_limits",
+        "target_velocity_limits",
+        "command_limits",
+        "timeouts",
+    }
+    assert "command_slew_limits" not in safety["required"]
+    slew = safety["properties"]["command_slew_limits"]
+    assert set(slew["required"]) == {
+        "position_rate",
+        "velocity_rate",
+        "torque_rate",
+    }
+    assert set(slew["properties"]) == set(slew["required"])
+    assert slew["additionalProperties"] is False
+    for name in slew["required"]:
+        assert slew["properties"][name]["$ref"] == "#/$defs/positiveJointMap"
+
     limits = run["properties"]["joint_position_limits"]
     assert limits["propertyNames"] == {"$ref": "#/$defs/jointName"}
     index_limit = limits["additionalProperties"]

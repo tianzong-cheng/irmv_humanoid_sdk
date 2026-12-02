@@ -110,6 +110,26 @@ struct ContinuityConfig {
   JointArray torque_delta{};
 };
 
+// Optional in-session slew bounds of one authorized tracking target. The
+// section is opt-in: it is disabled unless the configuration supplies all three
+// maps, because a guessed per-unit rate would silently claim a safety property
+// the deployment has not signed off. Rates are per second of runtime time:
+// position_rate in rad/s, velocity_rate in rad/s^2 and torque_rate in Nm/s.
+//
+// torque_rate bounds the change of the command-induced torque
+// kp*(q_target-q) + kd*(dq_target-dq) + tau_ff, evaluated for the new and the
+// last accepted target against the same measured feedback. Gains are part of
+// that expression on purpose: a gain-only change or a combined target/gain
+// change must not evade the bound. It is not an actuator torque bound: the
+// measured state and the physical plant still contribute, and the final torque
+// remains clamped to torque_limits.
+struct CommandSlewLimitsConfig {
+  bool enabled{false};
+  JointArray position_rate{};
+  JointArray velocity_rate{};
+  JointArray torque_rate{};
+};
+
 // Severity of a log event, declared from the most verbose to the most severe:
 // an event is written when its level is at least the configured one.
 enum class LogLevel {
@@ -215,6 +235,8 @@ struct RuntimeConfig {
   RecoveryConfig recovery;
   bool imu_required{false};
   ContinuityConfig continuity;
+  // Optional and disabled by default; see CommandSlewLimitsConfig.
+  CommandSlewLimitsConfig command_slew_limits;
   std::size_t state_window_capacity{0};
 
   TelemetryConfig telemetry;

@@ -99,7 +99,11 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1
-        for option in ("--locomotion-source", "--stop-all"):
+        for option in (
+            "--locomotion-source",
+            "--stop-all",
+            "--require-network-namespace",
+        ):
             if option not in help_run.stdout:
                 print(
                     f"the installed entry does not expose {option}\n" + help_run.stdout,
@@ -153,6 +157,8 @@ def main() -> int:
                 "--stop-all",
                 "--locomotion-source",
                 "none",
+                "--require-network-namespace",
+                "/proc/self/ns/net",
             ],
             cwd=str(work),
             env=environment,
@@ -196,6 +202,61 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1
+
+        # The installed entry must check the namespace it actually inherited
+        # before starting any child. A missing path and a regular file are both
+        # rejected without spawning the runtime or application.
+        for marker in (runtime_argv, application_argv):
+            marker.unlink(missing_ok=True)
+        regular_namespace = work / "not-a-netns"
+        regular_namespace.write_text("not a network namespace\n")
+        for description, namespace, expected in (
+            ("missing", work / "missing-netns", "does not exist"),
+            ("mismatched", regular_namespace, "does not match"),
+        ):
+            refused = subprocess.run(
+                [
+                    str(entry),
+                    "--config",
+                    str(config),
+                    "--require-network-namespace",
+                    str(namespace),
+                ],
+                cwd=str(work),
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if refused.returncode == 0:
+                print(
+                    f"the installed entry accepted a {description} required "
+                    f"network namespace\n{refused.stdout}{refused.stderr}",
+                    file=sys.stderr,
+                )
+                return 1
+            if (
+                "required network namespace" not in refused.stderr
+                or expected not in refused.stderr
+            ):
+                print(
+                    f"the installed entry did not report the {description} "
+                    f"network namespace\n{refused.stdout}{refused.stderr}",
+                    file=sys.stderr,
+                )
+                return 1
+            for marker, what in (
+                (runtime_argv, "runtime"),
+                (application_argv, "application"),
+            ):
+                if marker.exists():
+                    print(
+                        f"the installed entry started the {what} before rejecting "
+                        f"the {description} network namespace\n"
+                        f"{refused.stdout}{refused.stderr}",
+                        file=sys.stderr,
+                    )
+                    return 1
 
         # An installed --web simulation launch must refuse an unsupported
         # source before Studio or the simulation launcher is entered. The
