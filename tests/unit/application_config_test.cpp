@@ -792,7 +792,7 @@ int main() {
         "\"model_path\": null", "\"model_path\": \"policy.onnx\""));
     const ApplicationConfig model_config = LoadApplicationConfig(model.path());
     CHECK(model_config.policy.model_path ==
-          std::filesystem::path("policy.onnx"));
+          std::filesystem::weakly_canonical(model.directory() / "policy.onnx"));
   }
 
   {

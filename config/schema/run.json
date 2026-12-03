@@ -363,7 +363,7 @@
                 "string",
                 "null"
               ],
-              "$comment": "Path of the policy ONNX carrying the irmv.deployment contract. null means this deployment ships no local policy, which is the shipped Fake configuration; the local locomotion source is refused at startup without a path. The path is not a model identity: the model's own SHA-256 is what selects the overrides below."
+              "$comment": "Path of the policy ONNX carrying the irmv.deployment contract. A relative path resolves against the run document that declares it; an absolute path is taken as written. null means this deployment ships no local policy, which is the shipped Fake configuration; the local locomotion source is refused at startup without a path. The path is not a model identity: the model's own SHA-256 is what selects the overrides below."
             },
             "inference_timeout_us": {
               "$ref": "#/$defs/positiveTimeUs",

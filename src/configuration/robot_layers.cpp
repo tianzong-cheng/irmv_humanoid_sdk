@@ -29,20 +29,6 @@ std::string Nonempty(const Json &object, const char *key,
   return text;
 }
 
-std::filesystem::path Resolve(const std::filesystem::path &declaring_file,
-                              const std::string &value) {
-  const std::filesystem::path reference(value);
-  std::error_code error;
-  const auto base = reference.is_absolute() ? std::filesystem::path{}
-                                            : std::filesystem::weakly_canonical(
-                                                  declaring_file, error)
-                                                  .parent_path();
-  if (error) Fail(declaring_file.string(), error.message());
-  auto result = std::filesystem::weakly_canonical(base / reference, error);
-  if (error) Fail((base / reference).string(), error.message());
-  return result;
-}
-
 void CheckVersion(const Json &document, const char *path) {
   IntegerInRange(Member(document, "schema_version", path),
                  std::string(path) + ".schema_version", 1, 1);
@@ -184,7 +170,7 @@ void ValidatePhysics(const Json &physics, const std::string &path) {
 Json ReadSimulationLayers(const Json &instance,
                           const std::filesystem::path &instance_path) {
   const auto reference = Nonempty(instance, "simulation", "robot_instance");
-  const auto simulation_path = Resolve(instance_path, reference);
+  const auto simulation_path = ResolvePath(instance_path, reference);
   auto simulation = LoadDocument(simulation_path);
   CheckVersion(simulation, "simulation");
   CheckKeys(
@@ -203,7 +189,8 @@ Json ReadSimulationLayers(const Json &instance,
     simulation.erase("physics");
   }
   simulation["model_path"] =
-      Resolve(simulation_path, Nonempty(simulation, "model_path", "simulation"))
+      ResolvePath(simulation_path,
+                  Nonempty(simulation, "model_path", "simulation"))
           .string();
   simulation.erase("schema_version");
   return simulation;
@@ -230,7 +217,8 @@ RobotLayers ReadRobotLayers(const Json &run,
          "robot_instance");
   }
   RobotLayers result;
-  const auto instance_path = Resolve(run_path, Nonempty(run, kInstance, ""));
+  const auto instance_path =
+      ResolvePath(run_path, Nonempty(run, kInstance, ""));
   const auto instance = LoadDocument(instance_path);
   CheckKeys(instance, kInstance,
             {"schema_version", kModel, "backend", "buses", "imu", "actuators",
@@ -262,7 +250,7 @@ RobotLayers ReadRobotLayers(const Json &run,
   }
 
   result.model = LoadDocument(
-      Resolve(instance_path, Nonempty(instance, kModel, kInstance)));
+      ResolvePath(instance_path, Nonempty(instance, kModel, kInstance)));
   auto &model = result.model;
   CheckKeys(model, kModel,
             {"schema_version", "model_id", "revision", "units", "joints",

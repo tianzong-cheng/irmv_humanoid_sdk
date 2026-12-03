@@ -178,6 +178,24 @@ class ExactIntegerSax {
   throw ConfigError(std::move(path), std::move(message));
 }
 
+// Every relative path in a layered configuration resolves against the file
+// that declares it. An absolute reference is kept; a relative one is joined to
+// the declaring document's directory and made canonical without requiring the
+// target to exist yet.
+inline std::filesystem::path ResolvePath(
+    const std::filesystem::path &declaring_file, const std::string &value) {
+  const std::filesystem::path reference(value);
+  std::error_code error;
+  const auto base = reference.is_absolute()
+                        ? std::filesystem::path{}
+                        : std::filesystem::weakly_canonical(declaring_file, error)
+                              .parent_path();
+  if (error) Fail(declaring_file.string(), error.message());
+  auto result = std::filesystem::weakly_canonical(base / reference, error);
+  if (error) Fail((base / reference).string(), error.message());
+  return result;
+}
+
 inline const Json &Member(const Json &object, std::string_view key,
                           const std::string &path) {
   if (!object.is_object()) {

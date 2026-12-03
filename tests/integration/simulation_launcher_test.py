@@ -202,7 +202,6 @@ class ModelLaunchTest(unittest.TestCase):
 
     def test_model_pair_writes_private_snapshot_without_reprovisioning(self):
         import json
-        import os
 
         from simulation.model_launch import prepare_snapshot
 
@@ -218,18 +217,13 @@ class ModelLaunchTest(unittest.TestCase):
                 )
             }
             seen = {}
-            # The C++ loader opens a relative policy path from the inherited
-            # working directory, not from the run file.
-            previous = os.getcwd()
-            os.chdir(provisioned)
-            try:
-                snapshot = prepare_snapshot(
-                    config,
-                    metadata_python="/pinned/metadata-python",
-                    converter=self.converter(seen),
-                )
-            finally:
-                os.chdir(previous)
+            # A relative policy path resolves against the run document, not the
+            # process working directory.
+            snapshot = prepare_snapshot(
+                config,
+                metadata_python="/pinned/metadata-python",
+                converter=self.converter(seen),
+            )
             self.assertIsNotNone(snapshot)
             for name, data in originals.items():
                 self.assertEqual((provisioned / name).read_bytes(), data)
