@@ -191,6 +191,69 @@ if(IRMV_INSTALL_PACKAGING)
   )
 endif()
 
+# The robot description is a pinned submodule, never a copy in this tree. Its
+# URDF keeps the ROS package layout (`urdf/irmv_v3.urdf` beside `meshes/`), so
+# a `package://<package>/meshes/...` reference resolves against the installed
+# package root. Only the meshes this URDF actually references are installed.
+#
+# A Fake-only build does not need the description, so an uninitialized
+# submodule warns instead of failing; the install then simply omits it.
+set(
+  IRMV_ROBOT_DESCRIPTION_SOURCE_DIR
+  "${PROJECT_SOURCE_DIR}/deps/irmv-humanoid-v3-description"
+  CACHE PATH "Checkout of the pinned robot-description submodule"
+)
+if(IRMV_INSTALL_ROBOT_DESCRIPTION)
+  set(_irmv_description_urdf
+      "${IRMV_ROBOT_DESCRIPTION_SOURCE_DIR}/urdf/irmv_v3.urdf")
+  if(EXISTS "${_irmv_description_urdf}")
+    file(READ "${_irmv_description_urdf}" _irmv_description_text)
+    string(REGEX MATCHALL "filename=\"[^\"]+\"" _irmv_description_refs
+           "${_irmv_description_text}")
+    list(REMOVE_DUPLICATES _irmv_description_refs)
+    foreach(_irmv_description_ref IN LISTS _irmv_description_refs)
+      string(REGEX REPLACE "^filename=\"(.*)\"$" "\\1" _irmv_description_mesh
+             "${_irmv_description_ref}")
+      string(REGEX REPLACE "^package://[^/]+/" "" _irmv_description_mesh
+             "${_irmv_description_mesh}")
+      if(NOT _irmv_description_mesh MATCHES "^meshes/[^/]")
+        message(
+          FATAL_ERROR
+            "irmv: unsupported robot-description asset reference: ${_irmv_description_ref}"
+        )
+      endif()
+      get_filename_component(_irmv_description_source
+                             "${IRMV_ROBOT_DESCRIPTION_SOURCE_DIR}/${_irmv_description_mesh}"
+                             ABSOLUTE)
+      if(NOT EXISTS "${_irmv_description_source}")
+        message(
+          FATAL_ERROR
+            "irmv: robot-description asset is missing: ${_irmv_description_source}"
+        )
+      endif()
+      get_filename_component(_irmv_description_dir
+                             "${_irmv_description_mesh}" DIRECTORY)
+      install(
+        FILES "${_irmv_description_source}"
+        DESTINATION
+          "${CMAKE_INSTALL_DATADIR}/irmv/robot_description/${_irmv_description_dir}"
+      )
+    endforeach()
+    install(
+      FILES "${_irmv_description_urdf}"
+      DESTINATION "${CMAKE_INSTALL_DATADIR}/irmv/robot_description/urdf"
+    )
+  else()
+    message(
+      WARNING
+        "irmv: robot-description submodule is not initialized at "
+        "${IRMV_ROBOT_DESCRIPTION_SOURCE_DIR}; the install will omit the URDF "
+        "and meshes. Run: git submodule update --init "
+        "deps/irmv-humanoid-v3-description"
+    )
+  endif()
+endif()
+
 # The default Fake deployment is three sibling documents, because every backend
 # loads the same model/instance/deployment layers. The schemas are part of the
 # configuration contract, not of a test. A Real instance is deliberately not

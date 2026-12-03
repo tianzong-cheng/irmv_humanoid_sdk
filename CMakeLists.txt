@@ -20,6 +20,8 @@ option(IRMV_INSTALL_SIMULATION
        "Install the simulation launcher, normalizer and engine package" ON)
 option(IRMV_INSTALL_PACKAGING
        "Install the systemd unit, tmpfiles and udev deployment assets" OFF)
+option(IRMV_INSTALL_ROBOT_DESCRIPTION
+       "Install the robot-description URDF and the meshes it references" ON)
 if(IRMV_ENABLE_REAL_BACKEND)
   irmv_make_real_backend_available()
 endif()

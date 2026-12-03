@@ -48,9 +48,12 @@ For daily use, install the `sim` preset as described in the
 [README](../README.md#launch-an-installed-sdk), provision `run.json` as
 `etc/irmv/run.json` with its `instance.json`, `model.json` and
 `simulation.json` references intact, and declare the robot description once in
-`model.json` as `urdf_path` (resolved against that file) with `imu_link`. Each
-launch converts that URDF to the engine asset in a fresh private run directory;
-there is no cached conversion. Run `irmv-sdk`.
+`model.json` as `urdf_path` (resolved against that file) with `imu_link`. The
+install copies the pinned description submodule to
+`share/irmv/robot_description/`; an installed model names
+`../../share/irmv/robot_description/urdf/irmv_v3.urdf`. Each launch converts
+that URDF to the engine asset in a fresh private run directory; there is no
+cached conversion. Run `irmv-sdk`.
 Use `--web` for IRMV Studio and `--viewer` for a native window. `--web`
 always prints the URL once Studio is ready and tries to open it in the
 default browser on a desktop. If it doesn't open, use the printed URL.

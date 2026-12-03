@@ -16,9 +16,14 @@ access on the first configure — the pinned matched CycloneDDS 11.0.1 pair (C
 runtime and C++ binding) and the pinned nlohmann/json are fetched and built
 from their pinned commits, and ONNX Runtime 1.22.0 is downloaded and SHA-256
 verified when the application is configured, unless a prebuilt prefix is
-given. The real-backend submodule requires CMake ≥ 3.26.
+given. The real-backend submodule requires CMake ≥ 3.26. The robot description (URDF
+and meshes) is the pinned `deps/irmv-humanoid-v3-description` submodule;
+`git submodule update --init deps/irmv-humanoid-v3-description` fetches it for
+the Bench view, Sim, and installation. A Fake-only build works without it, but
+the install then omits the robot description.
 
 ```bash
+git submodule update --init deps/irmv-humanoid-v3-description
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
 cmake --build build -j2
 ctest --test-dir build --output-on-failure
@@ -54,6 +59,9 @@ Provision `etc/irmv/run.json` for `sim` or `robot`. It references a
 robot instance, which references a robot model and, for Sim, `simulation.json`.
 Relative paths resolve against the file declaring each reference. The
 development build defaults to the shipped Fake `etc/irmv/fake/run.json`.
+The install also carries the pinned robot description at
+`share/irmv/robot_description/`; an installed `etc/irmv/model.json` references
+it as `../../share/irmv/robot_description/urdf/irmv_v3.urdf`.
 See [simulation preparation](docs/simulation.md) or
 [hardware configuration](docs/hardware-config.md).
 
