@@ -21,6 +21,7 @@ using detail::ObjectMember;
 using detail::PositiveIntegerMember;
 using detail::ReadJointMap;
 using detail::RejectUnknownJointKeys;
+using detail::ResolvePath;
 using detail::StringMember;
 
 // The action names are declared once, in the order the canonical digest and the
@@ -253,6 +254,7 @@ void ReadInput(const Json &object, const std::string &path, char bench_key,
 // usable: a digest is complete and lower case, an override names a configured
 // joint, and an override changes at least one gain.
 void ReadPolicy(const Json &application, const std::string &path,
+                const std::filesystem::path &run_path,
                 const std::vector<std::string> &joint_names,
                 PolicyConfig &policy) {
   const Json &section = ObjectMember(application, "policy", path);
@@ -266,7 +268,7 @@ void ReadPolicy(const Json &application, const std::string &path,
     if (text.empty()) {
       Fail(section_path + ".model_path", "must not be empty");
     }
-    policy.model_path = std::filesystem::path(text);
+    policy.model_path = ResolvePath(run_path, text);
   }
   policy.inference_timeout_us =
       PositiveIntegerMember(section, "inference_timeout_us", section_path);
@@ -504,7 +506,7 @@ ApplicationConfig LoadApplicationConfig(const std::filesystem::path &path,
   ReadSupervision(ObjectMember(application, "supervision", application_path),
                   application_path + ".supervision", config.runtime,
                   config.supervision);
-  ReadPolicy(application, application_path, config.runtime.joint_names,
+  ReadPolicy(application, application_path, path, config.runtime.joint_names,
              config.policy);
   ReadExternalProducer(application, application_path, config.supervision,
                        config.external_producer);

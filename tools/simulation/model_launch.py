@@ -118,12 +118,12 @@ def _resolve_policy(layers):
         raise ValueError(
             f"Sim launch requires application.policy.model_path: {layers.run_path}"
         )
-    # The C++ loader keeps application.policy.model_path verbatim and the
-    # application opens it from the inherited working directory. A private
-    # snapshot is stored elsewhere, so pin that same meaning absolutely.
+    # The C++ loader resolves a relative policy path against the run document.
+    # A private snapshot is stored elsewhere, so pin that same meaning
+    # absolutely before the snapshot's run layer names it.
     policy = Path(policy_ref)
     if not policy.is_absolute():
-        policy = Path.cwd() / policy
+        policy = layers.run_path.parent / policy
     policy = policy.resolve()
     if not policy.is_file():
         raise ValueError(f"policy does not exist: {policy}")
