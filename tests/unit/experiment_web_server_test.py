@@ -1112,6 +1112,31 @@ class BenchServerTest(unittest.TestCase):
         self.assertFalse(body["available"])
         self.assertIn("leaves the local bundle", body["error"])
 
+    def test_package_mesh_resolves_against_the_package_root(self) -> None:
+        package = self.base / "description"
+        (package / "urdf").mkdir(parents=True)
+        (package / "meshes").mkdir()
+        (package / "meshes" / "base.stl").write_text(BENCH_STL, encoding="utf-8")
+        urdf = package / "urdf" / "robot.urdf"
+        urdf.write_text(
+            BENCH_URDF.replace(
+                "meshes/base.stl", "package://irmv_v3/meshes/base.stl"
+            ),
+            encoding="utf-8",
+        )
+        self.start(urdf)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/urdf")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["available"])
+        self.assertEqual(body["assets"][0]["path"], "meshes/base.stl")
+        status, content = call(
+            self.http,
+            "GET",
+            self.url.rstrip("/") + body["assets"][0]["url"],
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(content, BENCH_STL)
+
     def test_operator_imu_link_supplies_the_unknown_frame(self) -> None:
         metadata = json.loads((self.run / "meta.json").read_text(encoding="utf-8"))
         metadata["imu"]["orientation_rpy"]["axis_frame"] = "unknown"

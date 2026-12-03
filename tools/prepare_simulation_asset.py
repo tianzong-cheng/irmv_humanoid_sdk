@@ -267,6 +267,36 @@ def _root_link(root):
     return roots[0]
 
 
+def _mesh_source(urdf, filename):
+    """Resolve one URDF mesh reference to a source file and manifest key.
+
+    A ROS package keeps the URDF in `urdf/` beside `meshes/`, so
+    `package://<package>/<path>` resolves against the package root, the URDF
+    directory's parent. Bare relative paths resolve against the URDF's own
+    directory. Both are confined to the root that was chosen.
+    """
+    if filename.startswith("package://"):
+        relative = filename[len("package://") :]
+        if "/" not in relative:
+            raise ValueError(f"package mesh has no package-relative path: {filename}")
+        _package, rest = relative.split("/", 1)
+        root = urdf.parent.parent
+        source = (root / rest).resolve()
+    elif filename.startswith("file://"):
+        root = urdf.parent
+        source = Path(filename[len("file://") :]).resolve()
+    else:
+        root = urdf.parent
+        source = (root / filename).resolve()
+    try:
+        key = source.relative_to(root).as_posix()
+    except ValueError as error:
+        raise ValueError(f"mesh leaves its bundle: {filename}") from error
+    if not source.is_file():
+        raise ValueError(f"mesh does not exist: {source}")
+    return source, key
+
+
 def _body(root, name):
     """Find a compiled MuJoCo body by URDF link name, never by position."""
     if not isinstance(name, str) or not name:
@@ -331,8 +361,7 @@ def _prepare_asset(
     (output / "meshes").mkdir()
     sources = {urdf.name: sha256(urdf)}
     for node in root.iter("mesh"):
-        source_path = (urdf.parent / node.get("filename")).resolve()
-        key = source_path.relative_to(urdf.parent.parent).as_posix()
+        source_path, key = _mesh_source(urdf, node.get("filename"))
         sources[key] = sha256(source_path)
         dest = output / "meshes" / Path(source_path.name).with_suffix(".obj")
         if dest.exists() and dest.read_text() != stl_obj(source_path.read_bytes()):

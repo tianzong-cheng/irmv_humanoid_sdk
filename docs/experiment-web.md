@@ -143,25 +143,24 @@ command line:
 }
 ```
 
-`urdf_path` resolves against the file that declares it. For Real runs and
-prepared Sim runs the URDF's own directory is the bundle root. An original Sim
-preparation source may instead place the URDF in `urdf/robot.urdf` and
-reference the sibling meshes as `../meshes/...`; only that conversion-on-launch
-profile, and only when the URDF's own parent directory is named `urdf`, uses
-the same confined root as the Sim converter, the URDF's parent's parent. The
-root is never widened to `/`. The root is canonicalised, the URDF must stay
-inside it, and the whitelist still contains only the exact referenced assets.
-Every referenced mesh must resolve inside the root: relative paths resolve
-against the URDF directory, `file://` paths must stay inside the root, and
-`package://<package>/<path>` resolves to `<root>/<path>`. A missing or escaping
-asset makes the pose view explicitly unavailable; the service serves only the
-exact referenced asset files, through an authenticated `/bench-asset/<path>`
-route. No other file in the bundle is reachable, and no
+`urdf_path` resolves against the file that declares it. The URDF's own
+directory is the bundle root, unless the configuration widens it one level: a
+Sim preparation profile whose URDF lives in `urdf/` beside `meshes/`, or a
+URDF that declares `package://` meshes, uses the package root, the URDF
+directory's parent. The root is never widened to `/`. The root is
+canonicalised, the URDF must stay inside it, and the whitelist still contains
+only the exact referenced assets. Relative paths resolve against the URDF
+directory, `file://` paths name absolute files, and
+`package://<package>/<path>` resolves to `<root>/<path>`; every referenced
+mesh must stay inside the root. A missing or escaping asset makes the pose
+view explicitly unavailable; the service serves only the exact referenced
+asset files, through an authenticated `/bench-asset/<path>` route. No other
+file in the bundle is reachable, and no
 asset is loaded from outside the localhost service. The server allows only
 `.stl` and `.obj` mesh references, serves their bytes as
 `application/octet-stream` with `X-Content-Type-Options: nosniff`, and opens
-each request from the originally opened bundle root with no symlink following
-and a regular-file check. The browser renders the local geometry itself:
+each request from the asset root resolved for that reference with no symlink
+following and a regular-file check. The browser renders the local geometry itself:
 binary and ASCII STL and OBJ meshes are parsed, box, cylinder and sphere visuals
 use their exact URDF shapes, and any other mesh format is refused with an
 explicit unavailable reason rather than replaced by a placeholder. Parsing is

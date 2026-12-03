@@ -2,10 +2,10 @@
 
 The bundle root is the URDF's own directory unless the caller supplies an
 explicitly confined root, as the Sim preparation source needs for its
-`urdf/robot.urdf` plus sibling `meshes/` layout. Every referenced mesh must
-resolve inside that root; the normalised model and the exact canonical asset
-whitelist are what the service serves, never an arbitrary path from the
-browser.
+`urdf/robot.urdf` plus sibling `meshes/` layout, and as a `package://` mesh
+needs for its package root. Every referenced mesh must resolve inside that
+root; the normalised model and the exact canonical asset whitelist are what
+the service serves, never an arbitrary path from the browser.
 """
 
 from __future__ import annotations
@@ -114,6 +114,14 @@ def _visuals(link: ElementTree.Element) -> list[dict]:
 
 
 def _mesh_path(filename: str, bundle_root: Path, urdf_dir: Path) -> Path:
+    """Resolve one mesh reference inside the bundle root.
+
+    A `package://<package>/<path>` reference resolves to
+    `<bundle_root>/<path>`, where the caller widens the bundle root to the
+    package root for a ROS `urdf/` plus `meshes/` layout. Bare relative paths
+    resolve against the URDF's own directory and `file://` names an absolute
+    path. Every result must stay inside the bundle root.
+    """
     suffix = Path(filename).suffix.lower()
     if suffix not in {".stl", ".obj"}:
         raise UrdfError(f"the mesh format is unsupported: {filename}")

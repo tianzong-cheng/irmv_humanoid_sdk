@@ -68,14 +68,29 @@ def _simulation_preparation(instance: dict, instance_path: Path) -> bool:
     return "model_path" not in simulation
 
 
+def _declares_package_meshes(urdf: Path) -> bool:
+    """True when the URDF names at least one `package://` mesh reference.
+
+    The package root is the URDF directory's parent. The loader rejects a URDF
+    above 4 MiB, so scanning only that prefix cannot miss one that loads.
+    """
+    try:
+        with urdf.open("r", encoding="utf-8", errors="replace") as stream:
+            return "package://" in stream.read(4 * 1024 * 1024)
+    except OSError:
+        return False
+
+
 def resolve_bench_model(config: Path) -> BenchModel:
     """Return the model's Bench pair, or an empty pair when it declares none.
 
     The original Sim preparation source may live in `urdf/robot.urdf` and
-    reference the sibling `meshes/` as `../meshes/...`. Only that conventional
+    reference the sibling `meshes/` as `../meshes/...`. That conventional
     parent directory named `urdf` widens the asset root one level, matching the
-    Sim converter and never to `/`. Real runs, other layouts and prepared Sim
-    runs keep the stricter per-URDF-directory root.
+    Sim converter. A URDF declaring `package://` meshes widens it to the
+    package root as well. Neither widens to `/`; all other layouts keep the
+    stricter per-URDF-directory root, and a prepared Sim run is not treated as
+    a preparation source.
     """
     config = Path(config).resolve()
     run = _document(config)
@@ -98,9 +113,16 @@ def resolve_bench_model(config: Path) -> BenchModel:
     if not urdf.is_file():
         raise RunConfigError(f"{model_path}: the URDF does not exist: {urdf}")
     asset_root = urdf.parent
-    if _simulation_preparation(instance, instance_path) and urdf.parent.name == "urdf":
-        # The conventional Sim source is `.../urdf/name.urdf` beside
-        # `.../meshes/`. Widen exactly that one level and never to `/`.
+    widen = (
+        _simulation_preparation(instance, instance_path)
+        and urdf.parent.name == "urdf"
+    )
+    if not widen:
+        # A ROS description keeps the URDF in `urdf/` beside `meshes/`; its
+        # package:// references resolve against the package root.
+        widen = _declares_package_meshes(urdf)
+    if widen:
+        # Widen exactly that one level and never to `/`.
         candidate = urdf.parent.parent.resolve()
         if candidate.parent != candidate:
             asset_root = candidate
