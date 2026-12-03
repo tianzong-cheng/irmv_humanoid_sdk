@@ -143,18 +143,20 @@ once in the model layer, not on the command line:
 }
 ```
 
-`urdf_path` resolves against the file that declares it. The URDF's own
-directory is the bundle root. Every referenced mesh must resolve inside it:
-relative paths resolve against the URDF directory, `file://` paths must stay
-inside the root, and `package://<package>/<path>` resolves to `<root>/<path>`.
+`urdf_path` resolves against the file that declares it. A relative mesh
+reference resolves against the URDF's own directory and must stay inside it;
+`file://` paths must also stay inside that directory.
+`package://<package>/<path>` follows the ROS package layout: it resolves to
+`<package-root>/<path>`, where the package root is the URDF directory's parent,
+so a description in `urdf/` beside `meshes/` works unchanged.
 A missing or escaping asset makes the pose view explicitly unavailable; the
 service serves only the exact referenced asset files, through an authenticated
 `/bench-asset/<path>` route. No other file in the bundle is reachable, and no
 asset is loaded from outside the localhost service. The server allows only
 `.stl` and `.obj` mesh references, serves their bytes as
 `application/octet-stream` with `X-Content-Type-Options: nosniff`, and opens
-each request from the originally opened bundle root with no symlink following
-and a regular-file check. The browser renders the local geometry itself:
+each request from the asset root resolved for that reference with no symlink
+following and a regular-file check. The browser renders the local geometry itself:
 binary and ASCII STL and OBJ meshes are parsed, box, cylinder and sphere visuals
 use their exact URDF shapes, and any other mesh format is refused with an
 explicit unavailable reason rather than replaced by a placeholder. Parsing is

@@ -985,7 +985,7 @@ class BenchServerTest(unittest.TestCase):
             ["left_hip", "left_knee"],
         )
         self.assertEqual(body["joints"][0]["axis"], [0.0, 1.0, 0.0])
-        self.assertEqual(body["assets"][0]["path"], "meshes/base.stl")
+        self.assertEqual(body["assets"][0]["path"], "bench/meshes/base.stl")
         asset_url = self.url.rstrip("/") + body["assets"][0]["url"]
         status, content = call(self.http, "GET", asset_url)
         self.assertEqual(status, 200)
@@ -999,8 +999,33 @@ class BenchServerTest(unittest.TestCase):
         self.assertEqual(status, 404)
         status, _ = call(self.http, "GET", f"{self.url}bench-asset/..%2Fsecret.txt")
         self.assertEqual(status, 400)
-        status, _ = call(opener(), "GET", f"{self.url}bench-asset/meshes/base.stl")
+        status, _ = call(opener(), "GET", f"{self.url}bench-asset/bench/meshes/base.stl")
         self.assertEqual(status, 401)
+
+    def test_package_mesh_resolves_against_the_package_root(self) -> None:
+        package = self.base / "description"
+        (package / "urdf").mkdir(parents=True)
+        (package / "meshes").mkdir()
+        (package / "meshes" / "base.stl").write_text(BENCH_STL, encoding="utf-8")
+        urdf = package / "urdf" / "robot.urdf"
+        urdf.write_text(
+            BENCH_URDF.replace(
+                "meshes/base.stl", "package://irmv_v3/meshes/base.stl"
+            ),
+            encoding="utf-8",
+        )
+        self.start(urdf)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/urdf")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["available"])
+        self.assertEqual(body["assets"][0]["path"], "meshes/base.stl")
+        status, content = call(
+            self.http,
+            "GET",
+            self.url.rstrip("/") + body["assets"][0]["url"],
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(content, BENCH_STL)
 
     def test_operator_imu_link_supplies_the_unknown_frame(self) -> None:
         metadata = json.loads((self.run / "meta.json").read_text(encoding="utf-8"))
@@ -1047,14 +1072,14 @@ class BenchServerTest(unittest.TestCase):
         outside.write_text("outside", encoding="utf-8")
         asset.unlink()
         asset.symlink_to(outside)
-        status, body = call(self.http, "GET", f"{self.url}bench-asset/meshes/base.stl")
+        status, body = call(self.http, "GET", f"{self.url}bench-asset/bench/meshes/base.stl")
         self.assertEqual(status, 404)
         self.assertNotEqual(body, "outside")
         # Replacing a parent directory with a symlink is refused too.
         asset.unlink()
         (self.base / "bench" / "meshes").rmdir()
         (self.base / "bench" / "meshes").symlink_to(self.base, target_is_directory=True)
-        status, _ = call(self.http, "GET", f"{self.url}bench-asset/meshes/base.stl")
+        status, _ = call(self.http, "GET", f"{self.url}bench-asset/bench/meshes/base.stl")
         self.assertEqual(status, 404)
 
     def test_fifo_asset_cannot_block_the_service(self) -> None:
@@ -1062,7 +1087,7 @@ class BenchServerTest(unittest.TestCase):
         asset = self.base / "bench" / "meshes" / "base.stl"
         asset.unlink()
         os.mkfifo(asset)
-        status, _ = call(self.http, "GET", f"{self.url}bench-asset/meshes/base.stl")
+        status, _ = call(self.http, "GET", f"{self.url}bench-asset/bench/meshes/base.stl")
         self.assertEqual(status, 404)
 
     def test_missing_or_escaping_mesh_reports_an_unavailable_model(self) -> None:

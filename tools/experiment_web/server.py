@@ -98,7 +98,7 @@ class ExperimentWebServer:
             try:
                 self.bench_urdf, self.bench_assets = load_urdf(supplied)
                 self.bench_asset_root_fd = os.open(
-                    supplied.resolve().parent,
+                    supplied.resolve().parent.parent,
                     os.O_RDONLY | os.O_DIRECTORY,
                 )
             except (OSError, UrdfError) as error:

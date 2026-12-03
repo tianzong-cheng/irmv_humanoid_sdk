@@ -1,8 +1,10 @@
 """Parse one operator-supplied URDF into the read-only bench pose model.
 
-Only the URDF's own directory is a bundle root. Every referenced mesh must
-resolve inside it; the normalised model and the exact asset whitelist are what
-the service serves, never an arbitrary path from the browser.
+Every referenced mesh must resolve inside the root chosen for its reference:
+the URDF's own directory for bare relative and `file://` paths, and the package
+root (the URDF directory's parent) for `package://` paths. The normalised model
+and the exact asset whitelist are what the service serves, never an arbitrary
+path from the browser.
 """
 
 from __future__ import annotations
@@ -110,10 +112,19 @@ def _visuals(link: ElementTree.Element) -> list[dict]:
     return visuals
 
 
-def _mesh_path(filename: str, bundle_root: Path, urdf_dir: Path) -> Path:
+def _mesh_path(filename: str, urdf_dir: Path) -> tuple[Path, str]:
+    """Resolve one mesh reference and its package-root-relative asset key.
+
+    A ROS package keeps the URDF in a child directory (`urdf/`) beside its
+    `meshes/` directory, so `package://<package>/<path>` resolves against the
+    URDF directory's parent, the package root. Bare relative paths still
+    resolve against the URDF's own directory. Both are confined to the root
+    chosen for that reference.
+    """
     suffix = Path(filename).suffix.lower()
     if suffix not in {".stl", ".obj"}:
         raise UrdfError(f"the mesh format is unsupported: {filename}")
+    package_root = urdf_dir.parent
     if filename.startswith("package://"):
         relative = filename[len("package://") :]
         if "/" not in relative:
@@ -121,18 +132,24 @@ def _mesh_path(filename: str, bundle_root: Path, urdf_dir: Path) -> Path:
                 f"the package mesh has no package-relative path: {filename}"
             )
         _package, rest = relative.split("/", 1)
-        candidate = (bundle_root / rest).resolve()
+        confined = package_root
+        candidate = (package_root / rest).resolve()
     elif filename.startswith("file://"):
+        confined = urdf_dir
         candidate = Path(filename[len("file://") :]).resolve()
     else:
+        confined = urdf_dir
         candidate = (urdf_dir / filename).resolve()
     try:
-        candidate.relative_to(bundle_root)
+        candidate.relative_to(confined)
+        # The served key is always relative to the package root, so the service
+        # can open every allowlisted asset beneath one stable descriptor.
+        key = candidate.relative_to(package_root).as_posix()
     except ValueError as error:
         raise UrdfError(f"the asset leaves the local bundle: {filename}") from error
     if not candidate.is_file():
         raise UrdfError(f"the asset does not exist: {filename}")
-    return candidate
+    return candidate, key
 
 
 def load_urdf(path: Path) -> tuple[dict, dict[str, Path]]:
@@ -156,7 +173,6 @@ def load_urdf(path: Path) -> tuple[dict, dict[str, Path]]:
     if root.tag != "robot":
         raise UrdfError("the document root is not a robot")
     robot_name = root.get("name", "")
-    bundle_root = urdf_path.parent
 
     links = []
     link_names = set()
@@ -243,13 +259,7 @@ def load_urdf(path: Path) -> tuple[dict, dict[str, Path]]:
             if geometry["type"] != "mesh":
                 continue
             filename = geometry["filename"]
-            resolved = _mesh_path(filename, bundle_root, urdf_path.parent)
-            try:
-                relative = resolved.relative_to(bundle_root).as_posix()
-            except ValueError as error:  # Defensive: _mesh_path already checks.
-                raise UrdfError(
-                    f"the asset leaves the local bundle: {filename}"
-                ) from error
+            resolved, relative = _mesh_path(filename, urdf_path.parent)
             geometry["path"] = relative
             geometry["url"] = _ASSET_URL + quote(relative)
             assets[relative] = resolved
