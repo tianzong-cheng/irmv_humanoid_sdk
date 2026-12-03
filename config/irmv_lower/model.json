@@ -2,6 +2,11 @@
   "schema_version": 1,
   "model_id": "irmv-v3-lower",
   "revision": "v3-sdk-2026-11-30",
+  "urdf_path": "../../deps/irmv-humanoid-v3-description/urdf/irmv_v3.urdf",
+  "imu_link": "pelvis",
+  "imu": {
+    "baudrate": 921600
+  },
   "units": {
     "position": "rad",
     "velocity": "rad_s",

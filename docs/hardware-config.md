@@ -17,6 +17,22 @@ Schemas are in `config/schema/`. The packaged Fake trio is in `etc/irmv/fake/`.
 A Real installation needs verified model and instance values; test fixtures are
 not production hardware configuration.
 
+The robot description comes from the pinned
+`deps/irmv-humanoid-v3-description` submodule
+(`git submodule update --init deps/irmv-humanoid-v3-description`). The install
+copies its URDF and only the meshes that URDF references to
+`share/irmv/robot_description/`, keeping the ROS package layout: the URDF is
+under `urdf/` and the referenced meshes under `meshes/`. An installed
+`etc/irmv/model.json` therefore names
+`../../share/irmv/robot_description/urdf/irmv_v3.urdf`. The source-tree
+`config/irmv_lower/model.json` names the submodule path directly.
+
+The policy ONNX is operator data, never installed and never committed. Put it
+under the git-ignored `models/` directory; `application.policy.model_path`
+resolves relative to the run document that declares it (an absolute path is
+also accepted), so `config/irmv_lower/run.json` names
+`../../models/walk_261012_3k.onnx`.
+
 Configuration identity covers resolved data, not the reference paths.
 
 ## No legacy single-file format
