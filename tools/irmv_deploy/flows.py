@@ -154,6 +154,10 @@ def _update_submodules(runner: Runner, source: Path, skip: bool) -> None:
     )
 
 
+def _preset(mode: str) -> str:
+    return "robot" if mode == "real" else mode
+
+
 def _build(
     runner: Runner,
     args: argparse.Namespace,
@@ -163,7 +167,7 @@ def _build(
     simulation_python: Path | None = None,
     identity: host.Identity | None = None,
 ) -> None:
-    preset = args.mode
+    preset = _preset(args.mode)
     command = ["cmake", "--preset", preset, "-B", str(build_dir)]
     if args.mode == "real":
         assert identity is not None

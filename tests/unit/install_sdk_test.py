@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from irmv_deploy import layout  # noqa: E402
+from irmv_deploy import flows, layout  # noqa: E402
 from irmv_deploy.runner import Runner  # noqa: E402
 
 
@@ -46,6 +46,12 @@ class UsbIdTest(unittest.TestCase):
         )
         with self.assertRaises(layout.LayoutError):
             layout.detect_usb_ids(listing, ("04d8:0053", "2e88:4603"), ("1a86:55d4",))
+
+
+class PresetTest(unittest.TestCase):
+    def test_modes_map_to_configure_presets(self):
+        self.assertEqual(flows._preset("real"), "robot")
+        self.assertEqual(flows._preset("sim"), "sim")
 
 
 class BuildIdTest(unittest.TestCase):
