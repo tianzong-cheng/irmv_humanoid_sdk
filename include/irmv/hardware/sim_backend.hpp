@@ -26,6 +26,10 @@ class SimulationExchange {
   // frozen-time stop. Duplicate identities and pending output are refused.
   bool InstallFeedback(const FeedbackFrame&) noexcept;
   bool TryTakeTorque(TorqueFrame*) noexcept;
+  // Host capture stamp of the installed feedback, 0 when none was observed.
+  protocol::TimeUs FeedbackHostStampUs() const noexcept {
+    return observed_ ? feedback_.feedback.host_stamp_us : 0;
+  }
 
  private:
   friend class irmv::hardware::SimBackend;
@@ -53,6 +57,7 @@ class SimBackend final : public Backend {
   bool SupportsBenchDisable() const noexcept override { return true; }
   BenchBeginResult BeginBench(protocol::TimeUs now_us) override;
   BenchStatus BenchEvidence(protocol::TimeUs now_us) const override;
+  protocol::TimeUs FeedbackHostStampUs() const noexcept override;
 
  private:
   simulation::SimulationExchange& exchange_;

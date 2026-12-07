@@ -90,6 +90,7 @@ struct LiveTelemetrySender::Impl {
   std::string emitter_id;
   std::string run_path;
   std::string source;
+  std::string host_boot_id;
   int socket_fd{-1};
   sockaddr_un address{};
   socklen_t address_length{0};
@@ -122,6 +123,7 @@ LiveTelemetrySender::LiveTelemetrySender(LiveTelemetryOptions options,
     return;
   }
   impl_->run_path = MetadataString(metadata, "run_path", "");
+  impl_->host_boot_id = std::move(options.host_boot_id);
   std::string clock;
   std::string boot_id;
   if (metadata.contains("clock") && metadata["clock"].is_object()) {
@@ -173,6 +175,9 @@ bool LiveTelemetrySender::TrySend(std::string_view kind,
   if (payload.is_discarded()) {
     impl_->failures += 1;
     return false;
+  }
+  if (kind == "sample" && payload.contains("host_stamp_us")) {
+    payload["host_boot_id"] = impl_->host_boot_id;
   }
   Json envelope;
   envelope["version"] = 1;
@@ -248,6 +253,9 @@ std::string EncodeLiveSample(const RecordSample &sample) {
   Json payload;
   payload["kind"] = "sample";
   payload["stamp_us"] = std::to_string(sample.stamp_us);
+  if (sample.host_stamp_us != 0) {
+    payload["host_stamp_us"] = std::to_string(sample.host_stamp_us);
+  }
   payload["state_seq"] = std::to_string(sample.state_seq);
   payload["execution_state"] =
       static_cast<std::uint32_t>(sample.execution_state);

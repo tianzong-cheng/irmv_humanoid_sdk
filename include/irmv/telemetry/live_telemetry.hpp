@@ -30,6 +30,8 @@ struct LiveTelemetryOptions {
   // Empty disables the outlet. The composition layer reads the environment once
   // at startup; the hot path never does.
   std::filesystem::path socket_path;
+  // Only Sim runtime samples have a second clock for live freshness.
+  std::string host_boot_id{};
 };
 
 class LiveTelemetrySender {

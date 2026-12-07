@@ -60,6 +60,30 @@ def _finite(value: float) -> bool:
     return math.isfinite(value)
 
 
+_MAX_HOST_CLOCK_US = 2**64 - 1
+_MAX_HOST_CLOCK_TEXT = str(_MAX_HOST_CLOCK_US)
+
+
+def _host_clock_us(value: object) -> int | None:
+    """Parse a capture-time host clock published as a decimal string.
+
+    Anything that is not a plain ASCII decimal string, or whose value does not
+    fit the unsigned 64-bit capture clock, is absent evidence. The bound is
+    checked on the digits before conversion, so an oversized value never
+    becomes an arbitrary-precision integer.
+    """
+    if isinstance(value, bool) or not isinstance(value, str):
+        return None
+    if not value or not value.isascii() or not value.isdigit():
+        return None
+    digits = value.lstrip("0") or "0"
+    if len(digits) > len(_MAX_HOST_CLOCK_TEXT):
+        return None
+    if len(digits) == len(_MAX_HOST_CLOCK_TEXT) and digits > _MAX_HOST_CLOCK_TEXT:
+        return None
+    return int(digits)
+
+
 def _escape_joint(name: str) -> str:
     safe = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
     result = []
@@ -626,38 +650,56 @@ class LiveStore:
                     key for key, item in run.samples.items() if item is entry
                 )
             age_ms = max(0, int(now - entry["arrival_ms"]))
-            clock = run.clock if isinstance(run.clock, dict) else {}
-            recorded_boot = str(clock.get("boot_id") or "")
-            verified_clock = (
-                clock.get("clock") == "linux_clock_monotonic"
-                and clock.get("available") is True
-                and bool(recorded_boot)
-                and bool(_HOST_BOOT_ID)
-            )
-            if not verified_clock:
-                # Arrival time alone cannot prove a queued recorder sample is
-                # current. Without a verified same-host monotonic clock the
-                # Bench view fails closed.
-                fresh = False
-                stale_reason = (
-                    "The live sample clock is not a verified same-host monotonic clock."
-                )
-            elif recorded_boot != _HOST_BOOT_ID:
-                fresh = False
-                stale_reason = "The live sample belongs to a different boot."
+            backend = str(run.metadata.get("backend", ""))
+            stamp_us = entry["stamp_us"]
+            stale_reason = None
+            if backend == "sim":
+                # Sim logical stamps are not host time. Each sample carries its
+                # own capture-time host clock and boot; only matching evidence
+                # from the newest logical row, on this host, can be fresh. The
+                # run metadata clock is deliberately not consulted here.
+                payload = entry["payload"]
+                stamp_us = _host_clock_us(payload.get("host_stamp_us"))
+                host_boot_id = payload.get("host_boot_id")
+                if not _HOST_BOOT_ID:
+                    stale_reason = (
+                        "The service cannot verify the simulation host boot identity."
+                    )
+                elif not isinstance(host_boot_id, str) or not host_boot_id:
+                    stale_reason = "The simulation sample has no host boot identity."
+                elif host_boot_id != _HOST_BOOT_ID:
+                    stale_reason = "The simulation sample belongs to a different boot."
+                elif stamp_us is None:
+                    stale_reason = "The simulation sample has no host capture clock."
             else:
-                # Real runtime stamps and the service's monotonic clock share
-                # one host epoch, so the row's own tick age is the bound. A
-                # future stamp is not evidence either.
-                stamp_age_ms = int((now * 1000.0 - entry["stamp_us"]) / 1000.0)
+                clock = run.clock if isinstance(run.clock, dict) else {}
+                recorded_boot = str(clock.get("boot_id") or "")
+                verified_clock = (
+                    clock.get("clock") == "linux_clock_monotonic"
+                    and clock.get("available") is True
+                    and bool(recorded_boot)
+                    and bool(_HOST_BOOT_ID)
+                )
+                if not verified_clock:
+                    # Arrival alone cannot prove that a queued sample is current.
+                    stale_reason = (
+                        "The live sample clock is not a verified same-host "
+                        "monotonic clock."
+                    )
+                elif recorded_boot != _HOST_BOOT_ID:
+                    stale_reason = "The live sample belongs to a different boot."
+            fresh = False
+            if stale_reason is None:
+                stamp_age_ms = int((now * 1000.0 - stamp_us) / 1000.0)
                 if stamp_age_ms < -self.BENCH_FUTURE_TOLERANCE_MS:
-                    fresh = False
-                    stale_reason = "The live sample timestamp is in the future."
+                    stale_reason = (
+                        "The simulation sample host capture time is in the future."
+                        if backend == "sim"
+                        else "The live sample timestamp is in the future."
+                    )
                 else:
-                    if stamp_age_ms >= 0:
-                        age_ms = max(age_ms, stamp_age_ms)
+                    age_ms = max(age_ms, stamp_age_ms)
                     fresh = age_ms <= self.BENCH_FRESH_MS
-                    stale_reason = None
             return {
                 "available": True,
                 "fresh": fresh,

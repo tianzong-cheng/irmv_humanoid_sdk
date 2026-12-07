@@ -116,6 +116,11 @@ class Backend {
 
   // Optional pose coordinates from the latest read, independent of Bench.
   virtual BenchPose BenchPoseLatest() const { return BenchPose{}; }
+
+  // True host capture time of the most recent feedback sample when the backend
+  // transports it (Simulation); 0 means unavailable. It is never a logical
+  // control stamp.
+  virtual protocol::TimeUs FeedbackHostStampUs() const noexcept { return 0; }
 };
 
 }  // namespace irmv::hardware

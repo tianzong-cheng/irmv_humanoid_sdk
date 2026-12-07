@@ -134,11 +134,11 @@ struct RecordSample {
   // These fields travel with the sample to the live telemetry socket and are
   // never written into the on-disk row: the current-run view is the only
   // consumer, and history is not evidence of the machine's present standby
-  // state. `bench_ready` is continuously derived from per-axis disable
-  // acceptance and fresh Mode=0 heartbeat evidence, never from host acceptance
-  // alone. `bench_pose_*` carries the measured logical joints of the current
-  // latched tick, with a paired AB assembly already converted to its PR
-  // coordinates by the same read that produced the torque estimate.
+  // state. Real Bench readiness comes from per-axis disable submission and
+  // fresh standby feedback; Sim reports its virtual actuator latch. The pose
+  // fields may carry paired PR coordinates instead of the active AB layout.
+  // Sim captures host time alongside logical time for live freshness only.
+  protocol::TimeUs host_stamp_us{0};
   bool bench_latched{false};
   bool bench_ready{false};
   char bench_key{'b'};
@@ -178,6 +178,7 @@ struct RecordSample {
            measured_tau_est == other.measured_tau_est &&
            joint_valid == other.joint_valid &&
            output_torque == other.output_torque &&
+           host_stamp_us == other.host_stamp_us &&
            bench_latched == other.bench_latched &&
            bench_ready == other.bench_ready && bench_key == other.bench_key &&
            backend == other.backend &&

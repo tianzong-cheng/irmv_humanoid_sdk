@@ -80,6 +80,19 @@ rejected(changed(feedback, 68, "d", float("nan")))
 rejected(changed(feedback, 76, "I", 65))
 rejected(changed(feedback, 76, "I", 2**32 - 1))
 
+# Optional nonzero Feedback host capture stamp. Absent/zero keeps legacy bytes;
+# an explicit zero trailer and partial trailers are rejected.
+_stamp_frame = p.golden_frames()[1]
+_stamp_payload = dict(_stamp_frame.payload)
+_stamp_payload["host_stamp_us"] = 987654321
+_stamp_wire = p.encode(replace(_stamp_frame, payload=_stamp_payload))
+assert p.decode(_stamp_wire).payload["host_stamp_us"] == 987654321
+assert len(_stamp_wire) == len(feedback) + 8
+_zero = _stamp_wire[:-8] + b"\x00" * 8
+rejected(_zero)
+rejected(_stamp_wire[:-1])
+assert "host_stamp_us" not in p.decode(feedback).payload
+
 
 # Every f64 slot of an otherwise well-formed wire must reject NaN and both
 # infinities. These wires keep the original length/version/kind header (only

@@ -572,9 +572,11 @@ void CopyFixedName(std::string_view text, char *destination,
 telemetry::RecordSample MakeRecordSample(
     const configuration::RuntimeConfig &config,
     const hardware::Backend &backend, const ExecutionFsm &fsm,
-    const runtime::TickResult &result, bool feedback_valid) {
+    const runtime::TickResult &result, bool feedback_valid,
+    protocol::TimeUs host_stamp_us) {
   telemetry::RecordSample sample;
   sample.stamp_us = result.state.stamp_us;
+  sample.host_stamp_us = host_stamp_us;
   sample.state_seq = result.state.state_seq;
   sample.execution_state = result.state.execution_state;
   sample.output_action = result.state.output_action;
@@ -1960,6 +1962,7 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
   // guessed around.
   telemetry::RecordClockIdentity record_clock;
   std::string record_clock_error;
+  telemetry::LiveTelemetryOptions live_telemetry;
   if (config.telemetry.recorder.enabled &&
       !telemetry::LoadRecordClockIdentity(&record_clock, &record_clock_error)) {
     StderrFormat("robot_runtime: record clock identity unavailable: %s\n",
@@ -2049,6 +2052,7 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
     try {
       simulation_config =
           simulation::LoadBootstrap(config, simulation::Role::Runtime);
+      live_telemetry.host_boot_id = std::move(record_clock.boot_id);
       record_clock = telemetry::SimulationRecordClock(
           simulation_config->run_id, config.simulation->physics_dt_us,
           config.control_period_us);
@@ -2141,11 +2145,13 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
   std::unique_ptr<telemetry::Recorder> recorder;
   // The web outlet is a startup decision: the environment is read once here,
   // never by a control path. An empty or unset socket keeps the outlet off.
-  telemetry::LiveTelemetryOptions live_telemetry;
   if (const char *socket = std::getenv("IRMV_WEB_TELEMETRY_SOCKET");
       socket != nullptr && *socket != '\0') {
     live_telemetry.socket_path = socket;
   }
+  const bool capture_live_host_stamp = simulation_clock &&
+                                       !live_telemetry.socket_path.empty() &&
+                                       !live_telemetry.host_boot_id.empty();
   if (config.telemetry.recorder.enabled) {
     telemetry::RecorderConfig recorder_config;
     recorder_config.enabled = true;
@@ -2299,6 +2305,13 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
     const protocol::FeedbackSnapshot feedback = backend->Read(read_started_us);
     const protocol::TimeUs now =
         simulation_clock ? simulation_clock->NowUs() : MonotonicUs();
+    const bool record_due =
+        recorder && record_ratio != 0 &&
+        (simulation_clock ? simulation_record_schedule.Due(now)
+                          : record_tick % record_ratio == 0);
+    const auto host_stamp_us = record_due && capture_live_host_stamp
+                                   ? backend->FeedbackHostStampUs()
+                                   : 0;
     const TickResult result = fsm.Tick(now, feedback, *input, *backend);
     if (simulation_driver) {
       const auto end =
@@ -2366,22 +2379,18 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
       }
     }
 
-    if (recorder && record_ratio != 0) {
-      if (simulation_clock
-              ? simulation_record_schedule.Due(result.state.stamp_us)
-              : record_tick % record_ratio == 0) {
-        // The feedback of this tick is usable only when it describes every
-        // configured joint: a snapshot that is short or carries an invalid
-        // sample is recorded as such, never smoothed over.
-        bool feedback_valid =
-            result.state.feedback.count == config.joint_count();
-        for (std::uint32_t index = 0;
-             index < result.state.feedback.count && feedback_valid; ++index) {
-          feedback_valid = result.state.feedback.joints[index].valid;
-        }
-        static_cast<void>(recorder->TryRecord(
-            MakeRecordSample(config, *backend, fsm, result, feedback_valid)));
+    if (record_due) {
+      // The feedback must describe every configured joint. Never smooth
+      // over a short snapshot or an invalid measurement.
+      bool feedback_valid = result.state.feedback.count == config.joint_count();
+      for (std::uint32_t index = 0;
+           index < result.state.feedback.count && feedback_valid; ++index) {
+        feedback_valid = result.state.feedback.joints[index].valid;
       }
+      static_cast<void>(recorder->TryRecord(MakeRecordSample(
+          config, *backend, fsm, result, feedback_valid, host_stamp_us)));
+    }
+    if (recorder && record_ratio != 0) {
       ++record_tick;
     }
 

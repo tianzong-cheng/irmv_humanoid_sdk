@@ -178,6 +178,8 @@ int main() {
   CHECK(first_sample["payload"]["bench_pose_measured_q"][1] == -0.25);
   CHECK(first_sample["payload"]["bench_pose_joint_valid"][0] == true);
   CHECK(first_sample["payload"]["bench_pose_joint_valid"][1] == false);
+  CHECK(!first_sample["payload"].contains("host_stamp_us"));
+  CHECK(!first_sample["payload"].contains("host_boot_id"));
 
   // A refused send advances the transport sequence and is counted, but it does
   // not disturb the emitter identity or throw.
@@ -349,6 +351,22 @@ int main() {
     }
     CHECK(saw_application);
     std::filesystem::remove_all(root);
+  }
+
+  {
+    Captured sim_capture;
+    SetLiveTelemetrySendHookForTest(Capture, &sim_capture);
+    LiveTelemetryOptions options{MakeSocketPath(), "sim-host-boot"};
+    LiveTelemetrySender sim_sender(options, Metadata());
+    auto sample = MakeSample(1);
+    std::snprintf(sample.backend.data(), sample.backend.size(), "%s", "sim");
+    sample.host_stamp_us = 9000000;
+    CHECK(sim_sender.TrySend("sample", EncodeLiveSample(sample)));
+    CHECK(sim_capture.messages.size() == 1);
+    const auto envelope = Json::parse(sim_capture.messages[0]);
+    CHECK(envelope["payload"]["stamp_us"] == "11000");
+    CHECK(envelope["payload"]["host_stamp_us"] == "9000000");
+    CHECK(envelope["payload"]["host_boot_id"] == "sim-host-boot");
   }
 
   SetLiveTelemetrySendHookForTest(nullptr, nullptr);
