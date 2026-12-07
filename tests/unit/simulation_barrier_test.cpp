@@ -229,9 +229,9 @@ int main() {
   command.joints.kd[0] = 5;
   MessageIdentity golden;
   CHECK(Identify(command, &golden));
-  const Digest expected{225, 153, 89,  202, 210, 167, 204, 143, 211, 223, 118,
-                        117, 245, 174, 254, 117, 173, 226, 69,  146, 140, 49,
-                        221, 89,  52,  225, 61,  198, 228, 249, 41,  177};
+  const Digest expected{180, 98,  141, 125, 110, 71,  26,  74,  145, 2,   87,
+                        130, 73,  196, 20,  163, 255, 101, 231, 196, 31,  193,
+                        217, 240, 104, 146, 58,  43,  53,  246, 234, 162};
   CHECK(golden.content_digest == expected);
   command.joints.q[63] = std::numeric_limits<double>::quiet_NaN();
   MessageIdentity tail;

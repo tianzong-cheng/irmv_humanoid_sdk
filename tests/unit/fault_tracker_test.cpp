@@ -430,8 +430,12 @@ int TestNoDynamicAllocation() {
   // Positive control: the monitor must observe a real allocation, otherwise a
   // broken override would let the zero-allocation assertion pass vacuously.
   const std::size_t control_before = allocation_count;
-  int *probe = new int(7);
-  delete probe;
+  // Call the replacement allocation functions directly: a new-expression may
+  // legally be elided, so `new int(7); delete probe;` is not a reliable
+  // positive control under an optimizing compiler.
+  int *probe = static_cast<int *>(::operator new(sizeof(int)));
+  *probe = 7;
+  ::operator delete(probe);
   CHECK(allocation_count == control_before + 1);
 
   // Construction and the steady-state tick must not allocate. The tracker is
