@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { ParseMesh, TransformMesh } from '../src/mesh_geometry.js';
+import {
+  ComputeMeshBounds,
+  LimitMeshTriangles,
+  ParseMesh,
+  ParseMeshGeometry,
+  TransformMesh,
+} from '../src/mesh_geometry.js';
 
 function binaryStl(triangles) {
   const buffer = new ArrayBuffer(84 + triangles.length * 50);
@@ -99,6 +105,52 @@ test('rejects a malformed binary STL length', () => {
   assert.match(parsed.error, /STL/);
 });
 
+test('bounds a dense display mesh deterministically and stays inside it', () => {
+  const grid = 60;
+  const positions = new Float32Array(grid * grid * 2 * 9);
+  let offset = 0;
+  const push = (x, y) => {
+    positions[offset++] = x;
+    positions[offset++] = y;
+    positions[offset++] = 0;
+  };
+  for (let row = 0; row < grid; row += 1) {
+    for (let column = 0; column < grid; column += 1) {
+      const x = column / grid;
+      const y = row / grid;
+      const size = 1 / grid;
+      push(x, y);
+      push(x + size, y);
+      push(x, y + size);
+      push(x + size, y);
+      push(x + size, y + size);
+      push(x, y + size);
+    }
+  }
+  const bounds = ComputeMeshBounds(positions);
+  const limited = LimitMeshTriangles(positions, bounds, 500);
+  assert.ok(limited instanceof Float32Array);
+  assert.ok(limited.length / 9 <= 500);
+  assert.ok(limited.length > 0);
+  assert.deepEqual(limited, LimitMeshTriangles(positions, bounds, 500));
+  for (const value of limited) {
+    assert.ok(Number.isFinite(value));
+  }
+  const limitedBounds = ComputeMeshBounds(limited);
+  const tolerance = (bounds[3] - bounds[0]) / 60;
+  assert.ok(limitedBounds[0] >= bounds[0] - tolerance);
+  assert.ok(limitedBounds[3] <= bounds[3] + tolerance);
+  assert.ok(limitedBounds[0] <= limitedBounds[3]);
+});
+
+test('keeps a mesh that already fits the display budget unchanged', () => {
+  const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+  assert.equal(
+    LimitMeshTriangles(positions, ComputeMeshBounds(positions), 1),
+    positions,
+  );
+});
+
 test('transforms mesh vertices by the URDF visual rotation and origin', () => {
   const triangle = [
     [
@@ -127,4 +179,60 @@ test('transforms mesh vertices by the URDF visual rotation and origin', () => {
     [2, 1, 1],
   );
   near(scaled[0][0][0], 2);
+});
+
+test('returns flat non-indexed buffers with local bounds', () => {
+  const parsed = ParseMeshGeometry(
+    'meshes/base.stl',
+    binaryStl([
+      [
+        [1, 2, 3],
+        [4, 5, 6],
+        [0, 0, 1],
+      ],
+      [
+        [-1, -2, -3],
+        [2, 2, 2],
+        [0, 0, 0],
+      ],
+    ]),
+  );
+  assert.equal(parsed.ok, true);
+  assert.ok(parsed.positions instanceof Float32Array);
+  assert.equal(parsed.positions.length, 18);
+  assert.deepEqual(Array.from(parsed.positions.slice(9, 12)), [-1, -2, -3]);
+  assert.deepEqual(parsed.bounds, [-1, -2, -3, 4, 5, 6]);
+  assert.deepEqual(ComputeMeshBounds(parsed.positions), parsed.bounds);
+});
+
+test('flattens OBJ polygon fans and negative indices without an index buffer', () => {
+  const parsed = ParseMeshGeometry(
+    'meshes/base.obj',
+    `v 0 0 0
+v 1 0 0
+v 1 1 0
+v 0 1 0
+f -4 -3 -2 -1
+`,
+  );
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.positions.length, 18);
+  assert.deepEqual(
+    Array.from(parsed.positions.slice(0, 9)),
+    [0, 0, 0, 1, 0, 0, 1, 1, 0],
+  );
+  assert.deepEqual(
+    Array.from(parsed.positions.slice(9)),
+    [0, 0, 0, 1, 1, 0, 0, 1, 0],
+  );
+  assert.deepEqual(parsed.bounds, [0, 0, 0, 1, 1, 0]);
+});
+
+test('refuses a mesh larger than the bounded asset length', () => {
+  const parsed = ParseMeshGeometry(
+    'meshes/base.obj',
+    new Uint8Array(64 * 1024 * 1024 + 1),
+  );
+  assert.equal(parsed.ok, false);
+  assert.match(parsed.error, /64 MiB/);
 });
