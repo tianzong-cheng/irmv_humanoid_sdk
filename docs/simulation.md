@@ -48,15 +48,17 @@ For daily use, install the `sim` preset as described in the
 [README](../README.md#launch-an-installed-sdk), provision `run.json` as
 `etc/irmv/run.json` with its `instance.json`, `model.json` and
 `simulation.json` references intact, and declare the robot description once in
-`model.json` as `urdf_path` (resolved against that file) with `imu_link`. Each
-launch converts that URDF to the engine asset in a fresh private run directory;
-there is no cached conversion. Run `irmv-sdk`.
+`model.json` as `urdf_path` (resolved against that file) with `imu_link`.
+If `simulation.json` is a preparation profile, each launch converts the source
+URDF in a fresh directory. If it is already bound to a prepared MJCF, the
+launcher verifies that asset instead. `prepare_simulation_asset.py` includes
+a local URDF and matching meshes for Studio so the prepared configuration can
+also show the live pose. Run `irmv-sdk`.
 Use `--web` for IRMV Studio and `--viewer` for a native window. `--web`
 always prints the URL once Studio is ready and tries to open it in the
 default browser on a desktop. If it doesn't open, use the printed URL.
-The installed entry allocates a fresh private simulation run directory on each
-invocation and prints its evidence path. It leaves the provisioned configuration
-unchanged.
+Both model-aware forms get a fresh socket directory on each launch. The
+launcher leaves provisioned configuration unchanged.
 
 For direct execution from the source tree:
 

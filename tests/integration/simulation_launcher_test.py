@@ -45,6 +45,49 @@ class LauncherTest(unittest.TestCase):
                 )
             )
 
+    def test_bench_key_is_advertised_for_sim_and_remaps(self):
+        import json
+
+        from sdk_launch import configured_backend, render_key_legend
+        from sim_launch import key_legend, viewer_key_allowlist
+
+        self.assertEqual(key_legend({}), ["b=Bench (restart to regain control)"])
+        self.assertIn("b", viewer_key_allowlist({}))
+        remapped = viewer_key_allowlist({"bench": "k", "initialize": "i"})
+        self.assertIn("k", remapped)
+        self.assertNotIn("b", remapped)
+        self.assertIn("k=Bench (restart to regain control)", key_legend({"bench": "k"}))
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "run.json").write_text(
+                json.dumps(
+                    {
+                        "robot_instance": "instance.json",
+                        "input": {"bindings": {}},
+                    }
+                )
+            )
+            instance = root / "instance.json"
+            for backend, shown in (("sim", True), ("fake", False)):
+                instance.write_text(json.dumps({"backend": backend}))
+                self.assertEqual(configured_backend(str(root / "run.json")), backend)
+                lines = render_key_legend(str(root / "run.json"))
+                self.assertEqual(
+                    any("b=Bench" in line for line in lines), shown, (backend, lines)
+                )
+            (root / "run.json").write_text(
+                json.dumps(
+                    {
+                        "robot_instance": "instance.json",
+                        "input": {"bindings": {"bench": "k"}},
+                    }
+                )
+            )
+            instance.write_text(json.dumps({"backend": "sim"}))
+            text = "\n".join(render_key_legend(str(root / "run.json")))
+            self.assertIn("k=Bench", text)
+            self.assertNotIn("b=Bench", text)
+
     def test_cli_rejects_nonlocal_source_before_interpreter(self):
         import subprocess
 
@@ -364,6 +407,7 @@ class ModelLaunchTest(unittest.TestCase):
             snapshot = SimpleNamespace(
                 config=Path(d) / "private" / "run.json",
                 directory=Path(d) / "private",
+                imu_link="torso",
                 asset=dict(imu_body="torso"),
             )
             normalized = dict(
@@ -387,6 +431,9 @@ class ModelLaunchTest(unittest.TestCase):
                 ) as normalize,
             ):
                 result = owner.preflight()
+                snapshot.imu_link = "pelvis"
+                with self.assertRaisesRegex(ValueError, "IMU link.*torso"):
+                    owner.preflight()
             self.assertEqual(owner.active_config, snapshot.config)
             self.assertEqual(normalize.call_args.args[0][1], str(snapshot.config))
             self.assertEqual(result["engine_config"]["imu_body"], "torso")
@@ -869,6 +916,12 @@ class OwnershipTest(unittest.TestCase):
     def test_owner_closes_active_application(self):
         self.active_close("healthy")
 
+    def test_bench_latch_keeps_phases_and_stops_without_actuator_write(self):
+        self.active_close("bench")
+
+    def test_bench_application_exit_confirms_no_drive_then_owner_closes(self):
+        self.active_close("bench_exit")
+
     def test_owner_cancels_pending_inference(self):
         self.active_close("pending")
 
@@ -918,6 +971,13 @@ class OwnershipTest(unittest.TestCase):
                 super().close()
 
         class Keys(Runner):
+            torques = []
+
+            def _advance(self, event):
+                if event.frame is not None and event.frame.kind == 3:
+                    self.torques.append(event.frame.payload)
+                return super()._advance(event)
+
             def _actions(self, actions):
                 for action in actions:
                     if (
@@ -925,6 +985,11 @@ class OwnershipTest(unittest.TestCase):
                         and action.peer == 3
                         and action.frame.kind == 15
                     ):
+                        if mode in ("bench", "bench_exit"):
+                            if action.frame.control_step in (100, 300):
+                                owner.children[1].stdin.write(b"b")
+                                owner.children[1].stdin.flush()
+                            continue
                         key = {60: b"d", 70: b"i", 120: b"l"}.get(
                             action.frame.control_step
                         )
@@ -1033,6 +1098,13 @@ class OwnershipTest(unittest.TestCase):
                         ready = "simulation inference pending" in output
                     elif mode == "fault":
                         ready = "cause=InitializationFailed" in output
+                    elif mode in ("bench", "bench_exit"):
+                        ready = (
+                            "behavior=Bench" in output
+                            and owner.runner.coordinator.state == "RuntimeTick"
+                            and sum(t["write_id"] == 0 for t in owner.runner.torques)
+                            >= 2
+                        )
                     else:
                         ready = owner.runner.coordinator.step >= 150
                     if ready:
@@ -1047,10 +1119,26 @@ class OwnershipTest(unittest.TestCase):
                     )
                     time.sleep(0.002)
                 self.assertTrue(ready, (mode, output))
+                self.assertGreater(
+                    owner.runner.coordinator.feedback.host_stamp_us, 0, mode
+                )
                 self.assertFalse(owner.runner.coordinator.runtime_only)
                 self.assertIsNone(owner.children[1].poll())
                 if mode == "disconnect":
                     owner.children[1].kill()
+                if mode == "bench_exit":
+                    owner.children[1].stdin.write(b"x")
+                    owner.children[1].stdin.flush()
+                    deadline = time.monotonic() + 5
+                    while (
+                        owner.children[1].poll() is None and time.monotonic() < deadline
+                    ):
+                        time.sleep(0.002)
+                    self.assertEqual(owner.children[1].poll(), 0)
+                    text = (d / "run/application.log").read_text()
+                    self.assertIn("exit no-drive=confirmed", text)
+                    self.assertTrue(owner.runner.coordinator.runtime_only)
+                    self.assertFalse(owner.runner.coordinator.stop_proven)
                 owner.notify_shutdown()
                 outcome = owner.wait()
                 print(
@@ -1101,10 +1189,72 @@ class OwnershipTest(unittest.TestCase):
                 self.assertEqual(engines[0].closes, 1)
                 self.assertTrue(engines[0].closed)
                 self.assertEqual(engines[0].tau, (0.0, 0.0))
-                self.assertTrue(owner.runner.coordinator.torque["accepted"])
-                self.assertEqual(
-                    owner.runner.coordinator.states[-1]["execution_state"], 1
-                )
+                if mode in ("bench", "bench_exit"):
+                    torques = owner.runner.torques
+                    first = next(
+                        index
+                        for index, torque in enumerate(torques)
+                        if not torque["accepted"]
+                    )
+                    self.assertEqual(torques[first]["write_id"], 0)
+                    self.assertEqual(torques[first]["tau"], ())
+                    self.assertTrue(
+                        all(
+                            not torque["accepted"]
+                            and torque["write_id"] == 0
+                            and not torque["tau"]
+                            for torque in torques[first:]
+                        )
+                    )
+                    c = owner.runner.coordinator
+                    self.assertFalse(c.torque["accepted"])
+                    self.assertEqual(c.torque["write_id"], 0)
+                    self.assertEqual(c.states[-1]["execution_state"], 5)
+                    self.assertEqual(c.states[-1]["output_action"], 3)
+                    with (d / "run/simulation.jsonl").open() as sidecar:
+                        rows = [json.loads(line) for line in sidecar]
+                    self.assertTrue(
+                        any(
+                            row.get("kind") == "event_frame"
+                            and row["frame"]["name"] == "Torque"
+                            and row["frame"]["payload"]["write_id"] == 0
+                            for row in rows
+                        )
+                    )
+                    self.assertTrue(
+                        all(
+                            row["frame"]["payload"]["accepted"]
+                            for row in rows
+                            if row.get("kind") == "write_accepted"
+                        )
+                    )
+                    from simulation.evaluate import audit_evidence
+
+                    metrics = {}
+                    with self.assertRaisesRegex(ValueError, "base never released"):
+                        audit_evidence(
+                            d / "run/simulation.jsonl",
+                            c.b,
+                            duration_us=0,
+                            fall={},
+                            intent=(0, 0, 0),
+                            metrics=metrics,
+                        )
+                    intervals = [
+                        row["frame"]["payload"]["write_id"]
+                        for row in rows
+                        if row.get("kind") == "AppliedToStep"
+                    ]
+                    self.assertIn(0, intervals)
+                    self.assertEqual(
+                        metrics["completed_applied_intervals"],
+                        sum(write_id != 0 for write_id in intervals),
+                    )
+                else:
+                    self.assertTrue(owner.runner.coordinator.torque["accepted"])
+                    self.assertEqual(
+                        owner.runner.coordinator.states[-1]["execution_state"], 1
+                    )
             finally:
                 owner.close()
 

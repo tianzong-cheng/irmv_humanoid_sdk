@@ -56,6 +56,7 @@ def main(argv: list[str] | None = None) -> int:
             else None,
             urdf=bench.urdf if bench else None,
             imu_link=bench.imu_link if bench else None,
+            asset_root=bench.asset_root if bench else None,
         )
     except (OSError, ValueError) as error:
         print(f"experiment_web: {error}", file=sys.stderr)

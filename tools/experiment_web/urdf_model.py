@@ -1,8 +1,11 @@
 """Parse one operator-supplied URDF into the read-only bench pose model.
 
-Only the URDF's own directory is a bundle root. Every referenced mesh must
-resolve inside it; the normalised model and the exact asset whitelist are what
-the service serves, never an arbitrary path from the browser.
+The bundle root is the URDF's own directory unless the caller supplies an
+explicitly confined root, as the Sim preparation source needs for its
+`urdf/robot.urdf` plus sibling `meshes/` layout. Every referenced mesh must
+resolve inside that root; the normalised model and the exact canonical asset
+whitelist are what the service serves, never an arbitrary path from the
+browser.
 """
 
 from __future__ import annotations
@@ -135,9 +138,23 @@ def _mesh_path(filename: str, bundle_root: Path, urdf_dir: Path) -> Path:
     return candidate
 
 
-def load_urdf(path: Path) -> tuple[dict, dict[str, Path]]:
-    """Return the browser model and the exact asset whitelist."""
+def load_urdf(
+    path: Path, asset_root: Path | None = None
+) -> tuple[dict, dict[str, Path]]:
+    """Return the browser model and the exact asset whitelist.
+
+    `asset_root` must be an existing absolute directory that contains the
+    URDF. Without it the URDF's own directory is the bundle root.
+    """
     urdf_path = Path(path).resolve()
+    if asset_root is None:
+        bundle_root = urdf_path.parent
+    else:
+        bundle_root = Path(asset_root).resolve()
+        if not bundle_root.is_dir():
+            raise UrdfError("the asset root is not a directory")
+        if not urdf_path.is_relative_to(bundle_root):
+            raise UrdfError("the URDF leaves the declared asset root")
     if not urdf_path.is_file():
         raise UrdfError(f"the URDF does not exist: {urdf_path}")
     if urdf_path.stat().st_size > _MAX_URDF_BYTES:
@@ -156,7 +173,6 @@ def load_urdf(path: Path) -> tuple[dict, dict[str, Path]]:
     if root.tag != "robot":
         raise UrdfError("the document root is not a robot")
     robot_name = root.get("name", "")
-    bundle_root = urdf_path.parent
 
     links = []
     link_names = set()

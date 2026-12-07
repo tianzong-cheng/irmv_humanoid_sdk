@@ -391,8 +391,11 @@ class ValidationTest(unittest.TestCase):
         import numpy as np
 
         sys.path.insert(0, str(ROOT / "tools"))
+        from experiment_web.run_config import resolve_bench_model
+        from experiment_web.urdf_model import load_urdf
         from prepare_simulation_asset import prepare
         from simulation.layers import resolve as resolve_layers
+        from simulation.model_launch import prepare_snapshot
 
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
@@ -494,6 +497,24 @@ class ValidationTest(unittest.TestCase):
                         )
                     self.assertFalse(target.exists())
             layers = resolve_layers(config)
+            pose = resolve_bench_model(config)
+            self.assertEqual(pose.imu_link, "pelvis")
+            description, meshes = load_urdf(pose.urdf)
+            self.assertEqual(description["root_link"], pose.imu_link)
+            self.assertEqual(set(meshes), {"meshes/decoy.obj"})
+            runs = [p / "first-launch", p / "second-launch"]
+            for path in runs:
+                path.mkdir()
+            with patch("simulation.model_launch.tempfile.mkdtemp", side_effect=runs):
+                snapshots = [prepare_snapshot(config) for _ in runs]
+            for path, launch in zip(runs, snapshots, strict=True):
+                staged = resolve_layers(launch.config)
+                self.assertEqual(
+                    staged.simulation_model_path(), layers.simulation_model_path()
+                )
+                self.assertEqual(
+                    staged.simulation["socket_directory"], str(path / "run")
+                )
             simulation = layers.simulation
             self.assertEqual(
                 simulation["initial_joint_position"],

@@ -749,6 +749,10 @@ def monotonic_us() -> int:
     return int(time.monotonic() * 1_000_000)
 
 
+def host_boot_id() -> str:
+    return Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+
+
 def bench_bundle(base: Path, urdf_text: str = BENCH_URDF) -> Path:
     bundle = base / "bench"
     (bundle / "meshes").mkdir(parents=True, exist_ok=True)
@@ -759,11 +763,48 @@ def bench_bundle(base: Path, urdf_text: str = BENCH_URDF) -> Path:
     return urdf
 
 
+def sim_preparation_bundle(
+    base: Path,
+    mesh: str = "../meshes/base.stl",
+    urdf_dir: str = "urdf",
+) -> tuple[Path, Path]:
+    """A production-shaped Sim source: `urdf/robot.urdf` plus sibling meshes."""
+    profile = base / "robot"
+    (profile / urdf_dir).mkdir(parents=True, exist_ok=True)
+    (profile / "meshes").mkdir(parents=True, exist_ok=True)
+    (profile / "meshes" / "base.stl").write_text(BENCH_STL, encoding="utf-8")
+    (base / "outside.stl").write_text(BENCH_STL, encoding="utf-8")
+    urdf = profile / urdf_dir / "robot.urdf"
+    urdf.write_text(BENCH_URDF.replace("meshes/base.stl", mesh), encoding="utf-8")
+    simulation = profile / "simulation.json"
+    simulation.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "engine": "mujoco_warp",
+                "physics_dt_us": 1000,
+                "physics": {
+                    "self_collision": False,
+                    "joint_damping": 0,
+                    "joint_frictionloss": 0,
+                    "contact_friction": [1.0, 0.005, 0.0001],
+                    "ground_clearance_m": 0.002,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    return urdf, simulation
+
+
 def run_config(
     base: Path,
     urdf: Path | None = None,
     imu_link: str | None = None,
     urdf_path: str | None = None,
+    *,
+    backend: str | None = None,
+    simulation: Path | None = None,
 ) -> Path:
     """Write run -> instance -> model, each reference relative to its file.
 
@@ -782,6 +823,10 @@ def run_config(
         model["imu_link"] = imu_link
     (model_dir / "model.json").write_text(json.dumps(model), encoding="utf-8")
     instance = {"schema_version": 1, "robot_model": "model/model.json"}
+    if backend is not None:
+        instance["backend"] = backend
+    if simulation is not None:
+        instance["simulation"] = os.path.relpath(simulation, deployment)
     (deployment / "instance.json").write_text(json.dumps(instance), encoding="utf-8")
     config = base / "config" / "run.json"
     config.parent.mkdir(parents=True, exist_ok=True)
@@ -828,11 +873,15 @@ class BenchServerTest(unittest.TestCase):
         imu_link: str | None = None,
         *,
         pair: bool = True,
+        backend: str | None = None,
+        simulation: Path | None = None,
     ) -> None:
         self.config = run_config(
             self.base,
             (urdf or self.urdf) if pair else None,
             imu_link,
+            backend=backend,
+            simulation=simulation,
         )
         self.process, self.url = start_server(
             READER,
@@ -882,6 +931,26 @@ class BenchServerTest(unittest.TestCase):
             "imu_valid": True,
             "imu_orientation_rpy": [0.0, 0.0, 0.0],
         }
+
+    def sim_sample(
+        self,
+        host_stamp_us: int,
+        seq: int = 11,
+        state: int = 5,
+        action: int = 3,
+        *,
+        boot_id: str | None = None,
+        include_stamp: bool = True,
+        include_boot: bool = True,
+        logical_stamp: int = 5000,
+    ) -> dict:
+        payload = self.sample(logical_stamp, seq, state, action)
+        payload["backend"] = "sim"
+        if include_stamp:
+            payload["host_stamp_us"] = str(host_stamp_us)
+        if include_boot:
+            payload["host_boot_id"] = boot_id if boot_id is not None else host_boot_id()
+        return payload
 
     def test_bench_state_is_unavailable_without_an_active_runtime(self) -> None:
         self.start()
@@ -1001,6 +1070,47 @@ class BenchServerTest(unittest.TestCase):
         self.assertEqual(status, 400)
         status, _ = call(opener(), "GET", f"{self.url}bench-asset/meshes/base.stl")
         self.assertEqual(status, 401)
+
+    def test_sim_preparation_original_urdf_uses_the_converter_asset_root(self) -> None:
+        urdf, simulation = sim_preparation_bundle(self.base)
+        self.start(urdf, backend="sim", simulation=simulation)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/urdf")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["available"])
+        self.assertEqual(
+            [asset["path"] for asset in body["assets"]], ["meshes/base.stl"]
+        )
+        asset_url = self.url.rstrip("/") + body["assets"][0]["url"]
+        status, content = call(self.http, "GET", asset_url)
+        self.assertEqual(status, 200)
+        self.assertEqual(content, BENCH_STL)
+
+    def test_sim_preparation_non_urdf_parent_is_not_widened(self) -> None:
+        urdf, simulation = sim_preparation_bundle(self.base, urdf_dir="profile")
+        self.start(urdf, backend="sim", simulation=simulation)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/urdf")
+        self.assertEqual(status, 200)
+        self.assertFalse(body["available"])
+        self.assertIn("leaves the local bundle", body["error"])
+
+    def test_sim_preparation_asset_outside_the_converter_root_is_refused(self) -> None:
+        urdf, simulation = sim_preparation_bundle(self.base, mesh="../../outside.stl")
+        self.start(urdf, backend="sim", simulation=simulation)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/urdf")
+        self.assertEqual(status, 200)
+        self.assertFalse(body["available"])
+        self.assertIn("leaves the local bundle", body["error"])
+
+    def test_prepared_sim_keeps_the_urdf_directory_asset_root(self) -> None:
+        urdf, simulation = sim_preparation_bundle(self.base)
+        prepared = json.loads(simulation.read_text(encoding="utf-8"))
+        prepared["model_path"] = "robot.xml"
+        simulation.write_text(json.dumps(prepared), encoding="utf-8")
+        self.start(urdf, backend="sim", simulation=simulation)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/urdf")
+        self.assertEqual(status, 200)
+        self.assertFalse(body["available"])
+        self.assertIn("leaves the local bundle", body["error"])
 
     def test_operator_imu_link_supplies_the_unknown_frame(self) -> None:
         metadata = json.loads((self.run / "meta.json").read_text(encoding="utf-8"))
@@ -1142,6 +1252,186 @@ class BenchServerTest(unittest.TestCase):
         result = self.launch("--urdf", str(self.urdf), "--imu-link", "base_link")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unrecognized arguments", result.stderr)
+
+
+class SimBenchServerTest(unittest.TestCase):
+    """Sim Bench freshness comes from each sample's host capture evidence.
+
+    Only the harness methods are reused; the Real Bench cases above keep their
+    own payload contract and must not run under Sim metadata.
+    """
+
+    start = BenchServerTest.start
+    send = BenchServerTest.send
+    sample = BenchServerTest.sample
+    sim_sample = BenchServerTest.sim_sample
+    launch = BenchServerTest.launch
+    tearDown = BenchServerTest.tearDown
+
+    def setUp(self) -> None:
+        BenchServerTest.setUp(self)
+        self.run = runtime_run(
+            self.records,
+            "run_sim",
+            boot_id=host_boot_id(),
+            backend="sim",
+            joints=["left_hip", "left_knee"],
+            imu_frame="base_link",
+        )
+
+    def test_sim_freshness_uses_the_sample_host_capture_clock(self) -> None:
+        self.start()
+        self.send("hello", 1, {})
+        self.send("sample", 2, self.sim_sample(monotonic_us(), seq=11, state=1))
+        time.sleep(0.1)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/state")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["available"])
+        self.assertTrue(body["fresh"])
+        self.assertEqual(body["backend"], "sim")
+        self.assertEqual(body["sample"]["backend"], "sim")
+        self.assertGreater(body["expires_in_ms"], 0)
+
+    def test_sim_ignores_an_unusable_run_clock_metadata(self) -> None:
+        metadata = json.loads((self.run / "meta.json").read_text(encoding="utf-8"))
+        metadata["clock"] = {
+            "clock": "linux_clock_monotonic",
+            "boot_id": "metadata-boot-not-this-host",
+            "available": False,
+        }
+        (self.run / "meta.json").write_text(json.dumps(metadata), encoding="utf-8")
+        self.start()
+        self.send("hello", 1, {})
+        self.send("sample", 2, self.sim_sample(monotonic_us(), seq=11, state=1))
+        time.sleep(0.1)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/state")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["available"])
+        self.assertTrue(body["fresh"])
+        self.assertIsNone(body["stale_reason"])
+
+    def test_sim_old_host_capture_is_not_fresh(self) -> None:
+        self.start()
+        self.send("hello", 1, {})
+        self.send(
+            "sample",
+            2,
+            self.sim_sample(monotonic_us() - 1_600_000, seq=11, state=1),
+        )
+        time.sleep(0.1)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/state")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["available"])
+        self.assertFalse(body["fresh"])
+        self.assertGreaterEqual(body["age_ms"], 1000)
+        self.assertEqual(body["expires_in_ms"], 0)
+
+    def test_sim_future_host_capture_is_not_fresh(self) -> None:
+        self.start()
+        self.send("hello", 1, {})
+        self.send(
+            "sample",
+            2,
+            self.sim_sample(monotonic_us() + 2_000_000, seq=11, state=1),
+        )
+        time.sleep(0.1)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/state")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["available"])
+        self.assertFalse(body["fresh"])
+        self.assertIn("future", body["stale_reason"])
+        self.assertIn("simulation", body["stale_reason"])
+
+    def test_sim_foreign_boot_is_not_fresh(self) -> None:
+        self.start()
+        self.send("hello", 1, {})
+        self.send(
+            "sample",
+            2,
+            self.sim_sample(monotonic_us(), seq=11, boot_id="another-boot"),
+        )
+        time.sleep(0.1)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/state")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["available"])
+        self.assertFalse(body["fresh"])
+        self.assertIn("different boot", body["stale_reason"])
+
+    def test_sim_missing_host_evidence_is_not_fresh(self) -> None:
+        self.start()
+        self.send("hello", 1, {})
+        self.send(
+            "sample",
+            2,
+            self.sim_sample(monotonic_us(), seq=11, boot_id=""),
+        )
+        time.sleep(0.1)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/state")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["available"])
+        self.assertFalse(body["fresh"])
+        self.assertIn("no host boot", body["stale_reason"])
+
+        self.send("hello", 3, {})
+        self.send(
+            "sample",
+            4,
+            self.sim_sample(monotonic_us(), seq=12, include_stamp=False),
+        )
+        time.sleep(0.1)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/state")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["available"])
+        self.assertFalse(body["fresh"])
+        self.assertIn("no host capture clock", body["stale_reason"])
+
+    def test_sim_oversized_host_capture_is_not_fresh(self) -> None:
+        self.start()
+        self.send("hello", 1, {})
+        payload = self.sim_sample(monotonic_us(), seq=11)
+        payload["host_stamp_us"] = str(2**64)
+        self.send("sample", 2, payload)
+        time.sleep(0.1)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/state")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["available"])
+        self.assertFalse(body["fresh"])
+        self.assertIn("no host capture clock", body["stale_reason"])
+
+    def test_sim_reordered_samples_do_not_renew_freshness(self) -> None:
+        self.start()
+        self.send("hello", 1, {})
+        newest = self.sim_sample(monotonic_us(), seq=12)
+        self.send("sample", 2, newest)
+        time.sleep(0.6)
+        # A lower logical row arriving with a newer capture stamp must not
+        # replace the selected newest row or renew its age.
+        self.send("sample", 3, self.sim_sample(monotonic_us(), seq=11))
+        time.sleep(0.6)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/state")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["available"])
+        self.assertFalse(body["fresh"])
+        self.assertEqual(body["sample"]["state_seq"], "12")
+        # An exact retransmission of the newest row is not new evidence.
+        self.send("sample", 4, newest)
+        time.sleep(0.1)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/state")
+        self.assertFalse(body["fresh"])
+        self.assertEqual(body["sample"]["state_seq"], "12")
+
+    def test_sim_imu_frame_comes_from_the_declared_model_link(self) -> None:
+        metadata = json.loads((self.run / "meta.json").read_text(encoding="utf-8"))
+        metadata["imu"]["orientation_rpy"]["axis_frame"] = "unknown"
+        (self.run / "meta.json").write_text(json.dumps(metadata), encoding="utf-8")
+        self.start(imu_link="base_link")
+        self.send("hello", 1, {})
+        self.send("sample", 2, self.sim_sample(monotonic_us(), seq=11))
+        time.sleep(0.1)
+        status, body = call(self.http, "GET", f"{self.url}api/bench/state")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["imu"]["orientation_rpy"]["axis_frame"], "base_link")
+        self.assertEqual(body["imu_frame_source"], "operator")
 
 
 def main() -> int:

@@ -76,6 +76,7 @@ class ExperimentWebServer:
         telemetry_socket: Path | None = None,
         urdf: Path | None = None,
         imu_link: str | None = None,
+        asset_root: Path | None = None,
     ) -> None:
         self.records_root = Path(records_root)
         self.data_dir = Path(data_dir)
@@ -95,10 +96,17 @@ class ExperimentWebServer:
             supplied = Path(urdf)
             if not supplied.is_file():
                 raise ValueError(f"the URDF does not exist: {supplied}")
+            root = (
+                Path(asset_root).resolve()
+                if asset_root is not None
+                else supplied.resolve().parent
+            )
             try:
-                self.bench_urdf, self.bench_assets = load_urdf(supplied)
+                self.bench_urdf, self.bench_assets = load_urdf(
+                    supplied, asset_root=root
+                )
                 self.bench_asset_root_fd = os.open(
-                    supplied.resolve().parent,
+                    root,
                     os.O_RDONLY | os.O_DIRECTORY,
                 )
             except (OSError, UrdfError) as error:

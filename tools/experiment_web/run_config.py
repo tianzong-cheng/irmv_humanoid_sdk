@@ -22,6 +22,7 @@ class RunConfigError(ValueError):
 class BenchModel:
     urdf: Path | None
     imu_link: str | None
+    asset_root: Path | None = None
 
 
 def _document(path: Path) -> dict:
@@ -47,8 +48,35 @@ def _reference(document: dict, field: str, declaring: Path) -> Path:
     return (declaring.parent / reference).resolve()
 
 
+def _simulation_preparation(instance: dict, instance_path: Path) -> bool:
+    """True when a Sim instance still names a conversion-on-launch profile.
+
+    A prepared simulation layer owns `model_path`; only the preparation-only
+    form declares no prepared model. An unreadable or malformed layer is not
+    treated as preparation, so the asset root is never widened by accident.
+    """
+    if instance.get("backend") != "sim":
+        return False
+    reference = instance.get("simulation")
+    if not isinstance(reference, str) or not reference:
+        return False
+    path = (instance_path.parent / reference).resolve()
+    try:
+        simulation = _document(path)
+    except RunConfigError:
+        return False
+    return "model_path" not in simulation
+
+
 def resolve_bench_model(config: Path) -> BenchModel:
-    """Return the model's Bench pair, or an empty pair when it declares none."""
+    """Return the model's Bench pair, or an empty pair when it declares none.
+
+    The original Sim preparation source may live in `urdf/robot.urdf` and
+    reference the sibling `meshes/` as `../meshes/...`. Only that conventional
+    parent directory named `urdf` widens the asset root one level, matching the
+    Sim converter and never to `/`. Real runs, other layouts and prepared Sim
+    runs keep the stricter per-URDF-directory root.
+    """
     config = Path(config).resolve()
     run = _document(config)
     instance_path = _reference(run, "robot_instance", config)
@@ -69,7 +97,16 @@ def resolve_bench_model(config: Path) -> BenchModel:
     urdf = (model_path.parent / urdf_path).resolve()
     if not urdf.is_file():
         raise RunConfigError(f"{model_path}: the URDF does not exist: {urdf}")
-    return BenchModel(urdf=urdf, imu_link=imu_link)
+    asset_root = urdf.parent
+    if _simulation_preparation(instance, instance_path) and urdf.parent.name == "urdf":
+        # The conventional Sim source is `.../urdf/name.urdf` beside
+        # `.../meshes/`. Widen exactly that one level and never to `/`.
+        candidate = urdf.parent.parent.resolve()
+        if candidate.parent != candidate:
+            asset_root = candidate
+    if not urdf.is_relative_to(asset_root):
+        raise RunConfigError(f"{model_path}: the URDF leaves its asset root")
+    return BenchModel(urdf=urdf, imu_link=imu_link, asset_root=asset_root)
 
 
 __all__ = ["BenchModel", "RunConfigError", "resolve_bench_model"]

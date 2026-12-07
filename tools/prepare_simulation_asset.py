@@ -354,6 +354,12 @@ def _prepare_asset(
         intermediate_xml = Path(tmp) / "converted.xml"
         mj.mj_saveLastXML(str(intermediate_xml), model)
         xml = ET.parse(intermediate_xml)
+    # Reuse the same links and converted meshes for Studio, confined to the
+    # prepared directory. The source URDF remains the policy-bound input.
+    root.remove(ext)
+    for node in root.iter("mesh"):
+        node.set("filename", "meshes/" + Path(node.get("filename")).name)
+    tree.write(output / "robot.urdf", encoding="utf-8")
     r = xml.getroot()
     compiler = r.find("compiler")
     compiler.set("meshdir", "meshes")
@@ -699,6 +705,8 @@ def prepare(
         model_id=model_id,
         revision=revision,
         units=dict(position="rad", velocity="rad_s", torque="Nm"),
+        urdf_path="robot.urdf",
+        imu_link=bundle["imu_body"],
         joints=joints,
     )
     simulation_document = dict(

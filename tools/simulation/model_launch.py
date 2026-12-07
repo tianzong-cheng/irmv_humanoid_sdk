@@ -137,14 +137,14 @@ class LaunchSnapshot:
     source_config: Path
     urdf: Path
     imu_link: str
-    asset: dict
+    asset: dict | None
 
 
 def prepare_snapshot(config, metadata_python=None, converter=prepare_asset):
-    """Convert the model-selected URDF and write a private four-layer snapshot.
+    """Stage a fresh run, reusing an already bound asset when present.
 
-    Returns None when the model declares no URDF pair, so a legacy explicitly
-    prepared simulation layer remains usable untouched.
+    An explicitly prepared model's display URDF is not a conversion input.
+    Legacy configurations without a model description remain untouched.
     """
     layers = resolve(config)
     description = model_description(layers)
@@ -152,41 +152,48 @@ def prepare_snapshot(config, metadata_python=None, converter=prepare_asset):
         return None
     if layers.backend != "sim":
         raise ValueError("a model-declared URDF is only converted for the Sim backend")
+    directory = Path(tempfile.mkdtemp(prefix="irmv-sim-", dir="/tmp"))
     urdf, imu_link = description
     policy = _resolve_policy(layers)
-    if metadata_python is None:
-        metadata_python = metadata_interpreter()
-    directory = Path(tempfile.mkdtemp(prefix="irmv-sim-", dir="/tmp"))
-    bundle = converter(
-        urdf,
-        policy,
-        directory / "asset",
-        layers.simulation_path,
-        metadata_python,
-        reference_model=layers.model_path,
-        imu_link=imu_link,
-    )
-    source = bundle["source"]
-    simulation = dict(
-        schema_version=1,
-        engine=source["engine"],
-        engine_sha256=bundle["engine_sha256"],
-        physics_dt_us=source["physics_dt_us"],
-        socket_directory=str(directory / "run"),
-        model_path="asset/robot.xml",
-        asset_sha256=bundle["asset_sha256"],
-        base_body=bundle["base_body"],
-        imu_site=bundle["imu_site"],
-        weld_name=bundle["weld_name"],
-        initial_base_position=bundle["initial_base_position"],
-        initial_base_quaternion=bundle["initial_base_quaternion"],
-        initial_joint_position=bundle["initial_joint_position"],
-        joint_mapping=bundle["joint_mapping"],
-        physics=dict(source["physics"]),
-    )
-    for key in ("host_startup_timeout_us", "host_phase_timeout_us"):
-        if key in layers.simulation:
-            simulation[key] = layers.simulation[key]
+    bundle = None
+    if "model_path" in layers.simulation:
+        # The launcher independently verifies the bound MJCF and engine.
+        simulation = _document(layers.simulation_path)
+        simulation["model_path"] = str(layers.simulation_model_path())
+        simulation["socket_directory"] = str(directory / "run")
+    else:
+        if metadata_python is None:
+            metadata_python = metadata_interpreter()
+        bundle = converter(
+            urdf,
+            policy,
+            directory / "asset",
+            layers.simulation_path,
+            metadata_python,
+            reference_model=layers.model_path,
+            imu_link=imu_link,
+        )
+        source = bundle["source"]
+        simulation = dict(
+            schema_version=1,
+            engine=source["engine"],
+            engine_sha256=bundle["engine_sha256"],
+            physics_dt_us=source["physics_dt_us"],
+            socket_directory=str(directory / "run"),
+            model_path="asset/robot.xml",
+            asset_sha256=bundle["asset_sha256"],
+            base_body=bundle["base_body"],
+            imu_site=bundle["imu_site"],
+            weld_name=bundle["weld_name"],
+            initial_base_position=bundle["initial_base_position"],
+            initial_base_quaternion=bundle["initial_base_quaternion"],
+            initial_joint_position=bundle["initial_joint_position"],
+            joint_mapping=bundle["joint_mapping"],
+            physics=dict(source["physics"]),
+        )
+        for key in ("host_startup_timeout_us", "host_phase_timeout_us"):
+            if key in layers.simulation:
+                simulation[key] = layers.simulation[key]
     model = _document(layers.model_path)
     model["urdf_path"] = str(urdf)
     instance = _document(layers.instance_path)
@@ -201,7 +208,7 @@ def prepare_snapshot(config, metadata_python=None, converter=prepare_asset):
     (directory / "model.json").write_text(snapshot_json(model), encoding="utf-8")
     (directory / "instance.json").write_text(snapshot_json(instance), encoding="utf-8")
     (directory / "simulation.json").write_text(
-        json.dumps(simulation, indent=2) + "\n", encoding="utf-8"
+        snapshot_json(simulation), encoding="utf-8"
     )
     snapshot = directory / "run.json"
     snapshot.write_text(snapshot_json(run), encoding="utf-8")
