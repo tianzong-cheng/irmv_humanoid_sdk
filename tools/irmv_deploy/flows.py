@@ -158,6 +158,95 @@ def _preset(mode: str) -> str:
     return "robot" if mode == "real" else mode
 
 
+def _configure_arguments(preset: str, build_dir: Path, fresh: bool) -> list[str]:
+    command = ["cmake", "--preset", preset]
+    if fresh:
+        command.append("--fresh")
+    command.extend(["-B", str(build_dir)])
+    return command
+
+
+def _clear_configure_cache(build_dir: Path) -> None:
+    cache = build_dir / "CMakeCache.txt"
+    if cache.is_file() or cache.is_symlink():
+        cache.unlink()
+    files = build_dir / "CMakeFiles"
+    if files.is_dir():
+        shutil.rmtree(files)
+
+
+CACHE_PATH_KEYS = (
+    "CMAKE_CXX_COMPILER",
+    "CMAKE_C_COMPILER",
+    "CMAKE_TOOLCHAIN_FILE",
+    "CMAKE_AR",
+    "CMAKE_RANLIB",
+    "CMAKE_CXX_COMPILER_AR",
+    "CMAKE_CXX_COMPILER_RANLIB",
+    "CMAKE_C_COMPILER_AR",
+    "CMAKE_C_COMPILER_RANLIB",
+    "CMAKE_MAKE_PROGRAM",
+)
+
+
+def _cache_paths(build_dir: Path) -> dict[str, str]:
+    cache = build_dir / "CMakeCache.txt"
+    if not cache.is_file():
+        return {}
+    values: dict[str, str] = {}
+    try:
+        lines = cache.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {}
+    for line in lines:
+        for key in CACHE_PATH_KEYS:
+            if line.startswith(key + ":") and "=" in line:
+                values[key] = line.split("=", 1)[1].strip()
+    return values
+
+
+def _stale_cache_arguments(
+    build_dir: Path, cxx: str | None, cc: str | None
+) -> list[str]:
+    """Repair a cache whose configured compiler or toolchain was removed.
+
+    A previous attempt may have used a temporary toolchain. Reconfiguring from
+    that cache fails before the project can start. Passing the current
+    compilers only when the cached ones are missing preserves a valid cache and
+    its offline dependency prefixes.
+    """
+    values = _cache_paths(build_dir)
+    if not values:
+        return []
+    missing = [
+        key
+        for key in CACHE_PATH_KEYS
+        if values.get(key)
+        and values[key].startswith("/")
+        and not Path(values[key]).exists()
+    ]
+    if not missing:
+        return []
+    arguments: list[str] = []
+    if "CMAKE_CXX_COMPILER" in missing or "CMAKE_C_COMPILER" in missing:
+        if cxx is None or cc is None:
+            raise LayoutError(
+                "the build tree names a missing compiler; install a C++17 "
+                "compiler or remove the build cache"
+            )
+        arguments.extend(
+            [
+                f"-DCMAKE_CXX_COMPILER={cxx}",
+                f"-DCMAKE_C_COMPILER={cc}",
+            ]
+        )
+    for key in missing:
+        if key in ("CMAKE_CXX_COMPILER", "CMAKE_C_COMPILER"):
+            continue
+        arguments.extend(["-U", key])
+    return arguments
+
+
 def _build(
     runner: Runner,
     args: argparse.Namespace,
@@ -168,7 +257,21 @@ def _build(
     identity: host.Identity | None = None,
 ) -> None:
     preset = _preset(args.mode)
-    command = ["cmake", "--preset", preset, "-B", str(build_dir)]
+    fresh = getattr(args, "fresh", False)
+    if fresh and _cmake_version(runner) < (3, 24):
+        # --fresh was added in CMake 3.24. A Sim install may run on 3.22, so
+        # remove the cache directly; dependency source/build trees stay.
+        _clear_configure_cache(build_dir)
+        fresh = False
+    command = _configure_arguments(preset, build_dir, fresh)
+    if not fresh:
+        command.extend(
+            _stale_cache_arguments(
+                build_dir,
+                shutil.which("c++") or shutil.which("g++"),
+                shutil.which("cc") or shutil.which("gcc"),
+            )
+        )
     if args.mode == "real":
         assert identity is not None
         command.extend(

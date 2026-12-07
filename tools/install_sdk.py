@@ -33,6 +33,11 @@ def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--prefix", help="stable install prefix")
     parser.add_argument("--versions-dir", help="version directory parent")
     parser.add_argument("--build-dir", help="build tree (default: build/<preset>)")
+    parser.add_argument(
+        "--fresh",
+        action="store_true",
+        help="discard the CMake cache and configure from scratch",
+    )
     parser.add_argument("--config-dir", help="deployment files to copy")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     parser.add_argument("--keep", type=int, default=2)

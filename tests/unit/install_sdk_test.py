@@ -53,6 +53,48 @@ class PresetTest(unittest.TestCase):
         self.assertEqual(flows._preset("real"), "robot")
         self.assertEqual(flows._preset("sim"), "sim")
 
+    def test_stale_compiler_cache_is_repaired_without_dropping_the_cache(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build = Path(directory)
+            (build / "CMakeCache.txt").write_text(
+                "CMAKE_CXX_COMPILER:FILEPATH=/missing/g++\n"
+                "CMAKE_C_COMPILER:FILEPATH=/missing/gcc\n"
+                "IRMV_ONNXRUNTIME_PREFIX:FILEPATH=/opt/onnx\n",
+                encoding="utf-8",
+            )
+            arguments = flows._stale_cache_arguments(
+                build, "/usr/bin/c++", "/usr/bin/cc"
+            )
+            self.assertIn("-DCMAKE_CXX_COMPILER=/usr/bin/c++", arguments)
+            self.assertIn("-DCMAKE_C_COMPILER=/usr/bin/cc", arguments)
+            self.assertFalse(any(arg.startswith("-U") for arg in arguments))
+
+    def test_stale_toolchain_cache_is_removed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build = Path(directory)
+            (build / "CMakeCache.txt").write_text(
+                "CMAKE_TOOLCHAIN_FILE:FILEPATH=/missing/toolchain.cmake\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                flows._stale_cache_arguments(build, "/usr/bin/c++", "/usr/bin/cc"),
+                ["-U", "CMAKE_TOOLCHAIN_FILE"],
+            )
+
+    def test_configure_arguments_can_start_from_a_fresh_cache(self):
+        command = flows._configure_arguments("robot", Path("/tmp/irmv-build"), True)
+        self.assertEqual(
+            command,
+            [
+                "cmake",
+                "--preset",
+                "robot",
+                "--fresh",
+                "-B",
+                "/tmp/irmv-build",
+            ],
+        )
+
 
 class BuildIdTest(unittest.TestCase):
     def test_build_id_is_sanitized_and_stable(self):
