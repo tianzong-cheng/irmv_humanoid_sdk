@@ -228,7 +228,11 @@ class RunnerTest(unittest.TestCase):
             )
             self.assertEqual([f.kind for f in drain(3)], [1])
             torque = dict(
-                write_id=1, accepted=True, state_seq=1, command=identity(), tau=(2.0,)
+                write_id=1,
+                accepted=True,
+                state_seq=1,
+                command=identity(),
+                tau=(2.0,),
             )
             send(2, "Torque", torque)
             state = state_identity(0)
@@ -320,6 +324,73 @@ class RunnerTest(unittest.TestCase):
                 unblock.set()
                 runner.stop.set()
                 thread.join(1)
+
+    def test_worker_stamps_host_feedback_capture_time(self):
+        with tempfile.TemporaryDirectory() as d:
+            runner = Runner(boot(), str(pathlib.Path(d) / "bridge.sock"), FakeEngine)
+            thread = threading.Thread(target=runner._engine_worker, daemon=True)
+            thread.start()
+            try:
+                runner.jobs.put(Action("initialize"))
+                first = runner.results.get(timeout=1).feedback
+                self.assertGreater(first.host_stamp_us, 0)
+                runner.jobs.put(Action("step", torque=(0.0,), substeps=2))
+                second = runner.results.get(timeout=1).feedback
+                self.assertGreater(second.host_stamp_us, first.host_stamp_us)
+            finally:
+                runner.stop.set()
+                thread.join(1)
+
+    def test_no_drive_clears_once_and_never_applies_torque_again(self):
+        applied = []
+        cleared = []
+
+        class Observed(FakeEngine):
+            def apply_torque(self, torque):
+                applied.append(tuple(torque))
+                super().apply_torque(torque)
+
+            def clear_torque(self):
+                cleared.append(True)
+                super().clear_torque()
+
+        def drive(jobs):
+            with tempfile.TemporaryDirectory() as d:
+                runner = Runner(boot(), str(pathlib.Path(d) / "bridge.sock"), Observed)
+                thread = threading.Thread(target=runner._engine_worker, daemon=True)
+                thread.start()
+                try:
+                    runner.jobs.put(Action("initialize"))
+                    runner.results.get(timeout=1)
+                    jobs(runner)
+                finally:
+                    runner.stop.set()
+                    thread.join(1)
+
+        drive(
+            lambda runner: (
+                runner.jobs.put(Action("step", torque=(), substeps=2, no_drive=True)),
+                runner.results.get(timeout=1),
+                runner.jobs.put(Action("step", torque=(), substeps=2, no_drive=True)),
+                runner.results.get(timeout=1),
+                runner.jobs.put(Action("stop_output", torque=(), no_drive=True)),
+                self.assertEqual(runner.results.get(timeout=1).kind, "stopped"),
+            )
+        )
+        self.assertEqual(cleared, [True])
+        self.assertEqual(applied, [])
+
+        # If the very first no-drive action is the frozen stop, it clears the
+        # previous virtual control once and still submits no torque.
+        cleared.clear()
+        drive(
+            lambda runner: (
+                runner.jobs.put(Action("stop_output", torque=(), no_drive=True)),
+                self.assertEqual(runner.results.get(timeout=1).kind, "stopped"),
+            )
+        )
+        self.assertEqual(cleared, [True])
+        self.assertEqual(applied, [])
 
     def test_worker_release_precedes_step_and_preserves_feedback(self):
         events = []
