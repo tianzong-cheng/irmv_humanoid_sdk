@@ -638,7 +638,10 @@ def run_real(args: argparse.Namespace) -> int:
         try:
             _verify(runner, prefix, source, mode="real", identity=identity)
         except BaseException:
-            previous = old_root if old_root is not None else adopted
+            # A legacy directory is moved before the switch, so old_root names
+            # the path that now points at the new version. Roll back to the
+            # adopted directory itself, never to the prefix path.
+            previous = adopted if adopted is not None else old_root
             if previous is not None and previous.is_dir():
                 layout.atomic_switch(runner, prefix, previous, sudo=True)
             raise
