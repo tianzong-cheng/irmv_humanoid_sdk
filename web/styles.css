@@ -1030,44 +1030,6 @@ main {
   color: var(--warning);
   border-color: rgba(237, 189, 114, 0.45);
 }
-.bench-prompt {
-  padding: var(--space-4);
-  border: 1px solid rgba(237, 189, 114, 0.5);
-  border-radius: var(--panel-radius);
-  background: linear-gradient(90deg, rgba(237, 189, 114, 0.1), transparent 60%);
-}
-.bench-prompt h2 {
-  margin: 0 0 var(--space-2);
-  font-size: 18px;
-  font-weight: 600;
-}
-.bench-prompt p {
-  margin: 0 0 var(--space-2);
-  max-width: 72ch;
-}
-.bench-prompt p:last-child {
-  margin-bottom: 0;
-}
-.bench-prompt kbd {
-  display: inline-block;
-  min-width: 1.6em;
-  padding: 0 0.35em;
-  border: 1px solid var(--warning);
-  border-bottom-width: 2px;
-  border-radius: 3px;
-  color: var(--warning);
-  font:
-    600 1em/1.5 ui-monospace,
-    SFMono-Regular,
-    Menlo,
-    monospace;
-  text-align: center;
-}
-.bench-prompt code {
-  color: var(--warning);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-}
 .bench-message {
   min-height: 1.5em;
   margin: 0;
@@ -1098,15 +1060,30 @@ main {
 .bench-stage.is-stale {
   border-color: rgba(237, 189, 114, 0.4);
 }
-.bench-stage.is-stale .bench-canvas {
+.bench-stage.is-stale .bench-canvas,
+.bench-stage.is-stale .bench-mesh-canvas {
   filter: grayscale(1);
   opacity: 0.4;
 }
-.bench-canvas {
+.bench-viewport {
+  position: relative;
   flex: 1;
+  min-height: min(62vh, 620px);
+}
+.bench-canvas,
+.bench-mesh-canvas {
+  position: absolute;
+  inset: 0;
   width: 100%;
-  height: min(62vh, 620px);
+  height: 100%;
   display: block;
+}
+.bench-mesh-canvas {
+  z-index: 0;
+  pointer-events: none;
+}
+.bench-canvas {
+  z-index: 1;
 }
 .bench-caption {
   color: var(--muted);
@@ -1116,14 +1093,6 @@ main {
     Menlo,
     monospace;
   padding: 0 var(--space-2) var(--space-1);
-}
-.bench-footnote {
-  margin: 0;
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--border);
-  color: var(--muted);
-  font-size: 12px;
-  max-width: 80ch;
 }
 [hidden] {
   display: none !important;

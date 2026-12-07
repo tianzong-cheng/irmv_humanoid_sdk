@@ -131,9 +131,10 @@ or command the robot.
 
 ## Bench maintenance
 
-**Bench maintenance** is a read-only measured pose view in every Real runtime
-mode. It adds no command endpoint or restart control. The robot description
-and IMU mounting are declared once in the model layer, not on the command line:
+**Bench maintenance** is a read-only measured pose view in every Real or Sim
+runtime mode. It adds no command endpoint or restart control. The robot
+description and IMU mounting are declared once in the model layer, not on the
+command line:
 
 ```json
 {
@@ -142,13 +143,20 @@ and IMU mounting are declared once in the model layer, not on the command line:
 }
 ```
 
-`urdf_path` resolves against the file that declares it. The URDF's own
-directory is the bundle root. Every referenced mesh must resolve inside it:
-relative paths resolve against the URDF directory, `file://` paths must stay
-inside the root, and `package://<package>/<path>` resolves to `<root>/<path>`.
-A missing or escaping asset makes the pose view explicitly unavailable; the
-service serves only the exact referenced asset files, through an authenticated
-`/bench-asset/<path>` route. No other file in the bundle is reachable, and no
+`urdf_path` resolves against the file that declares it. For Real runs and
+prepared Sim runs the URDF's own directory is the bundle root. An original Sim
+preparation source may instead place the URDF in `urdf/robot.urdf` and
+reference the sibling meshes as `../meshes/...`; only that conversion-on-launch
+profile, and only when the URDF's own parent directory is named `urdf`, uses
+the same confined root as the Sim converter, the URDF's parent's parent. The
+root is never widened to `/`. The root is canonicalised, the URDF must stay
+inside it, and the whitelist still contains only the exact referenced assets.
+Every referenced mesh must resolve inside the root: relative paths resolve
+against the URDF directory, `file://` paths must stay inside the root, and
+`package://<package>/<path>` resolves to `<root>/<path>`. A missing or escaping
+asset makes the pose view explicitly unavailable; the service serves only the
+exact referenced asset files, through an authenticated `/bench-asset/<path>`
+route. No other file in the bundle is reachable, and no
 asset is loaded from outside the localhost service. The server allows only
 `.stl` and `.obj` mesh references, serves their bytes as
 `application/octet-stream` with `X-Content-Type-Options: nosniff`, and opens
@@ -159,36 +167,57 @@ use their exact URDF shapes, and any other mesh format is refused with an
 explicit unavailable reason rather than replaced by a placeholder. Parsing is
 bounded; no external browser asset or library is loaded.
 
+Parsing runs in a dedicated module worker and uploads each mesh once as a
+static WebGL buffer; a frame only updates per-link transforms. Mesh visuals are
+display-simplified once per asset with deterministic vertex clustering to at
+most 20,000 triangles per mesh (the numeric pose, joint measurements and
+primitive shapes stay exact); this keeps software WebGL near the 10 Hz pose
+target instead of blocking on the full 1.6-million-triangle model. The view
+polls the coupled bench state every 100 ms (10 Hz target), repaints only when
+`stamp_us`/`state_seq` changes, and abandons mesh loading when the page is
+left. Without WebGL the view shows the measured skeleton, axes, labels and
+bounded primitive shapes and labels the caption `Skeleton only`; it never falls
+back to per-triangle Canvas drawing.
+
 `imu_link` names the URDF link rigidly carrying the IMU. It is required when the
 recording metadata says the IMU axis frame is `unknown`, because the runtime
 never guesses it. The documented convention is: the runtime's
 `orientation_rpy` is roll, pitch, yaw in radians and describes that link's
 body-to-world orientation, `R = Rz(yaw) * Ry(pitch) * Rx(roll)`. The link name
 is a declaration about the robot, not a measurement of the mounting; an unknown
-link is refused at startup.
+link is refused at startup. The Sim backend is identified by `backend: "sim"`;
+its simulated IMU frame is the model-declared `imu_link`, with no default frame
+when the model declares none.
 
-Opening the tab while a fresh Real `ZeroTorque` run is active shows a prompt
-containing the deployment's effective Bench key (default `b`, or the remapped
-binding), the requirement to support the mechanism, and the requirement to
-stop the existing `robot_runtime`, then restart the SDK explicitly with
-`--arm-real` to regain control. Closing or reloading the page never unlocks
-the latch. The page sends no request or device command. Other states and
-non-Real runs never
-show the prompt.
+The page sends no request or device command and shows no Bench key prompt;
+the Bench key remains the configured SDK terminal binding (default `b`, or the
+remapped binding). Closing or reloading the page never unlocks the latch.
 
-The pose uses a fresh Real sample with valid measured angles for every mapped
-joint and valid IMU orientation in a known frame. Neither the execution mode
-nor `bench_ready` gates rendering: in Bench, missing standby evidence is
-reported separately from the pose. If a measurement is invalid or telemetry
-stops, the last valid pose is greyed and marked as no longer current. A new
-run cannot inherit the previous run's pose. Freshness requires verified
-same-host monotonic clock metadata and a matching boot ID; an unavailable or
-foreign clock is not treated as fresh. The browser expires the pose even if
-a request is still hanging.
+The pose uses a fresh Real or Sim sample with valid measured angles for every
+mapped joint and valid IMU orientation in a known frame. Neither the execution
+mode nor `bench_ready` gates rendering: in Bench, missing Bench readiness is
+reported separately from the pose, and a Sim message names simulated evidence
+instead of physical standby. If a measurement is invalid or telemetry stops,
+the last valid pose is greyed and marked as no longer current. A new run cannot
+inherit the previous run's pose, and a Real pose never carries into Sim or the
+reverse.
+
+Freshness is judged on the selected newest sample; retransmissions and
+reordered older rows never renew it. A Real sample requires verified same-host
+monotonic clock metadata and a matching boot ID; an unavailable or foreign
+clock is not treated as fresh. A Sim sample uses its own payload contract: a
+decimal `host_stamp_us` capture time on `CLOCK_MONOTONIC` and a `host_boot_id`
+equal to the service host's boot ID. The logical simulation timestamp is not
+host time and is not compared with the service clock. A missing, blank or
+foreign host boot ID, or a missing capture time, fails closed; a future capture
+time or a receive/capture age beyond the freshness window is expired. The
+browser expires the pose even if a request is still hanging.
 
 The browser view is sampled and can lag the runtime tick. It is not a PWM
 acknowledgement or a safe-to-touch signal. Physical isolation and mechanical
-support remain independent prerequisites.
+support remain independent prerequisites. A Sim pose, Sim Bench key hint and
+Sim Bench readiness are simulated evidence about the simulated robot; they are
+never measured hardware or a physical standby claim.
 
 URDF joint names must match the runtime joint layout exactly. For a parallel
 ankle, the active layout may be AB: the view never relabels AB as PR. When the

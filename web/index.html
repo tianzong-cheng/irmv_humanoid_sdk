@@ -247,7 +247,7 @@
               <p class="bench-eyebrow">Bench maintenance</p>
               <h1>Robot pose</h1>
               <p id="bench-lede" class="bench-lede">
-                Read-only measured pose in any Real runtime mode.
+                Read-only measured pose in any Real or Sim runtime mode.
               </p>
             </div>
             <span
@@ -259,20 +259,6 @@
             >
           </header>
 
-          <div id="bench-prompt" class="bench-prompt" hidden role="status">
-            <h2>Secure the mechanism, then enter Bench</h2>
-            <p>
-              Support the robot mechanically before pressing
-              <kbd id="bench-key">b</kbd> in the SDK terminal. The terminal
-              request latches out drive output; this page sends no command.
-            </p>
-            <p>
-              Motion stays latched out after Bench. To regain control, stop the
-              existing <code>robot_runtime</code>, then restart the SDK
-              explicitly with <code>--arm-real</code>.
-            </p>
-          </div>
-
           <p
             id="bench-message"
             class="bench-message"
@@ -281,19 +267,20 @@
           ></p>
 
           <figure id="bench-stage" class="bench-stage">
-            <canvas
-              id="bench-canvas"
-              class="bench-canvas"
-              aria-label="Measured robot pose"
-            ></canvas>
+            <div class="bench-viewport">
+              <canvas
+                id="bench-mesh-canvas"
+                class="bench-mesh-canvas"
+                aria-hidden="true"
+              ></canvas>
+              <canvas
+                id="bench-canvas"
+                class="bench-canvas"
+                aria-label="Measured robot pose"
+              ></canvas>
+            </div>
             <figcaption id="bench-caption" class="bench-caption"></figcaption>
           </figure>
-
-          <p class="bench-footnote">
-            Neither the measured pose nor reported standby confirms drive
-            disable or power isolation. Physical isolation and mechanical
-            support remain independent prerequisites.
-          </p>
         </div>
       </section>
     </main>
