@@ -158,10 +158,17 @@ test('prefers the SDK-resolved paired pose fields without relabelling AB', () =>
   assert.deepEqual(selected.jointValid, [true, true]);
 });
 
-test('falls back to the runtime layout only when paired fields are absent', () => {
+test('uses the runtime layout when the recorder marks paired fields absent', () => {
   const selected = SelectPoseMeasurements({
     joints: ['left_hip'],
-    sample: { measured_q: [0.4], joint_valid: [true] },
+    sample: {
+      measured_q: [0.4],
+      joint_valid: [true],
+      bench_pose_available: false,
+      bench_pose_joints: [],
+      bench_pose_measured_q: [],
+      bench_pose_joint_valid: [],
+    },
   });
   assert.equal(selected.ok, true);
   assert.deepEqual(selected.joints, ['left_hip']);

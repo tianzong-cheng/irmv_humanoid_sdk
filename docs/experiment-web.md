@@ -131,10 +131,9 @@ or command the robot.
 
 ## Bench maintenance
 
-**Bench maintenance** is a read-only pose view of the current Bench-latched Real
-run. It replaces the former empty placeholder; it adds no command endpoint and
-no restart control. The robot description and the IMU mounting are declared
-once in the model layer, not on the command line:
+**Bench maintenance** is a read-only measured pose view in every Real runtime
+mode. It adds no command endpoint or restart control. The robot description
+and IMU mounting are declared once in the model layer, not on the command line:
 
 ```json
 {
@@ -177,20 +176,19 @@ the latch. The page sends no request or device command. Other states and
 non-Real runs never
 show the prompt.
 
-The pose renders only when one coupled current sample has all of: the run is
-Real and fresh, `execution_state` is `Bench`, `output_action` is
-`NoDriveOutput`, `bench_ready` is true, every mapped joint reports a valid
-measured angle, and `imu_valid` is true with a known IMU frame. Missing or
-invalid data shows an explicit unavailable reason; it is never replaced by a
-zero angle. Bench freshness requires verified same-host monotonic clock
-metadata and a matching boot ID; an unavailable or foreign clock fails closed
-instead of using arrival time alone. When freshness expires, the view is
-greyed at the local deadline even if a request is still hanging. The browser
-view is sampled (currently at 250 ms) and can lag the runtime tick; it is
-display evidence only, and the runtime gates the actual heartbeat and IMU
-evidence on each tick. Reported standby is not a PWM acknowledgement and not a
-safe-to-touch signal; physical isolation and mechanical support remain
-independent prerequisites.
+The pose uses a fresh Real sample with valid measured angles for every mapped
+joint and valid IMU orientation in a known frame. Neither the execution mode
+nor `bench_ready` gates rendering: in Bench, missing standby evidence is
+reported separately from the pose. If a measurement is invalid or telemetry
+stops, the last valid pose is greyed and marked as no longer current. A new
+run cannot inherit the previous run's pose. Freshness requires verified
+same-host monotonic clock metadata and a matching boot ID; an unavailable or
+foreign clock is not treated as fresh. The browser expires the pose even if
+a request is still hanging.
+
+The browser view is sampled and can lag the runtime tick. It is not a PWM
+acknowledgement or a safe-to-touch signal. Physical isolation and mechanical
+support remain independent prerequisites.
 
 URDF joint names must match the runtime joint layout exactly. For a parallel
 ankle, the active layout may be AB: the view never relabels AB as PR. When the

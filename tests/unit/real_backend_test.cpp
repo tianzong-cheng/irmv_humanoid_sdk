@@ -1218,7 +1218,7 @@ int main() {
     CHECK(!backend.BenchEvidence(1200).ready);
   }
 
-  // The AB bench pose is the PR value the same read already solved.
+  // The AB visualization uses the PR value already solved before Bench.
   {
     RuntimeConfig pair_config = PairConfig(false);
     pair_config.timeouts.feedback_us = 20000;
@@ -1229,9 +1229,6 @@ int main() {
     SetObserved(&script->snapshot, 1, -0.01, 0.0, 0.0, 900);
     RealBackend backend(pair_config, std::move(port));
     backend.Initialize();
-    CHECK(backend.BeginBench(1000).latched);
-    script->heartbeats[0] = {true, 0, 1100};
-    script->heartbeats[1] = {true, 0, 1100};
     const auto feedback = backend.Read(1100);
     CHECK(feedback.joints[0].valid);
     const irmv::hardware::BenchPose pose = backend.BenchPoseLatest();
@@ -1245,6 +1242,14 @@ int main() {
     CHECK(expected.has_value());
     CHECK(std::abs(pose.measured_q[0] - expected->pr[0]) < 1e-8);
     CHECK(std::abs(pose.measured_q[1] - expected->pr[1]) < 1e-8);
+
+    // Losing one axis invalidates both displayed PR coordinates.
+    script->snapshot.joints[1] = {};
+    backend.Read(1200);
+    const auto lost = backend.BenchPoseLatest();
+    CHECK(lost.available);
+    CHECK(!lost.joint_valid[0]);
+    CHECK(!lost.joint_valid[1]);
   }
 
   // Re-enabling after the latch is refused before any device call.

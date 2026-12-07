@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -25,6 +26,15 @@ def main() -> int:
     if not reader.is_file():
         print(f"serve_fixture: the reader is missing: {reader}", file=sys.stderr)
         return 1
+    for name, document in {
+        "run": {"robot_instance": "instance.json"},
+        "instance": {"robot_model": "model.json"},
+        "model": {
+            "urdf_path": str(HERE.parent / "fixtures" / "bench.urdf"),
+            "imu_link": "base_link",
+        },
+    }.items():
+        (root / f"{name}.json").write_text(json.dumps(document), encoding="utf-8")
     os.chdir(REPO)
     os.execv(
         sys.executable,
@@ -44,10 +54,8 @@ def main() -> int:
             "8766",
             "--telemetry-socket",
             str(data / "live.sock"),
-            "--urdf",
-            str(REPO / "web" / "tests" / "browser" / "fixtures" / "bench.urdf"),
-            "--imu-link",
-            "base_link",
+            "--config",
+            str(root / "run.json"),
         ],
     )
     return 0

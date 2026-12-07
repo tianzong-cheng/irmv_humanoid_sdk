@@ -624,6 +624,7 @@ protocol::FeedbackSnapshot RealBackend::Read(protocol::TimeUs now_us) {
   protocol::FeedbackSnapshot snapshot;
   snapshot.count = static_cast<std::uint32_t>(config_.joint_count());
   ClearPairStates();
+  bench_pose_.available = false;
   if (!initialized_ || !port_) {
     return snapshot;
   }
@@ -631,7 +632,8 @@ protocol::FeedbackSnapshot RealBackend::Read(protocol::TimeUs now_us) {
   if (bench_latched_) {
     bench_heartbeats_ = port_->ReadHeartbeatEvidence();
     UpdateBenchEvidence();
-    bench_pose_ = BenchPose{};
+  }
+  if (pair_count_ != 0) {
     bench_pose_.available = true;
     const std::uint32_t count =
         std::min<std::uint32_t>(snapshot.count, protocol::kMaxJoints);
@@ -666,7 +668,7 @@ protocol::FeedbackSnapshot RealBackend::Read(protocol::TimeUs now_us) {
     if (!AssessPair(pair, a, b, now_us, config_.timeouts.feedback_us, &pr,
                     &state.jacobian)) {
       InvalidatePair(&a, &b, pair.pitch_roll);
-      if (bench_latched_) {
+      if (bench_pose_.available) {
         bench_pose_.joint_valid[first] = false;
         bench_pose_.joint_valid[second] = false;
       }
@@ -688,10 +690,8 @@ protocol::FeedbackSnapshot RealBackend::Read(protocol::TimeUs now_us) {
       a.freq_hz = frequency;
       b.freq_hz = frequency;
     }
-    if (bench_latched_) {
-      // An AB-configured pair already solved its PR closure above; the bench
-      // view uses those same scalars, never a second solve. A pitch/roll pair
-      // has already replaced its slots with PR feedback.
+    if (bench_pose_.available) {
+      // Reuse the current read's PR closure for the display, even in AB mode.
       const bool usable = state.usable;
       bench_pose_.joint_valid[first] = usable;
       bench_pose_.joint_valid[second] = usable;

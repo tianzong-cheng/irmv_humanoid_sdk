@@ -247,7 +247,7 @@
               <p class="bench-eyebrow">Bench maintenance</p>
               <h1>Robot pose</h1>
               <p id="bench-lede" class="bench-lede">
-                Read-only measured pose of the current latched Bench run.
+                Read-only measured pose in any Real runtime mode.
               </p>
             </div>
             <span
@@ -280,7 +280,7 @@
             aria-live="polite"
           ></p>
 
-          <figure id="bench-stage" class="bench-stage" hidden>
+          <figure id="bench-stage" class="bench-stage">
             <canvas
               id="bench-canvas"
               class="bench-canvas"
@@ -290,9 +290,9 @@
           </figure>
 
           <p class="bench-footnote">
-            The view is evidence of reported standby, not a PWM acknowledgement
-            or a safe-to-touch signal. Physical isolation and mechanical support
-            remain independent prerequisites.
+            Neither the measured pose nor reported standby confirms drive
+            disable or power isolation. Physical isolation and mechanical
+            support remain independent prerequisites.
           </p>
         </div>
       </section>

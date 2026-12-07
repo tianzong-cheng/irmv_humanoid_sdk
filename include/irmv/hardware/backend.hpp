@@ -64,10 +64,8 @@ struct BenchBeginResult {
   std::uint32_t threw{0};
 };
 
-// The bench view of the measured logical joints: a paired ankle is reported in
-// its task-space PR coordinates and independent slots in their own. Names are
-// the matching configured logical names; the view is only meaningful while
-// `available` holds.
+// Display measurements for a layout with paired ankles: pairs are in their
+// task-space PR coordinates; independent joints stay in their own coordinates.
 struct BenchPose {
   bool available{false};
   std::uint32_t joint_count{0};
@@ -115,8 +113,7 @@ class Backend {
     return BenchStatus{};
   }
 
-  // The measured logical pose for a latched bench view. A backend without
-  // bench support reports unavailable.
+  // Optional pose coordinates from the latest read, independent of Bench.
   virtual BenchPose BenchPoseLatest() const { return BenchPose{}; }
 };
 

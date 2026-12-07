@@ -1,8 +1,8 @@
 /**
- * Bench maintenance page: one read-only pose view of the current latched run.
+ * Bench maintenance page: read-only measured pose in every Real runtime mode.
  *
- * It polls the service's coupled bench state, never sends a command, and greys
- * the view as soon as the freshness deadline passes even if a request hangs.
+ * It polls one coherent state and pose sample, never sends a command, and greys
+ * stale data even if a request hangs.
  */
 
 import {
@@ -422,7 +422,7 @@ export class BenchPoseView {
     this.SetPrompt(null);
     this.SetLiveness('Checking telemetry…', 'unavailable');
     this.SetMessage('Checking the current runtime…');
-    this.ClearPose();
+    this.ShowEmptyStage();
     if (!this.canvas) {
       const element = this.$('#bench-canvas');
       if (element) {
@@ -576,45 +576,35 @@ export class BenchPoseView {
     }
   }
 
-  SetStage(visible) {
-    const stage = this.$('#bench-stage');
-    if (stage) {
-      stage.hidden = !visible;
-    }
-  }
-
-  ClearPose() {
-    this.canvas?.Clear();
-    this.rendered = false;
-    this.lastPose = null;
-    this.SetStage(false);
-  }
-
   ShowEmptyStage() {
     this.canvas?.Clear();
     this.rendered = false;
     this.lastPose = null;
-    this.SetStage(true);
+    const caption = this.$('#bench-caption');
+    if (caption) {
+      caption.textContent = '';
+    }
     this.$('#bench-stage')?.classList.add('is-stale');
   }
 
-  ShowLoss(message) {
-    this.SetMessage(message, 'unavailable');
+  ShowLoss(message, state = 'unavailable') {
+    this.SetMessage(
+      this.rendered ? `${message} Showing the last valid pose.` : message,
+      state,
+    );
     if (!this.rendered) {
       this.ShowEmptyStage();
-      return;
+    } else {
+      this.$('#bench-stage')?.classList.add('is-stale');
     }
-    this.SetStage(true);
-    this.$('#bench-stage')?.classList.add('is-stale');
   }
 
   ShowUnavailable(message) {
     this.SetPrompt(null);
     this.SetLiveness('Telemetry unavailable', 'unavailable');
-    this.SetMessage(message, 'unavailable');
     this.lastSnapshot = null;
     this.deadline = 0;
-    this.ShowEmptyStage();
+    this.ShowLoss(message);
   }
 
   Render(snapshot, options = {}) {
@@ -632,7 +622,7 @@ export class BenchPoseView {
       this.model = null;
       this.modelKey = '';
       this.modelError = '';
-      this.ClearPose();
+      this.ShowEmptyStage();
     }
     this.lastSnapshot = snapshot;
     if (options.updateDeadline === true) {
@@ -660,71 +650,31 @@ export class BenchPoseView {
 
     if (expired) {
       this.SetPrompt(null);
-      this.SetMessage(
-        `Telemetry expired. The pose is greyed until a fresh sample arrives.${
-          snapshot.stale_reason ? ` ${snapshot.stale_reason}` : ''
-        }`,
+      this.ShowLoss(
+        `Telemetry expired.${snapshot.stale_reason ? ` ${snapshot.stale_reason}` : ''}`,
         'expired',
       );
-      if (this.rendered) {
-        this.SetStage(true);
-        this.$('#bench-stage')?.classList.add('is-stale');
-      } else {
-        this.ShowEmptyStage();
-      }
       return;
     }
-    this.$('#bench-stage')?.classList.remove('is-stale');
 
     if (backend !== 'real') {
       this.SetPrompt(null);
-      this.ShowLoss(
-        'Only a Real run can enter Bench. This runtime is not a Real deployment.',
-      );
+      this.ShowLoss('Live pose visualization requires a Real runtime.');
       return;
     }
 
-    if (state === 1 && action === 0) {
-      const key =
-        typeof sample.bench_key === 'string' && sample.bench_key
-          ? sample.bench_key
-          : null;
-      this.SetPrompt(key);
-      this.SetMessage(
-        key === null
-          ? 'The runtime did not publish the effective Bench key.'
-          : 'The mechanism must be supported before entering Bench.',
-        key === null ? 'unavailable' : 'prompt',
-      );
-      this.ClearPose();
-      return;
-    }
-    this.SetPrompt(null);
-
-    if (state === 5 && action === 3) {
-      if (sample.bench_ready !== true) {
-        this.SetMessage(
-          'Bench is latched. Waiting for every configured axis to report fresh standby evidence.',
-          'waiting',
-        );
-        if (!this.rendered) {
-          this.ShowEmptyStage();
-        } else {
-          this.SetStage(true);
-          this.$('#bench-stage')?.classList.add('is-stale');
-        }
-        return;
-      }
-      this.RenderPose(snapshot, sample);
-      return;
-    }
-
-    this.ShowLoss(
-      `Bench entry is only available from ZeroTorque. Current state: ${stateName} / ${actionName}.`,
-    );
+    const key =
+      state === 1 &&
+      action === 0 &&
+      typeof sample.bench_key === 'string' &&
+      sample.bench_key
+        ? sample.bench_key
+        : null;
+    this.SetPrompt(key);
+    this.RenderPose(snapshot, sample, stateName, actionName);
   }
 
-  RenderPose(snapshot, sample) {
+  RenderPose(snapshot, sample, stateName, actionName) {
     if (!this.urdf) {
       this.ShowLoss(
         this.urdfError ?? 'The URDF is still loading; the pose is unavailable.',
@@ -768,7 +718,6 @@ export class BenchPoseView {
       this.ShowLoss(pose.error);
       return;
     }
-    this.SetStage(true);
     this.$('#bench-stage')?.classList.remove('is-stale');
     this.canvas?.Draw(this.model, pose, this.meshGeometries);
     this.rendered = true;
@@ -777,14 +726,21 @@ export class BenchPoseView {
       return;
     }
     this.lastPose = pose;
-    this.SetMessage(
-      'Measured angles at the current Bench sample. Reported standby is not a safe-to-touch signal.',
-      'ready',
-    );
+    if (sample.execution_state === 5 && sample.bench_ready !== true) {
+      this.SetMessage(
+        'Bench is latched. Waiting for every configured axis to report fresh standby evidence.',
+        'waiting',
+      );
+    } else {
+      this.SetMessage(
+        'Measured angles from the current runtime sample.',
+        'ready',
+      );
+    }
     const caption = this.$('#bench-caption');
     if (caption) {
       const stamp = String(sample.stamp_us ?? '');
-      caption.textContent = `Sample ${stamp} us · ${sample.state_seq ?? '?'} · ${this.model.jointOrder.length} measured joints`;
+      caption.textContent = `${stateName} / ${actionName} · Sample ${stamp} us · ${sample.state_seq ?? '?'} · ${this.model.jointOrder.length} measured joints`;
     }
   }
 }

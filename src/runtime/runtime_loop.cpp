@@ -585,11 +585,11 @@ telemetry::RecordSample MakeRecordSample(
   sample.feedback_seq = result.state.feedback.snapshot_seq;
   sample.feedback_stamp_us = result.state.feedback.stamp_us;
   sample.feedback_valid = feedback_valid;
+  const bool real = config.backend == "real";
   const auto &imu = result.state.feedback.imu;
   sample.imu_valid = imu.valid;
-  if (result.bench_latched) {
-    // Bench displays this measurement even if IMU is optional for control.
-    // The adapter can retain a value longer than this run's IMU deadline.
+  if (real) {
+    // The pose needs fresh IMU data even when control does not require it.
     sample.imu_valid =
         sample.imu_valid && imu.rx_stamp_us != 0 &&
         imu.rx_stamp_us <= sample.stamp_us &&
@@ -619,7 +619,11 @@ telemetry::RecordSample MakeRecordSample(
     sample.measured_q[index] = joint.q;
     sample.measured_dq[index] = joint.dq;
     sample.measured_tau_est[index] = joint.tau_est;
-    sample.joint_valid[index] = joint.valid;
+    sample.joint_valid[index] =
+        joint.valid && (!real || (joint.connected && joint.rx_stamp_us != 0 &&
+                                  joint.rx_stamp_us <= sample.stamp_us &&
+                                  sample.stamp_us - joint.rx_stamp_us <=
+                                      config.timeouts.feedback_us));
   }
   // The final output of this tick: the torques the output stage produced for
   // the backend, from `TickResult::output`. `send_accepted` above is the host
@@ -639,16 +643,16 @@ telemetry::RecordSample MakeRecordSample(
   // No bench frame was attempted at all, so the host send flag must not look
   // like an accepted submission.
   sample.send_accepted = result.write_attempted && result.write_result.accepted;
-  if (result.bench_latched) {
+  if (config.hardware && !config.hardware->parallel_ankles.empty()) {
     const hardware::BenchPose pose = backend.BenchPoseLatest();
-    const std::uint32_t count = std::min<std::uint32_t>(
-        pose.joint_count, static_cast<std::uint32_t>(config.joint_count()));
+    const std::uint32_t count = std::min(pose.joint_count, sample.joint_count);
     if (pose.available && count != 0) {
       sample.bench_pose_available = true;
       sample.bench_pose_joint_count = count;
       for (std::uint32_t index = 0; index < count; ++index) {
         sample.bench_pose_measured_q[index] = pose.measured_q[index];
-        sample.bench_pose_joint_valid[index] = pose.joint_valid[index];
+        sample.bench_pose_joint_valid[index] =
+            pose.joint_valid[index] && sample.joint_valid[index];
         if (index < config.joint_names.size()) {
           static_cast<void>(sample.bench_pose_joints[index].Assign(
               config.joint_names[index]));
@@ -656,17 +660,13 @@ telemetry::RecordSample MakeRecordSample(
       }
       // A paired assembly is rendered in its PR coordinates. The configured PR
       // names belong to the same two slots the backend reported.
-      if (config.hardware) {
-        for (const auto &pair : config.hardware->parallel_ankles) {
-          if (pair.pr_joint_names[0].empty() ||
-              pair.pr_joint_names[1].empty()) {
-            continue;
-          }
-          for (std::size_t side = 0; side < 2; ++side) {
-            const std::size_t slot = pair.slots[side];
-            if (slot >= count) {
-              continue;
-            }
+      for (const auto &pair : config.hardware->parallel_ankles) {
+        if (pair.pr_joint_names[0].empty() || pair.pr_joint_names[1].empty()) {
+          continue;
+        }
+        for (std::size_t side = 0; side < 2; ++side) {
+          const std::size_t slot = pair.slots[side];
+          if (slot < count) {
             static_cast<void>(sample.bench_pose_joints[slot].Assign(
                 pair.pr_joint_names[side]));
           }

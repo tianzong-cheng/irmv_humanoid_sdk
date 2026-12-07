@@ -95,21 +95,23 @@ test('shows no prompt when no current runtime is available', async ({
 test('prompts a fresh Real ZeroTorque run with the effective key', async ({
   page,
 }) => {
-  await maintenance(page, state({}, { execution_state: 1, output_action: 0 }));
+  await maintenance(
+    page,
+    state({}, { execution_state: 1, output_action: 0, bench_ready: false }),
+  );
   const prompt = page.locator('#bench-prompt');
   await expect(prompt).toBeVisible();
   await expect(page.locator('#bench-key')).toHaveText('k');
   await expect(prompt).toContainText('Support the robot mechanically');
   await expect(prompt).toContainText('--arm-real');
-  await expect(page.locator('#bench-stage')).toBeHidden();
+  await expect(page.locator('#bench-stage')).toBeVisible();
+  await expect.poll(() => canvasInk(page)).toBeGreaterThan(200);
   await expect(
     page.locator('#page-maintenance button, #page-maintenance input'),
   ).toHaveCount(0);
 });
 
-test('renders only a fresh readied Bench sample with a mapped pose', async ({
-  page,
-}) => {
+test('renders a fresh Bench sample with a mapped pose', async ({ page }) => {
   await maintenance(page, state());
   await expect(page.locator('#bench-message')).toContainText('Measured angles');
   await expect(page.locator('#bench-stage')).toBeVisible();
@@ -126,13 +128,50 @@ test('renders only a fresh readied Bench sample with a mapped pose', async ({
     .toBeGreaterThan(0);
 });
 
-test('does not render before every axis reports standby', async ({ page }) => {
-  await maintenance(page, state({}, { bench_ready: false }));
+test('renders measured poses in every Real mode without standby evidence', async ({
+  page,
+}) => {
+  let sample = { execution_state: 0, output_action: 0, bench_ready: false };
+  await maintenance(page, () => state({}, sample));
+  for (const [execution_state, output_action, mode] of [
+    [0, 0, 'Boot'],
+    [2, 1, 'Damping'],
+    [3, 2, 'Tracking'],
+    [4, 0, 'Fault'],
+    [5, 3, 'Bench'],
+  ]) {
+    sample = { ...sample, execution_state, output_action };
+    await expect(page.locator('#bench-caption')).toContainText(mode);
+    await expect(page.locator('#bench-stage')).not.toHaveClass(/is-stale/);
+    await expect(page.locator('#bench-prompt')).toBeHidden();
+    expect(await canvasInk(page)).toBeGreaterThan(200);
+  }
   await expect(page.locator('#bench-message')).toContainText(
     'Waiting for every configured axis',
   );
-  await expect(page.locator('#bench-stage')).toBeVisible();
+});
+
+test('greys the last pose on data loss and clears it on a new run', async ({
+  page,
+}) => {
+  let current = state();
+  await maintenance(page, () => current);
+  await expect.poll(() => canvasInk(page)).toBeGreaterThan(200);
+
+  current = state({}, { joint_valid: [false, true] });
   await expect(page.locator('#bench-stage')).toHaveClass(/is-stale/);
+  expect(await canvasInk(page)).toBeGreaterThan(200);
+
+  current = { available: false, reason: 'No current runtime' };
+  await expect(page.locator('#bench-message')).toContainText(
+    'Showing the last valid pose',
+  );
+  await expect(page.locator('#bench-stage')).toHaveClass(/is-stale/);
+  expect(await canvasInk(page)).toBeGreaterThan(200);
+
+  current = state({ run_id: '2'.repeat(32) }, { imu_valid: false });
+  await expect(page.locator('#bench-message')).toContainText('IMU');
+  expect(await canvasInk(page)).toBe(0);
 });
 
 test('refuses to apply an unresolved IMU frame', async ({ page }) => {
