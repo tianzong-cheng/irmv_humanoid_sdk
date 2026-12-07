@@ -1,0 +1,150 @@
+"""Pure and dry-run tests for the SDK installer."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+
+from irmv_deploy import layout  # noqa: E402
+from irmv_deploy.runner import Runner  # noqa: E402
+
+
+class UsbIdTest(unittest.TestCase):
+    def test_parse_usb_id_lowercases_and_splits(self):
+        self.assertEqual(layout.parse_usb_id("04D8:0053"), ("04d8", "0053"))
+
+    def test_parse_usb_id_rejects_short_or_non_hex(self):
+        for value in ("4d8:0053", "04d8-0053", "04d8:053", "zzzz:0053", ""):
+            with self.subTest(value=value):
+                with self.assertRaises(layout.LayoutError):
+                    layout.parse_usb_id(value)
+
+    def test_detect_usb_ids_uses_the_attached_candidate(self):
+        listing = (
+            "Bus 003 Device 014: ID 04d8:0053 Microchip Technology\n"
+            "Bus 001 Device 002: ID 1a86:55d4 QinHeng Electronics\n"
+        )
+        self.assertEqual(
+            layout.detect_usb_ids(
+                listing,
+                ("04d8:0053", "2e88:4603"),
+                ("1a86:55d4",),
+            ),
+            ("04d8:0053", "1a86:55d4"),
+        )
+
+    def test_detect_usb_ids_requires_a_unique_match(self):
+        listing = (
+            "Bus 003 Device 014: ID 04d8:0053 Microchip\n"
+            "Bus 003 Device 015: ID 2e88:4603 Vendor\n"
+        )
+        with self.assertRaises(layout.LayoutError):
+            layout.detect_usb_ids(listing, ("04d8:0053", "2e88:4603"), ("1a86:55d4",))
+
+
+class BuildIdTest(unittest.TestCase):
+    def test_build_id_is_sanitized_and_stable(self):
+        now = datetime(2026, 12, 7, 12, 34, 56, tzinfo=timezone.utc)
+        first = layout.build_id("feature/one two", now)
+        second = layout.build_id("feature/one two", now)
+        self.assertEqual(first, second)
+        self.assertEqual(first, "feature-one-20261207T123456Z")
+        self.assertNotIn("/", first)
+        self.assertNotIn(" ", first)
+
+
+class OperatorFileTest(unittest.TestCase):
+    def test_new_package_files_win_and_package_owned_old_files_are_skipped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old = root / "old"
+            new = root / "new"
+            (old / "etc/irmv/fake").mkdir(parents=True)
+            (old / "etc/irmv/run.json").write_text("{}", encoding="utf-8")
+            (old / "share/irmv/bench-assets").mkdir(parents=True)
+            (old / "share/irmv/bench-assets/robot.stl").write_text(
+                "mesh", encoding="utf-8"
+            )
+            (old / "share/irmv/README.md").write_text("old", encoding="utf-8")
+            (old / "bin/__pycache__").mkdir(parents=True)
+            (old / "bin/__pycache__/console.pyc").write_text("cache", encoding="utf-8")
+            (new / "etc/irmv/fake").mkdir(parents=True)
+            (new / "etc/irmv/fake/run.json").write_text("{}", encoding="utf-8")
+            (new / "share/irmv").mkdir(parents=True)
+            (new / "share/irmv/README.md").write_text("new", encoding="utf-8")
+            layout.write_manifest(
+                old,
+                {"files": ["share/irmv/README.md"], "created": "2026-01-01"},
+            )
+            selected = layout.operator_files(old, new)
+            self.assertIn("etc/irmv/run.json", selected)
+            self.assertIn("share/irmv/bench-assets/robot.stl", selected)
+            self.assertNotIn("share/irmv/README.md", selected)
+            self.assertNotIn("etc/irmv/fake/run.json", selected)
+            self.assertNotIn("bin/__pycache__/console.pyc", selected)
+
+    def test_copy_operator_files_copies_content(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old = root / "old"
+            new = root / "new"
+            (old / "etc/irmv").mkdir(parents=True)
+            (old / "etc/irmv/run.json").write_text("real", encoding="utf-8")
+            new.mkdir()
+            copied = layout.copy_operator_files(old, new)
+            self.assertEqual(copied, ["etc/irmv/run.json"])
+            self.assertEqual(
+                (new / "etc/irmv/run.json").read_text(encoding="utf-8"), "real"
+            )
+
+
+class ManifestTest(unittest.TestCase):
+    def test_manifest_round_trip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            version = Path(directory)
+            layout.write_manifest(version, {"created": "2026-12-07", "files": ["a"]})
+            document = layout.read_manifest(version)
+            self.assertEqual(document["schema"], layout.MANIFEST_SCHEMA)
+            self.assertEqual(document["files"], ["a"])
+
+    def test_prune_keeps_the_requested_number_and_the_current_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            versions = Path(directory)
+            for index in range(4):
+                version = versions / f"v{index}"
+                version.mkdir()
+                layout.write_manifest(
+                    version, {"created": f"2026-12-0{index + 1}", "files": []}
+                )
+            current = versions / "v0"
+            removed = layout.prune_versions(
+                Runner(dry_run=True), versions, 2, current, sudo=False
+            )
+            self.assertEqual({path.name for path in removed}, {"v1"})
+
+
+class RunnerTest(unittest.TestCase):
+    def test_dry_run_records_sudo_and_does_not_spawn(self):
+        runner = Runner(dry_run=True)
+        result = runner.run(["true", "--flag"], sudo=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(len(runner.commands), 1)
+        self.assertEqual(runner.commands[0][-2:], ["true", "--flag"])
+
+    def test_capture_returns_stdout(self):
+        result = Runner().capture(["printf", "hello"])
+        self.assertEqual(result, "hello")
+
+    def test_check_false_does_not_raise(self):
+        result = Runner().run(["false"], check=False)
+        self.assertNotEqual(result.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -24,7 +24,7 @@ import tempfile
 from pathlib import Path
 
 FAILURES = []
-UNIT_TMPFILES_RULE = "d /run/lock/irmv 0700 irmv irmv -"
+UNIT_TMPFILES_RULE = "d /run/lock/irmv 0700 irmv-sdk irmv-sdk -"
 
 
 def check(condition, message):
@@ -33,6 +33,13 @@ def check(condition, message):
     FAILURES.append(message)
     print("FAIL: " + message)
     return False
+
+
+def render_template(path: Path, **values: str) -> str:
+    text = path.read_text(encoding="utf-8")
+    for key, value in values.items():
+        text = text.replace(f"@{key}@", value)
+    return text
 
 
 def full_dir(prefix: Path, directory: str) -> Path:
@@ -112,6 +119,8 @@ def render(
     statedir: str,
     cmake: str,
     expect_failure: bool = False,
+    service_user: str = "irmv-sdk",
+    service_group: str = "irmv-sdk",
 ) -> str:
     output = prefix.parent / (prefix.name + ".service")
     completed = subprocess.run(
@@ -124,6 +133,8 @@ def render(
             f"-DIRMV_SYSCONFDIR={sysconfdir}",
             f"-DIRMV_DATADIR={datadir}",
             f"-DIRMV_STATEDIR={statedir}",
+            f"-DIRMV_SERVICE_USER={service_user}",
+            f"-DIRMV_SERVICE_GROUP={service_group}",
             "-P",
             str(source / "packaging/render_unit.cmake"),
         ],
@@ -180,7 +191,12 @@ def check_unit_contract(text: str, label: str) -> bool:
         "--require-network-namespace /run/netns/irmv-dds" in exec_start,
         f"{label}: the launcher must verify the inherited network namespace",
     )
-    ok &= check("User=irmv" in text, f"{label}: the unit must run as the service user")
+    ok &= check(
+        "User=irmv-sdk" in text, f"{label}: the unit must run as the service user"
+    )
+    ok &= check(
+        "Group=irmv-sdk" in text, f"{label}: the unit must run as the service group"
+    )
     ok &= check(
         "ReadWritePaths=/run/lock/irmv" in text,
         f"{label}: the lease directory must stay writable",
@@ -250,6 +266,25 @@ def check_rendered(source: Path, cmake: str, temporary: Path) -> bool:
         "the unit of one prefix leaked into the unit of another",
     )
 
+    # The service identity is an install-time input, not a hard-coded account.
+    override = render(
+        source,
+        prefix,
+        bindir,
+        sysconfdir,
+        datadir,
+        statedir,
+        cmake,
+        service_user="sdk-service",
+        service_group="sdk-devices",
+    )
+    override_values = parse_unit(override)
+    ok &= check(
+        override_values.get("User") == ["sdk-service"]
+        and override_values.get("Group") == ["sdk-devices"],
+        "the unit renderer ignored the configured service identity",
+    )
+
     # An absolute GNUInstallDirs directory is used unchanged and must not be
     # joined to the prefix again.
     absolute_bindir = "/opt/irmv-absolute/bin"
@@ -286,8 +321,19 @@ def check_rendered(source: Path, cmake: str, temporary: Path) -> bool:
 
 
 def check_static_assets(source: Path) -> bool:
-    tmpfiles = (source / "packaging/tmpfiles.d/irmv.conf").read_text(encoding="utf-8")
-    rules = (source / "packaging/udev/99-irmv-usbcan.rules").read_text(encoding="utf-8")
+    tmpfiles = render_template(
+        source / "packaging/tmpfiles.d/irmv.conf.in",
+        IRMV_SERVICE_USER="irmv-sdk",
+        IRMV_SERVICE_GROUP="irmv-sdk",
+    )
+    rules = render_template(
+        source / "packaging/udev/99-irmv-usbcan.rules.in",
+        IRMV_DEVICE_GROUP="irmv-devices",
+        IRMV_CAN_USB_VENDOR="04d8",
+        IRMV_CAN_USB_PRODUCT="0053",
+        IRMV_IMU_USB_VENDOR="1a86",
+        IRMV_IMU_USB_PRODUCT="55d4",
+    )
     readme = (source / "packaging/README.md").read_text(encoding="utf-8")
     ok = True
     rule_lines = [
@@ -300,12 +346,24 @@ def check_static_assets(source: Path) -> bool:
         and " ".join(rule_lines[0]) == UNIT_TMPFILES_RULE
         and len(rule_lines[0]) == 6
         and rule_lines[0][2] == "0700"
-        and rule_lines[0][3] == "irmv"
-        and rule_lines[0][4] == "irmv",
-        "tmpfiles must create the lease directory as 0700 irmv:irmv",
+        and rule_lines[0][3] == "irmv-sdk"
+        and rule_lines[0][4] == "irmv-sdk",
+        "tmpfiles must create the lease directory as 0700 irmv-sdk:irmv-sdk",
     )
     ok &= check('SUBSYSTEM=="usb"' in rules, "the CAN adapter rule is missing")
     ok &= check('SUBSYSTEM=="tty"' in rules, "the IMU serial rule is missing")
+    ok &= check(
+        'GROUP="irmv-devices"' in rules,
+        "the device rules do not grant the device group",
+    )
+    ok &= check(
+        'ATTR{idVendor}=="04d8"' in rules and 'ATTR{idProduct}=="0053"' in rules,
+        "the CAN adapter rule does not use the deployed default id",
+    )
+    ok &= check(
+        not re.search(r"@[A-Za-z0-9_]+@", tmpfiles + rules),
+        "a packaging template still contains an unresolved placeholder",
+    )
     ok &= check(
         "RUN+=" not in rules and "SYSTEMD_WANTS" not in rules,
         "a device rule must not start a process",

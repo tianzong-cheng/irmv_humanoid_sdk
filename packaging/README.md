@@ -9,8 +9,8 @@ itself.
 | Installed path | Purpose |
 | --- | --- |
 | `lib/systemd/system/irmv-sdk.service` | Unit for a terminal-driven SDK session in the administrator-provisioned `/run/netns/irmv-dds` namespace. It is **not armed** for real motion and is **not a daemon**. |
-| `lib/tmpfiles.d/irmv.conf` | Creates `/run/lock/irmv` with mode `0700` and the `irmv` service user. |
-| `lib/udev/rules.d/99-irmv-usbcan.rules` | Grants the `irmv` group access to the pinned CAN-FD adapter and IMU USB ids. |
+| `lib/tmpfiles.d/irmv.conf` | Creates `/run/lock/irmv` with mode `0700` and the `irmv-sdk` service user. |
+| `lib/udev/rules.d/99-irmv-usbcan.rules` | Grants the `irmv-devices` group access to the configured CAN-FD adapter and IMU USB ids. |
 | `share/irmv/README.md` | This file. |
 
 ## Install prefix and staging
@@ -40,8 +40,10 @@ step refuses to render such a prefix; choose a prefix without those characters.
 
 ## Install
 
-1. Create the service user and group:
-   `sudo useradd --system --home /var/lib/irmv --shell /usr/sbin/nologin irmv`
+1. Create the service user, its primary group and the device group:
+   `sudo groupadd --system irmv-devices`
+   `sudo useradd --system --home /var/lib/irmv --shell /usr/sbin/nologin irmv-sdk`
+   `sudo usermod -aG irmv-devices irmv-sdk`
 2. Install the SDK into its prefix. If the prefix is not the distribution root
    (normally `/usr`), also copy the generated assets into the system paths:
    * `lib/systemd/system/irmv-sdk.service` → `/etc/systemd/system/` or
@@ -56,7 +58,7 @@ step refuses to render such a prefix; choose a prefix without those characters.
 4. Register the tmpfiles rule against the installed or copied file, for example
    `sudo systemd-tmpfiles --create /usr/lib/tmpfiles.d/irmv.conf` (or
    `/etc/tmpfiles.d/irmv.conf`). The rule creates `/run/lock/irmv` as
-   `irmv:irmv`, mode `0700`; the device lease refuses a lock directory or file
+   `irmv-sdk:irmv-sdk`, mode `0700`; the device lease refuses a lock directory or file
    that is group- or world-writable. Do not pre-create that directory with a
    wider mode.
 5. Reload the device rules with `sudo udevadm control --reload` and verify the
@@ -78,6 +80,25 @@ step refuses to render such a prefix; choose a prefix without those characters.
    package) before starting the SDK. Then verify the unit parses:
    `systemd-analyze verify /usr/lib/systemd/system/irmv-sdk.service` (use the
    path the asset was copied to).
+
+### One-key installer
+
+`tools/install_sdk.py` automates the steps above for a Real or Sim deployment.
+It pulls the pinned submodules, verifies them, builds, stages a version
+directory, preserves operator configuration, provisions the host and switches
+the stable `<prefix>` symlink. It never arms Real motion.
+
+```bash
+python3 tools/install_sdk.py real --config-dir /path/to/real-config
+python3 tools/install_sdk.py sim  --config-dir /path/to/sim-config
+```
+
+The packaging identity is controlled by CMake cache variables:
+`IRMV_SERVICE_USER` and `IRMV_SERVICE_GROUP` default to `irmv-sdk`,
+`IRMV_DEVICE_GROUP` to `irmv-devices`, `IRMV_CAN_USB_ID` to `04d8:0053` and
+`IRMV_IMU_USB_ID` to `1a86:55d4`. The installer detects an existing installation
+and reuses its account and USB ids unless they are given explicitly; on a new
+machine it uses these defaults.
 
 ### Upgrading a previously enabled unit
 
@@ -148,11 +169,11 @@ bus; it does not authenticate a peer.
   in the namespace, and every remote host. They have no interface or route into
   this namespace's loopback, so network DDS discovery and data do not reach
   them. Do not bridge or publish the namespace to make a peer reachable.
-* **Same UID is a separate trust boundary:** a process running as `irmv`
+* **Same UID is a separate trust boundary:** a process running as `irmv-sdk`
   outside the namespace can still read and write the same files, signal
   processes, use the same devices allowed to the group, or attach to
   shared-memory transport if the stack uses it. File modes, the dedicated
-  `irmv` UID, the device lease and the udev rules protect those resources; the
+  `irmv-sdk` UID, the device lease and the udev rules protect those resources; the
   network namespace does not.
 * **External locomotion source:** if `--locomotion-source external` is used,
   start the armed transient `irmv-sdk-real.service` with that option, then run
@@ -173,13 +194,13 @@ The unit deliberately omits `--arm-real`. That flag is the operator's per-run
 authorization and must not be baked into a unit that starts on boot or into a
 persistent `ExecStart` drop-in: a retained flag authorizes every later start
 without a new decision. For Real motion, use a transient systemd service that
-applies the same namespace and runs as the dedicated `irmv` UID. This is a
+applies the same namespace and runs as the dedicated `irmv-sdk` UID. This is a
 manual per-run authorization; do not add `--arm-real` to the shipped unit or to
 a drop-in. Replace the example prefix `/opt/irmv` with the installed prefix:
 
 ```sh
 sudo systemd-run --unit=irmv-sdk-real --pty --wait --collect \
-  --uid=irmv --gid=irmv \
+  --uid=irmv-sdk --gid=irmv-sdk \
   --property=NetworkNamespacePath=/run/netns/irmv-dds \
   --property=AssertPathExists=/run/netns/irmv-dds \
   --property=PrivateTmp=yes \
@@ -199,7 +220,7 @@ This command does not modify the shipped unit or create a drop-in. Do not run
 `irmv-sdk --arm-real` directly on the host network; there is no supported
 unisolated armed path. `systemd-run` is invoked with the administrator's
 privilege to attach the transient service to the provisioned namespace, but
-the service -- launcher, runtime and application -- runs as `irmv`; no root SDK
+the service -- launcher, runtime and application -- runs as `irmv-sdk`; no root SDK
 launcher process remains. The launcher's
 `--require-network-namespace /run/netns/irmv-dds` re-checks the inherited
 namespace before starting any child, so an executor that ignored a failed
@@ -219,7 +240,7 @@ The transient service does not inherit the administrator's shell environment.
 Use the launcher's install defaults and the `/var/lib/irmv` working directory
 (the runtime log is written below it), and pass a deployment-specific setting
 explicitly, for example `-E IRMV_LOCK_DIR=/run/lock/irmv`. Ensure a custom lock
-directory is also used by `irmv_maintenance` and is provisioned for `irmv`. The
+directory is also used by `irmv_maintenance` and is provisioned for `irmv-sdk`. The
 launcher removes an ambient `IRMV_WEB_TELEMETRY_SOCKET` unless `--web` starts
 Studio; `--web` binds a loopback URL inside the namespace, which a browser
 outside the namespace cannot reach. Do not add host networking or publish that

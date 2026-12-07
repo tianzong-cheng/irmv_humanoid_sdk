@@ -1,6 +1,0 @@
-# Device access for the IRMV service user. The vendor ids below are the ones
-# used by the pinned CAN-FD adapter and IMU examples; verify them on the target
-# with `lsusb` and `udevadm info`, and adjust the ids if the deployed hardware
-# differs. The rules grant the irmv group access; they do not start anything.
-SUBSYSTEM=="usb", ATTR{idVendor}=="2e88", ATTR{idProduct}=="4603", MODE="0660", GROUP="irmv"
-SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d4", MODE="0660", GROUP="irmv"

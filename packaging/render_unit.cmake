@@ -7,6 +7,7 @@
 #         -DIRMV_INSTALL_PREFIX=<absolute prefix> \
 #         -DIRMV_BINDIR=<dir> -DIRMV_SYSCONFDIR=<dir> \
 #         -DIRMV_DATADIR=<dir> -DIRMV_STATEDIR=<dir> \
+#         -DIRMV_SERVICE_USER=<account> -DIRMV_SERVICE_GROUP=<group> \
 #         -P packaging/render_unit.cmake
 #
 # `IRMV_INSTALL_PREFIX` is the final prefix of the installation, which is the
@@ -25,7 +26,8 @@
 
 foreach(_variable IN ITEMS
         IRMV_UNIT_TEMPLATE IRMV_UNIT_OUTPUT IRMV_INSTALL_PREFIX
-        IRMV_BINDIR IRMV_SYSCONFDIR IRMV_DATADIR IRMV_STATEDIR)
+        IRMV_BINDIR IRMV_SYSCONFDIR IRMV_DATADIR IRMV_STATEDIR
+        IRMV_SERVICE_USER IRMV_SERVICE_GROUP)
   if(NOT DEFINED ${_variable} OR "${${_variable}}" STREQUAL "")
     message(FATAL_ERROR "render_unit.cmake: ${_variable} is required")
   endif()

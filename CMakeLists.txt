@@ -666,6 +666,19 @@ add_test(
 )
 set_tests_properties(deployment_schema_contract_test PROPERTIES LABELS core)
 
+# The installer is pure Python on its planning and migration paths. This test
+# covers USB-id parsing, version layout, manifest preservation and dry-run
+# command construction without root, network or hardware.
+add_test(
+  NAME install_sdk_test
+  COMMAND
+    "${Python3_EXECUTABLE}"
+    "${PROJECT_SOURCE_DIR}/tests/unit/install_sdk_test.py"
+)
+set_tests_properties(
+  install_sdk_test PROPERTIES LABELS core WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+)
+
 # The policy math is pure: it reads a frozen contract, one snapshot and one
 # model action. The fixtures it is exercised against are the very documents the
 # contract test parses.

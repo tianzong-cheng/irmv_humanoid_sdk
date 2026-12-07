@@ -1,4 +1,4 @@
 # Device lease directory of the IRMV SDK. It must be owned by the service user
 # and not writable by any other user: the lease refuses a group- or
 # world-writable directory or lock file.
-d /run/lock/irmv 0700 irmv irmv -
+d /run/lock/irmv 0700 @IRMV_SERVICE_USER@ @IRMV_SERVICE_GROUP@ -

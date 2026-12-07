@@ -15,6 +15,53 @@
 # measured calibration and is provisioned by the operator, never shipped as a
 # guessed sample.
 #
+# Deployment identity. The repository used to hard-code the `irmv` account and
+# the vendor sample USB ids; the deployed Real machine uses `irmv-sdk`,
+# `irmv-devices` and a different CAN-FD adapter. The installer passes the
+# detected values, while a manual install can override these cache variables.
+set(IRMV_SERVICE_USER "irmv-sdk"
+    CACHE STRING "System account that runs the installed SDK")
+set(IRMV_SERVICE_GROUP "irmv-sdk"
+    CACHE STRING "Primary group of the installed SDK service account")
+set(IRMV_DEVICE_GROUP "irmv-devices"
+    CACHE STRING "Group that owns the CAN-FD and IMU device nodes")
+set(IRMV_CAN_USB_ID "04d8:0053"
+    CACHE STRING "USB vendor:product of the CAN-FD adapter (hex, four digits)")
+set(IRMV_IMU_USB_ID "1a86:55d4"
+    CACHE STRING "USB vendor:product of the IMU serial interface")
+
+foreach(_irmv_identity IN ITEMS
+        IRMV_SERVICE_USER IRMV_SERVICE_GROUP IRMV_DEVICE_GROUP)
+  if(NOT "${${_irmv_identity}}" MATCHES "^[a-z_][a-z0-9_-]*$")
+    message(FATAL_ERROR
+      "${_irmv_identity}=${${_irmv_identity}} is not a valid account name")
+  endif()
+endforeach()
+
+function(_irmv_usb_id_parts variable out_vendor out_product)
+  set(_hex "[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]")
+  if(NOT "${${variable}}" MATCHES "^(${_hex}):(${_hex})$")
+    message(FATAL_ERROR
+      "${variable}=${${variable}} must be four hex digits, ':', four hex digits")
+  endif()
+  string(TOLOWER "${CMAKE_MATCH_1}" _vendor)
+  string(TOLOWER "${CMAKE_MATCH_2}" _product)
+  set(${out_vendor} "${_vendor}" PARENT_SCOPE)
+  set(${out_product} "${_product}" PARENT_SCOPE)
+endfunction()
+
+_irmv_usb_id_parts(IRMV_CAN_USB_ID IRMV_CAN_USB_VENDOR IRMV_CAN_USB_PRODUCT)
+_irmv_usb_id_parts(IRMV_IMU_USB_ID IRMV_IMU_USB_VENDOR IRMV_IMU_USB_PRODUCT)
+
+configure_file(
+  "${PROJECT_SOURCE_DIR}/packaging/tmpfiles.d/irmv.conf.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/packaging/irmv.conf"
+  @ONLY)
+configure_file(
+  "${PROJECT_SOURCE_DIR}/packaging/udev/99-irmv-usbcan.rules.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/packaging/99-irmv-usbcan.rules"
+  @ONLY)
+
 # The test clients of this phase are never installed.
 install(TARGETS robot_runtime RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(TARGETS read_record RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
@@ -163,6 +210,8 @@ if(IRMV_INSTALL_PACKAGING)
         \"-DIRMV_SYSCONFDIR=${CMAKE_INSTALL_SYSCONFDIR}\"
         \"-DIRMV_DATADIR=${CMAKE_INSTALL_DATADIR}\"
         \"-DIRMV_STATEDIR=/var/lib/irmv\"
+        \"-DIRMV_SERVICE_USER=${IRMV_SERVICE_USER}\"
+        \"-DIRMV_SERVICE_GROUP=${IRMV_SERVICE_GROUP}\"
         -P \"${_irmv_service_unit_renderer}\"
       RESULT_VARIABLE _irmv_unit_result
     )
@@ -175,12 +224,12 @@ if(IRMV_INSTALL_PACKAGING)
     file(REMOVE \"\${_irmv_unit_output}\")
   " COMPONENT irmv-packaging)
   install(
-    FILES "${PROJECT_SOURCE_DIR}/packaging/tmpfiles.d/irmv.conf"
+    FILES "${CMAKE_CURRENT_BINARY_DIR}/packaging/irmv.conf"
     DESTINATION "${CMAKE_INSTALL_LIBDIR}/tmpfiles.d"
     COMPONENT irmv-packaging
   )
   install(
-    FILES "${PROJECT_SOURCE_DIR}/packaging/udev/99-irmv-usbcan.rules"
+    FILES "${CMAKE_CURRENT_BINARY_DIR}/packaging/99-irmv-usbcan.rules"
     DESTINATION "${CMAKE_INSTALL_LIBDIR}/udev/rules.d"
     COMPONENT irmv-packaging
   )

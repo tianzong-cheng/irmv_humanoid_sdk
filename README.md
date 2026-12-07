@@ -50,6 +50,28 @@ empty prefix for each package: CMake install does not remove files left by
 another preset. These commands use the standard `bin`, `etc`, `lib` and
 `share` layout.
 
+### One-key install or update
+
+The installer pulls the pinned Real submodules, verifies their commits and
+vendor digests, builds, stages a version directory, preserves operator
+configuration and switches the stable prefix symlink. Real host provisioning is
+idempotent and never arms motion.
+
+```bash
+python3 tools/install_sdk.py real --config-dir /path/to/real-config
+python3 tools/install_sdk.py sim  --config-dir /path/to/sim-config
+python3 tools/install_sdk.py real --check-only --dry-run
+python3 tools/install_sdk.py real --rollback
+```
+
+A first install needs `--config-dir` with `run.json`, `instance.json` and
+`model.json` (plus `simulation.json` for Sim). An update reuses the existing
+`etc/irmv`, keeps operator assets under `share/irmv` that the new package does
+not own, and reuses the existing service account and USB ids. Pass
+`--service-user`, `--device-group`, `--can-usb-id` or `--imu-usb-id` to
+override them; `--adopt` is required when the prefix is a legacy directory
+rather than a symlink. See [packaging](packaging/README.md#one-key-installer).
+
 Provision `etc/irmv/run.json` for `sim` or `robot`. It references a
 robot instance, which references a robot model and, for Sim, `simulation.json`.
 Relative paths resolve against the file declaring each reference. The

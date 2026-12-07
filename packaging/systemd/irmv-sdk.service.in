@@ -24,8 +24,8 @@ StandardInput=tty
 TTYPath=/dev/tty1
 TTYReset=yes
 TTYVHangup=yes
-User=irmv
-Group=irmv
+User=@IRMV_SERVICE_USER@
+Group=@IRMV_SERVICE_GROUP@
 WorkingDirectory=@IRMV_STATEDIR@
 # The shipped unit is deliberately NOT armed for real motion. A Real run needs
 # the operator's per-run --arm-real authorization. Do not bake the flag into

@@ -1,0 +1,6 @@
+# Device access for the IRMV service user. Verify the ids on the target with
+# `lsusb` and `udevadm info --attribute-walk`; the installer detects them and
+# passes IRMV_CAN_USB_ID / IRMV_IMU_USB_ID. The rules grant the device group
+# access; they do not start anything.
+SUBSYSTEM=="usb", ATTR{idVendor}=="@IRMV_CAN_USB_VENDOR@", ATTR{idProduct}=="@IRMV_CAN_USB_PRODUCT@", MODE="0660", GROUP="@IRMV_DEVICE_GROUP@"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="@IRMV_IMU_USB_VENDOR@", ATTRS{idProduct}=="@IRMV_IMU_USB_PRODUCT@", MODE="0660", GROUP="@IRMV_DEVICE_GROUP@"
