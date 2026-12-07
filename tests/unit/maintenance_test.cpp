@@ -458,6 +458,25 @@ class TemporaryLockDirectory {
 int main() {
   const TemporaryLockDirectory locks;
 
+  // --help is a successful, hardware-free invocation: the installer probes the
+  // installed binary with it as the service user.
+  {
+    Fixture fixture;
+    std::vector<std::string> help{"--help"};
+    CHECK(irmv::maintenance::Run(help, fixture.port, fixture.adapter,
+                                 fixture.out) == 0);
+    CHECK(Contains(fixture.out.str(), "usage: irmv_maintenance"));
+    CHECK(fixture.port.open_calls == 0);
+  }
+  {
+    Fixture fixture;
+    std::vector<std::string> help{"-h"};
+    CHECK(irmv::maintenance::Run(help, fixture.port, fixture.adapter,
+                                 fixture.out) == 0);
+    CHECK(Contains(fixture.out.str(), "usage: irmv_maintenance"));
+    CHECK(fixture.port.open_calls == 0);
+  }
+
   // Heartbeat output carries the full 32 bit error, the host age and the
   // unsupported measurements, and it opens the port read-only.
   {

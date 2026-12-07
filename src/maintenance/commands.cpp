@@ -291,6 +291,7 @@ void PrintUsage(std::ostream &out) {
          "joints\n"
          "  motor-zero-reset-single  the same for exactly one joint\n"
          "options:\n"
+         "  --help, -h             show this message and exit\n"
          "  --execute              perform writes (default: dry run)\n"
          "  --isolated-bench       operator attestation required by every "
          "executed write;\n"
@@ -1091,6 +1092,12 @@ int RunWithConfig(const configuration::RuntimeConfig &config,
 
 int Run(const std::vector<std::string> &arguments, hardware::DriverPort &port,
         MaintenancePort &maintenance, std::ostream &out) {
+  for (const std::string &argument : arguments) {
+    if (argument == "--help" || argument == "-h") {
+      PrintUsage(out);
+      return kExitOk;
+    }
+  }
   Arguments parsed;
   std::string error;
   if (!Parse(arguments, true, &parsed, &error)) {
