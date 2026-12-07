@@ -23,14 +23,27 @@ bool RuntimeDriver::TakePermit(StepPermit* p) noexcept {
 bool RuntimeDriver::CompleteTick(const TickCompletion& c) noexcept {
   if (!outstanding_) return false;
   TorqueFrame torque;
-  if (!exchange_.TryTakeTorque(&torque)) return false;
-  torque.torque.state_seq = c.result.state.state_seq;
-  torque.torque.command = InactiveCommand(c.result.state.runtime_id);
-  if (c.active_target && !Identify(*c.active_target, &torque.torque.command))
-    return false;
+  const bool have_torque = exchange_.TryTakeTorque(&torque);
+  if (c.result.no_drive) {
+    // The latched runtime attempted no write. This is a distinct phase fact,
+    // never an accepted zero-torque write and never the previous torque: no
+    // write id, no acceptance and no tau are carried.
+    if (have_torque) return false;
+    torque = TorqueFrame{};
+    torque.identity = permit_.identity;
+    torque.torque.state_seq = c.result.state.state_seq;
+    torque.torque.command = InactiveCommand(c.result.state.runtime_id);
+  } else {
+    if (!have_torque) return false;
+    torque.torque.state_seq = c.result.state.state_seq;
+    torque.torque.command = InactiveCommand(c.result.state.runtime_id);
+    if (c.active_target && !Identify(*c.active_target, &torque.torque.command))
+      return false;
+  }
   auto f = session_.Make(permit_.identity);
   f.payload = torque.torque;
   if (!session_.Queue(f)) return false;
+  if (c.result.no_drive) session_.NoteNoDriveWrite();
   if (permit_.stop_control) {
     stop_write_ = torque.torque.write_id;
     stop_state_ = torque.torque.state_seq;

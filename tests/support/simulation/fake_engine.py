@@ -37,6 +37,11 @@ class FakeEngine:
             raise ValueError("torque")
         self.tau = tuple(torque)
 
+    def clear_torque(self):
+        # The latched no-drive transition neutralizes the previous control once;
+        # later steps reuse this zero without another virtual torque write.
+        self.tau = (0.0,) * len(self.q)
+
     def step(self, substeps):
         if type(substeps) is not int or substeps <= 0:
             raise ValueError("substeps")

@@ -354,7 +354,12 @@ def audit_evidence(
                 or row["coordinator_state"] != c.state
             ):
                 raise ValueError("step/phase/state mismatch")
-            if f and p.KINDS[f.kind - 1] == "Torque" and c.torque is not old:
+            if (
+                f
+                and p.KINDS[f.kind - 1] == "Torque"
+                and c.torque is not old
+                and f.payload["accepted"]
+            ):
                 pending.append(("write_accepted", f))
             for action in actions:
                 if action.frame and p.KINDS[action.frame.kind - 1] in (
@@ -419,7 +424,7 @@ def audit_evidence(
             expected, frame = pending.popleft()
             if kind != expected or wire_frame(row, b) != frame:
                 raise ValueError("write/application identity mismatch")
-            if kind == "AppliedToStep":
+            if kind == "AppliedToStep" and frame.payload["write_id"] != 0:
                 applied += 1
         elif kind == "runner_final":
             if pending or c.state != "Closed" or not c.stop_proven:

@@ -484,6 +484,15 @@ class MujocoWarpEngine:
             self._wp.copy(self._data.ctrl, host)
         self._ctrl_pending = True
 
+    def clear_torque(self) -> None:
+        """Neutralize the previous actuator control once at the Bench latch.
+
+        Later latched steps do not apply another torque. The zero is a virtual
+        input clear, never a command for the disabled actuators to move.
+        """
+        self._require_ready()
+        self.apply_torque((0.0,) * len(self._layout["mapping"]))
+
     def step(self, substeps: int) -> Feedback:
         self._require_ready()
         if (

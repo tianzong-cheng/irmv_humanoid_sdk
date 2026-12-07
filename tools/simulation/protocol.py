@@ -230,6 +230,17 @@ def _default(t):
 def _pack(t, v):
     spec = _LAYOUT.get(t)
     if spec is not None:
+        if t == "Feedback":
+            # Optional nonzero trailing host capture stamp. Absent/zero keeps
+            # the established Feedback v2 bytes.
+            expected = _FIELDS[t] | {"host_stamp_us"}
+            if not _FIELDS[t] <= set(v) <= expected:
+                raise ValueError("payload fields")
+            body = b"".join([_pack(t2, v[n]) for t2, n in spec])
+            stamp = v.get("host_stamp_us", 0)
+            if type(stamp) is not int or not 0 <= stamp < 2**64:
+                raise ValueError("host stamp")
+            return body + (struct.pack("<Q", stamp) if stamp else b"")
         if set(v) != _FIELDS[t]:
             raise ValueError("payload fields")
         return b"".join([_pack(t2, v[n]) for t2, n in spec])
@@ -292,8 +303,13 @@ def _valid(f):
         v["physics_dt_us"] != f.physics_dt_us or v["control_dt_us"] != f.control_dt_us
     ):
         raise ValueError("hello dt")
-    if f.kind == 2 and (not len(v["q"]) == len(v["dq"]) == len(v["tau"])):
-        raise ValueError("feedback shape")
+    if f.kind == 2:
+        if not len(v["q"]) == len(v["dq"]) == len(v["tau"]):
+            raise ValueError("feedback shape")
+        if "host_stamp_us" in v and (
+            type(v["host_stamp_us"]) is not int or not 0 <= v["host_stamp_us"] < 2**64
+        ):
+            raise ValueError("host stamp")
     if f.kind == 10 and v["physics_step_end"] < v["physics_step_begin"]:
         raise ValueError("physics order")
 
@@ -339,6 +355,16 @@ def _unpack(t, payload, pos):
         value = {}
         for field, key in spec:
             value[key], pos = _unpack(field, payload, pos)
+        if t == "Feedback":
+            remaining = len(payload) - pos
+            if remaining not in (0, 8):
+                raise ValueError("host stamp length")
+            if remaining:
+                stamp = struct.unpack_from("<Q", payload, pos)[0]
+                if stamp == 0:
+                    raise ValueError("zero host stamp")
+                value["host_stamp_us"] = stamp
+                pos += 8
         return value, pos
     if t in ("Id", "Digest"):
         size = 16 if t == "Id" else 32

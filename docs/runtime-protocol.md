@@ -258,11 +258,12 @@ Stop reasons: `STOP_NONE`, `STOP_REQUESTED`, `COMMAND_TIMEOUT`,
   old epoch stops being executable the moment the switch is committed, and a
   true replay is answered from the stored result without re-authorizing.
 
-`ENTER_BENCH` is Real-only and accepted from `ZERO_TORQUE`. It latches out
-motion and issues individual drive-disable requests. A failed submission
-does not release the latch. In `BENCH` the runtime continues reading feedback
-without commanding drive output; no request returns it to control. Drive
-standby heartbeats report firmware mode, not electrical isolation.
+`ENTER_BENCH` is accepted from `ZERO_TORQUE` in Real and Sim. It latches out
+motion before disabling drive output. Real submits individual drive-disable
+requests; Sim holds virtual actuator input disabled without stopping feedback
+or lockstep progress. A failed disable submission does not release the latch.
+No request re-enables control in `BENCH`; the runtime must restart. Real
+standby heartbeats are firmware-mode evidence, not electrical isolation.
 
 Across backends, runtime position and speed protection use measured joint
 feedback (`JointPositionExceeded` and `JointVelocityExceeded`). Every accepted

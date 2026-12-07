@@ -134,6 +134,7 @@ TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
     out.output = ZeroTorqueOutput();
     out.output_valid = false;
     out.write_attempted = false;
+    out.no_drive = true;
     out.write_result =
         hardware::WriteResult{false, hardware::kBenchLatchedError};
     bench_status_ = backend.BenchEvidence(now_us);
@@ -730,8 +731,9 @@ void ExecutionFsm::HandleBench(
   if (!scope.bench_from_zero_torque ||
       state_ != protocol::ExecutionState::ZeroTorque ||
       scope.backend == nullptr || !scope.backend->SupportsBenchDisable()) {
-    // Real only, and only from the current ZeroTorque state: not Boot, not
-    // Damping, not Tracking and never out of a latched fault.
+    // A backend that can latch a drive-disable (Real or Sim), and only from
+    // the current ZeroTorque state: not Boot, not Damping, not Tracking and
+    // never out of a latched fault.
     QueueRejected(scope, request, protocol::RejectReason::InvalidTransition);
     return;
   }
@@ -1255,10 +1257,10 @@ double ExecutionFsm::ExpectedCurrentTorque(
 // ---- Bench ----------------------------------------------------------------
 //
 // The latched maintenance state is terminal within the process. Entering it
-// revokes motion and asks the real backend to disable every configured
-// physical axis once; the tick then never writes a torque, zero or damping
-// frame again. Read-only feedback, fault observations and the diagnosis of the
-// per-axis evidence continue.
+// revokes motion and asks the backend to disable every configured axis once
+// (Real physical drives, or the Sim backend's simulation-local latch); the tick
+// then never writes a torque, zero or damping frame again. Read-only feedback,
+// fault observations and the diagnosis of the per-axis evidence continue.
 
 void ExecutionFsm::EnterBench(TickScope &scope) {
   static_cast<void>(scope);

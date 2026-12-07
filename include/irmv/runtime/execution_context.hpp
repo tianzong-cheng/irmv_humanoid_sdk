@@ -98,6 +98,10 @@ struct TickResult {
   // False when the tick deliberately attempted no device write (the latched
   // bench state). It is not the same as a refused write: no frame was sent.
   bool write_attempted{true};
+  // True only while the bench latch commands no drive. The local simulation
+  // phase transports this as an explicit no-drive frame, never as an accepted
+  // zero-torque write and never as a replay of an earlier torque.
+  bool no_drive{false};
   hardware::WriteResult write_result;
   // Bench latch and readiness of this tick. A ready flag is evidence of
   // reported standby, never permission to operate the mechanism.

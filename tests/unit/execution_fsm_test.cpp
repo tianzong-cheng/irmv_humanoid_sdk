@@ -3103,8 +3103,8 @@ int CheckCompleteObservationBatchBeyondPublishedCapacity() {
 
 }  // namespace
 
-int CheckBenchRequiresRealZeroTorque() {
-  {  // Fake/Sim-like backends never support the latch.
+int CheckBenchRequiresCapableZeroTorque() {
+  {  // A backend without the capability (Fake) never latches.
     BenchHarness h;
     h.BootToZeroTorque();
     h.backend.supports_bench = false;
@@ -3193,6 +3193,9 @@ int CheckBenchLatchPrecedesSameTickTracking() {
   CHECK(h.backend.write_calls == writes_before);
   CHECK(!tick.write_attempted);
   CHECK(tick.bench_latched);
+  CHECK(tick.no_drive);
+  CHECK(IsZeroTorque(tick.output));
+  CHECK(!tick.output_valid);
 
   const ExecutionResult *bench_result =
       BenchHarness::ResultFor(tick, bench.request_id);
@@ -3282,6 +3285,8 @@ int CheckBenchIsPermanentAndWritesNothing() {
     CHECK(h.fsm.execution_state() == kBench);
     CHECK(h.fsm.output_action() == kActionNoDriveOutput);
     CHECK(!tick.write_attempted);
+    CHECK(tick.no_drive);
+    CHECK(IsZeroTorque(tick.output));
     CHECK(h.backend.write_calls == writes_before);
     const ExecutionResult *result =
         BenchHarness::ResultFor(tick, h.next_request);
@@ -3301,6 +3306,7 @@ int CheckBenchIsPermanentAndWritesNothing() {
   CHECK(h.fsm.execution_state() == kBench);
   CHECK(h.fsm.output_action() == kActionNoDriveOutput);
   CHECK(!faulty.write_attempted);
+  CHECK(faulty.no_drive);
   CHECK(h.backend.write_calls == writes_before);
 
   // The runtime's own stop is not a request and cannot leave the latch either.
@@ -3309,6 +3315,7 @@ int CheckBenchIsPermanentAndWritesNothing() {
   const TickResult stopped = h.Step(stop);
   CHECK(h.fsm.execution_state() == kBench);
   CHECK(!stopped.write_attempted);
+  CHECK(stopped.no_drive);
   CHECK(h.backend.write_calls == writes_before);
   return 0;
 }
@@ -3407,7 +3414,7 @@ int main() {
   CHECK(CheckFaultNewObservations() == 0);
   CHECK(CheckWriteFailureObservations() == 0);
   CHECK(CheckCompleteObservationBatchBeyondPublishedCapacity() == 0);
-  CHECK(CheckBenchRequiresRealZeroTorque() == 0);
+  CHECK(CheckBenchRequiresCapableZeroTorque() == 0);
   CHECK(CheckBenchLatchPrecedesSameTickTracking() == 0);
   CHECK(CheckBenchCannotSupersedeAnEarlierZeroTorqueStop() == 0);
   CHECK(CheckBenchRequiresLiveLeaseOnItsCommitTick() == 0);

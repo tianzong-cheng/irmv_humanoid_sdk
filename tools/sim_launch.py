@@ -29,6 +29,36 @@ def identities():
     return dict(run_id=a, runtime_id=b)
 
 
+def viewer_key_allowlist(bindings):
+    """The application's effective terminal bytes the GLFW view may forward."""
+    effective = dict(bindings) if isinstance(bindings, dict) else {}
+    effective.setdefault("bench", "b")
+    return tuple(
+        key
+        for key in effective.values()
+        if isinstance(key, str) and len(key) == 1 and " " <= key <= "~"
+    )
+
+
+def key_legend(bindings):
+    """The effective terminal bindings, including the default Bench key.
+
+    Sim has the same latched Bench flow as Real. The key is shown only once,
+    with the configured remap when present and the deployment default `b`
+    otherwise.
+    """
+    effective = dict(bindings) if isinstance(bindings, dict) else {}
+    effective.setdefault("bench", "b")
+    keys = []
+    for action, key in effective.items():
+        if not isinstance(key, str) or len(key) != 1:
+            continue
+        shown = "space" if key == " " else key
+        label = "Bench (restart to regain control)" if action == "bench" else action
+        keys.append("%s=%s" % (shown, label))
+    return keys
+
+
 @contextmanager
 def startup_log(path):
     """Capture native and Python output before starting the SDK peers."""
@@ -122,12 +152,7 @@ class Experiment:
     def _open_application_console(self):
         path = self.directory / "application.log"
         notice("Run log", str(path))
-        bindings = self.key_bindings
-        keys = [
-            "{}={}".format("space" if key == " " else key, action)
-            for action, key in bindings.items()
-            if isinstance(key, str) and len(key) == 1
-        ]
+        keys = key_legend(self.key_bindings)
         if keys:
             notice("Keys", "  ".join(keys))
         notice(
@@ -212,10 +237,16 @@ class Experiment:
         self.directory = Path(normalized.pop("socket_directory"))
         self.evidence = self.binding(normalized)
         manifest = self.evidence.get("asset")
-        if isinstance(manifest, dict) and manifest.get("imu_body"):
-            # The prepared manifest names the compiled body carrying the site;
-            # the SDK loader's model layer does not carry engine names.
-            normalized["engine_config"]["imu_body"] = manifest["imu_body"]
+        engine = normalized["engine_config"]
+        imu_body = manifest.get("imu_body") if isinstance(manifest, dict) else None
+        effective_imu = imu_body or engine.get("base_body")
+        if self.snapshot is not None and self.snapshot.imu_link != effective_imu:
+            raise ValueError(
+                f"display IMU link {self.snapshot.imu_link!r} does not match "
+                f"the prepared simulation IMU body {effective_imu!r}"
+            )
+        if imu_body:
+            engine["imu_body"] = imu_body
         return normalized
 
     def _start_simulator(self, n, bootstrap, asset_digest, viewer_input):
@@ -247,11 +278,7 @@ class Experiment:
                 no_shadow=self.viewer_no_shadow,
             )
             self.viewer.input_fd = viewer_input.fileno()
-            self.viewer.input_bindings = tuple(
-                key
-                for key in self.key_bindings.values()
-                if isinstance(key, str) and len(key) == 1 and " " <= key <= "~"
-            )
+            self.viewer.input_bindings = viewer_key_allowlist(self.key_bindings)
             self.viewer.cancelled = lambda: self.shutdown_notified
             self.viewer.start(min(30, n["startup_timeout_us"] / 1e6))
             if self._cancel_startup():

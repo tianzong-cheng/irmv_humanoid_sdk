@@ -169,8 +169,7 @@ template <class A>
 void Visit(A& a, const Hello& v) noexcept {
   VisitHello(a, v);
 }
-template <class A, class V>
-void VisitFeedback(A& a, V& v) noexcept {
+void VisitFeedback(Writer& a, const Feedback& v) noexcept {
   a(v.physics_step);
   a(v.engine_time_s);
   a(v.q);
@@ -183,15 +182,34 @@ void VisitFeedback(A& a, V& v) noexcept {
   a(v.base_velocity);
   a(v.valid);
   a(v.imu_valid);
+  // Optional nonzero trailing u64; absent keeps the established v2 bytes.
+  if (v.host_stamp_us != 0) a(v.host_stamp_us);
 }
-template <class A>
-void Visit(A& a, Feedback& v) noexcept {
-  VisitFeedback(a, v);
+void VisitFeedback(Reader& a, Feedback& v) noexcept {
+  a(v.physics_step);
+  a(v.engine_time_s);
+  a(v.q);
+  a(v.dq);
+  a(v.tau);
+  a(v.imu_quaternion);
+  a(v.imu_angular_velocity);
+  a(v.imu_specific_force);
+  a(v.base_position);
+  a(v.base_velocity);
+  a(v.valid);
+  a(v.imu_valid);
+  v.host_stamp_us = 0;
+  if (a.pos < a.b.size) {
+    const std::uint64_t stamp = a.Integer<std::uint64_t>();
+    if (stamp == 0) {
+      a.ok = false;
+    } else {
+      v.host_stamp_us = stamp;
+    }
+  }
 }
-template <class A>
-void Visit(A& a, const Feedback& v) noexcept {
-  VisitFeedback(a, v);
-}
+void Visit(Writer& a, const Feedback& v) noexcept { VisitFeedback(a, v); }
+void Visit(Reader& a, Feedback& v) noexcept { VisitFeedback(a, v); }
 template <class A, class V>
 void VisitTorque(A& a, V& v) noexcept {
   a(v.write_id);

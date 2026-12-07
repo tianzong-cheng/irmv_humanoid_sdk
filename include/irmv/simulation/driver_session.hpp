@@ -49,17 +49,25 @@ class DriverSession {
   }
   bool TakeTick(StepPermit*) noexcept;
   bool TakeFeedback(FeedbackFrame*) noexcept;
+  // The runtime just emitted a latched no-drive Torque for this step. The
+  // matching AppliedToStep then carries the reserved zero write id, which is a
+  // distinct engine-completion fact, never an accepted torque write.
+  void NoteNoDriveWrite() noexcept { no_drive_write_ = true; }
   const PhaseManifest& Inbound() const noexcept { return inbound_; }
   bool AckQueued() const noexcept { return ack_sent_; }
   bool ShutdownAuthorized() const noexcept { return shutdown_authorized_; }
   bool OwnerStopCommitted() const noexcept {
-    return shutdown_authorized_ && stop_committed_.write_id != 0 &&
-           stop_committed_.state_seq != 0;
+    // A latched no-drive stop proves a zero write id; a normal stop proves the
+    // accepted write id. Both require the stopped state sequence.
+    return shutdown_authorized_ && stop_committed_.state_seq != 0;
   }
   bool RuntimeOnly() const noexcept { return runtime_only_; }
+  // A normal stop proves the accepted zero write; a latched no-drive stop
+  // proves engine close with the reserved zero write id. The two are distinct.
   bool StopCommitted(std::uint64_t write, std::uint64_t state) const noexcept {
-    return stop_committed_.write_id == write &&
-           stop_committed_.state_seq == state && write != 0;
+    if (stop_committed_.state_seq != state || state == 0) return false;
+    if (write == 0) return stop_committed_.write_id == 0;
+    return stop_committed_.write_id == write;
   }
   bool Leave(const LeaveReady&) noexcept;
   bool Left() const noexcept { return left_; }
@@ -90,6 +98,7 @@ class DriverSession {
       left_{false};
   StepIdentity shutdown_identity_{};
   ShutdownCommitted stop_committed_{};
+  bool no_drive_write_{false};
   LeaveReady leave_{};
 };
 protocol::TimeUs DriverHostUs() noexcept;

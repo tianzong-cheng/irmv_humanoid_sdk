@@ -92,9 +92,10 @@ class Backend {
                             const TorqueOutput &output) = 0;
   virtual void Close() = 0;
 
-  // Bench maintenance is a latched drive-disable mode, not a control mode. Only
-  // the real device backend supports it; every other backend refuses without a
-  // side effect, so a Fake or Sim runtime can never claim physical evidence.
+  // Bench maintenance is a latched drive-disable mode, not a control mode. The
+  // Real backend disables physical drives; the Sim backend carries its own
+  // simulation-local latch and never claims physical evidence. Every other
+  // backend refuses without a side effect.
   virtual bool SupportsBenchDisable() const noexcept { return false; }
 
   // Latches the bench mode and attempts one disable per configured physical

@@ -2452,25 +2452,32 @@ int RejectedLocomotionPreservesReadyHold() {
   return 0;
 }
 
-int BenchRequiresFreshRealZeroTorqueAndCannotBeReversed() {
+int BenchRequiresFreshBackendZeroTorqueAndCannotBeReversed() {
+  // Fake has no capable backend and never publishes the request.
   Harness fake;
   CHECK(ToStandby(fake) == 0);
   fake.Step(InputEvent::Bench);
   CHECK(fake.last_request_of(Operation::EnterBench) == nullptr);
 
-  Harness real(LocomotionSource::None, "real");
-  CHECK(ToStandby(real) == 0);
-  CHECK(real.Step(InputEvent::Bench).state == BehaviorState::Standby);
-  CHECK(real.last_request()->operation == Operation::EnterBench);
-  real.lower.state = ExecutionState::Bench;
-  real.lower.output = OutputAction::NoDriveOutput;
-  CHECK(real.Answer());
-  CHECK(real.Step().state == BehaviorState::Bench);
-  const std::size_t requests = real.sink().requests.size();
-  CHECK(!real.Step(InputEvent::Damping).send_command);
-  CHECK(!real.Step(InputEvent::Reset).send_command);
-  CHECK(real.Step(InputEvent::Exit).exit_ready);
-  CHECK(real.sink().requests.size() == requests);
+  // Real and Sim share the exact ZeroTorque admission and permanent latch.
+  for (const char *backend : {"real", "sim"}) {
+    Harness capable(LocomotionSource::None, backend);
+    CHECK(ToStandby(capable) == 0);
+    CHECK(capable.Step(InputEvent::Bench).state == BehaviorState::Standby);
+    CHECK(capable.last_request()->operation == Operation::EnterBench);
+    capable.lower.state = ExecutionState::Bench;
+    capable.lower.output = OutputAction::NoDriveOutput;
+    CHECK(capable.Answer());
+    CHECK(capable.Step().state == BehaviorState::Bench);
+    const std::size_t requests = capable.sink().requests.size();
+    CHECK(!capable.Step(InputEvent::Damping).send_command);
+    CHECK(!capable.Step(InputEvent::Reset).send_command);
+    const BehaviorStep exit = capable.Step(InputEvent::Exit);
+    CHECK(exit.exit_ready);
+    CHECK(exit.exit_no_drive_confirmed);
+    CHECK(!exit.exit_stop_confirmed);
+    CHECK(capable.sink().requests.size() == requests);
+  }
   return 0;
 }
 
@@ -2508,7 +2515,7 @@ int main() {
   failures += ExternalLocomotion();
   failures += LocomotionRequestToleratesTheReplacedContext();
   failures += RejectedLocomotionPreservesReadyHold();
-  failures += BenchRequiresFreshRealZeroTorqueAndCannotBeReversed();
+  failures += BenchRequiresFreshBackendZeroTorqueAndCannotBeReversed();
   if (failures == 0) {
     return 0;
   }

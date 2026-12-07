@@ -54,6 +54,10 @@ class Action:
     substeps: int = 0
     release: bool = False
     reason: str = ""
+    # A latched no-drive phase carries no actuator command. The worker clears
+    # the previous virtual control once on entry and applies no torque after
+    # that; a no-drive stop closes the engine without submitting a torque.
+    no_drive: bool = False
 
 
 class SimulationCoordinator:
@@ -104,6 +108,8 @@ class SimulationCoordinator:
         self.peers = set()
         self.feedback = None
         self.torque = None
+        self.no_drive = False
+        self.no_drive_latched = False
         self.last_write_id = 0
         self.inventory = []
         self.first_commands = []
@@ -197,6 +203,7 @@ class SimulationCoordinator:
     def tick(self):
         self.enter("RuntimeTick", 1)
         self.torque = None
+        self.no_drive = False
         payload = self.feedback_payload()
         return (
             self.send(2, "Feedback", payload),
@@ -358,6 +365,7 @@ class SimulationCoordinator:
         self.enter("StopTick", 4)
         self.stop_step = stop_step
         self.torque = None
+        self.no_drive = False
         payload = self.feedback_payload(feedback)
         upper = (
             ()
@@ -378,17 +386,24 @@ class SimulationCoordinator:
             raise ValueError("logical duration or overflow")
         if self.physics_in_flight:
             raise ValueError("physics already in flight")
-        release = self.arm is not None and self.release_state == "Armed"
+        release = (
+            not self.no_drive and self.arm is not None and self.release_state == "Armed"
+        )
         if release:
             self.release_state = "Releasing"
         self.physics_in_flight = True
         self.pending_feedback = None
         self.pending_released = False
+        # A latched no-drive step has no actuator command. The engine still
+        # advances so phases and feedback keep flowing; the worker clears the
+        # previous virtual control once at the latch and applies no torque
+        # afterwards, never replaying the last accepted torque.
         return Action(
             "step",
-            torque=tuple(self.torque["tau"]),
+            torque=() if self.no_drive else tuple(self.torque["tau"]),
             substeps=self.b.control_dt_us // self.b.physics_dt_us,
             release=release,
+            no_drive=self.no_drive,
         )
 
     def start_physics(self):
@@ -473,6 +488,15 @@ class SimulationCoordinator:
         state = states[0]
         if state["sequence"] <= self.highest_state_seq:
             raise ValueError("tick state sequence did not advance")
+        if self.no_drive:
+            if (
+                state["execution_state"] != 5
+                or state["output_action"] != 3
+                or any(self.torque["tau"])
+            ):
+                raise ValueError("no-drive tick is not a latched Bench no-output")
+        elif state["output_action"] == 3:
+            raise ValueError("NoDriveOutput without an explicit no-drive frame")
         self.highest_state_seq = state["sequence"]
         self.bind_tick_target(state)
         self.states.append(state)
@@ -531,6 +555,7 @@ class SimulationCoordinator:
         )
         fault = state["execution_state"] == 4 and state["output_action"] in (0, 1)
         damping = state["execution_state"] == 2 and state["output_action"] == 1
+        bench = state["execution_state"] == 5 and state["output_action"] == 3
 
         def absent(kind):
             m = {
@@ -554,6 +579,15 @@ class SimulationCoordinator:
             and self.torque["state_seq"] == state["sequence"]
         )
         fault_proof = fault and request == absent(1) and result == absent(2)
+        bench_proof = (
+            bench
+            and request == absent(1)
+            and result == absent(2)
+            and self.torque is not None
+            and not self.torque["accepted"]
+            and self.torque["write_id"] == 0
+            and not self.torque["tau"]
+        )
         damping_proof = (
             damping
             and request in self.requests
@@ -568,8 +602,10 @@ class SimulationCoordinator:
             and result["execution_state"] == 2
             and result["output_action"] == 1
         )
-        if not stopped or not (fault_proof or damping_proof):
-            raise ValueError("LeaveReady lacks actual stopped output/consumption proof")
+        if not stopped or not (fault_proof or damping_proof or bench_proof):
+            raise ValueError(
+                "LeaveReady lacks actual stopped or no-drive consumption proof"
+            )
         self.cancel_arm()
         self.runtime_only = True
         committed = self.send(
@@ -666,8 +702,11 @@ class SimulationCoordinator:
                 raise ValueError("unsolicited engine stop completion")
             self.stop_proven = True
             self.state = "Closed"
+            # A latched no-drive stop names a zero write id; the normal stop
+            # names the accepted write. Both carry the stopped state sequence.
             proof = dict(
-                write_id=self.torque["write_id"], state_seq=self.torque["state_seq"]
+                write_id=self.torque["write_id"],
+                state_seq=self.torque["state_seq"],
             )
             peers = (2,) if self.runtime_only or self.legacy_shutdown else (2, 3)
             return tuple(
@@ -815,17 +854,41 @@ class SimulationCoordinator:
                 self.state not in ("RuntimeTick", "StopTick")
                 or e.peer != 2
                 or self.torque is not None
-                or not v["accepted"]
             ):
                 raise ValueError("unexpected torque")
+            # The reserved normal-wire sentinel: no acceptance, no write id and
+            # no torque vector. A real refused write is never sent.
+            no_drive = not v["accepted"] and v["write_id"] == 0 and not v["tau"]
             if (
-                len(v["tau"]) != len(self.feedback.q)
+                not no_drive
+                and self.seal is not None
+                and any(
+                    m["kind"] == 3 and m["execution_state"] == 5 for m in self.inventory
+                )
+            ):
+                # Once a Bench state is sealed, no powered torque may arrive,
+                # even if that state's output action is malformed.
+                raise ValueError("powered torque with sealed Bench state")
+            if no_drive:
+                if (
+                    not v["state_seq"]
+                    or v["command"]["runtime_id"] != self.b.runtime_id
+                ):
+                    raise ValueError("invalid no-drive frame")
+            elif (
+                self.no_drive_latched
+                or not v["accepted"]
+                or len(v["tau"]) != len(self.feedback.q)
                 or v["write_id"] <= self.last_write_id
                 or v["command"]["runtime_id"] != self.b.runtime_id
             ):
-                raise ValueError("torque identity or shape")
+                raise ValueError("torque identity, shape or no-drive latch")
             self.torque = v
-            self.last_write_id = v["write_id"]
+            self.no_drive = no_drive
+            if no_drive:
+                self.no_drive_latched = True
+            else:
+                self.last_write_id = v["write_id"]
             # The runtime seal may already be verified; torque then closes the
             # safety gate and the interval starts before the app phase.
             if (
@@ -919,7 +982,20 @@ class SimulationCoordinator:
                         self.stop_step if self.phase == 4 else None
                     )
                     if self.phase == 4:
-                        if (
+                        if self.no_drive:
+                            # A separate safe stop proof: the latched Bench
+                            # state had no actuator write, so there is no
+                            # accepted zero-torque output to claim.
+                            if (
+                                state["execution_state"] != 5
+                                or state["output_action"] != 3
+                                or self.torque["tau"]
+                            ):
+                                raise ValueError(
+                                    "shutdown stopped-unproven: "
+                                    "no-drive Bench proof required"
+                                )
+                        elif (
                             state["execution_state"] != 1
                             or state["output_action"] != 0
                             or any(self.torque["tau"])
@@ -929,7 +1005,13 @@ class SimulationCoordinator:
                             )
                         self.state = "StopEngine"
                         actions = (
-                            Action("stop_output", torque=tuple(self.torque["tau"])),
+                            Action(
+                                "stop_output",
+                                torque=(
+                                    () if self.no_drive else tuple(self.torque["tau"])
+                                ),
+                                no_drive=self.no_drive,
+                            ),
                         )
                     else:
                         if state["execution_state"] == 3:

@@ -110,9 +110,42 @@ protocol::FeedbackSnapshot SimBackend::Read(protocol::TimeUs) {
   }
   return r;
 }
+BenchBeginResult SimBackend::BeginBench(protocol::TimeUs now_us) {
+  static_cast<void>(now_us);
+  if (!open_) return {};
+  if (bench_latched_) {
+    return BenchBeginResult{true, 0, 0, 0, 0};
+  }
+  // Latch before reporting the per-axis result: the simulated drive-disable
+  // is an in-process state, not a host send path. It never fabricates a Real
+  // heartbeat, mode or submission timestamp.
+  bench_latched_ = true;
+  const std::uint32_t count = exchange_.count_;
+  return BenchBeginResult{true, count, count, 0, 0};
+}
+
+protocol::TimeUs SimBackend::FeedbackHostStampUs() const noexcept {
+  return exchange_.FeedbackHostStampUs();
+}
+
+BenchStatus SimBackend::BenchEvidence(protocol::TimeUs now_us) const {
+  static_cast<void>(now_us);
+  BenchStatus status;
+  status.latched = bench_latched_;
+  if (!bench_latched_) return status;
+  // Simulation readiness is the internal latch alone. The per-axis evidence
+  // stays empty so a Sim sample can never be read as decoded Real standby.
+  status.ready = true;
+  status.axis_count = exchange_.count_;
+  status.accepted_count = exchange_.count_;
+  status.ready_count = exchange_.count_;
+  return status;
+}
+
 WriteResult SimBackend::Write(protocol::TimeUs now,
                               const TorqueOutput& output) {
   auto& x = exchange_;
+  if (bench_latched_) return {false, kBenchLatchedError};
   if (!open_ || !x.observed_ || x.pending_ || x.written_ ||
       output.count != x.count_ || now != x.feedback_.identity.logical_us)
     return {false, 1};

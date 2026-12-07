@@ -109,11 +109,40 @@ def read_log_tail(path: Path, count: int = 20) -> list[str]:
     return lines[-count:]
 
 
-def render_key_legend(config_path: str, *, armed_real: bool = False) -> list[str]:
+def configured_backend(config_path: str) -> str | None:
+    """The robot instance's backend, resolved from the run layer's relative link.
+
+    The run layer never declares the backend itself. A malformed link or a
+    missing instance is not worth failing the legend over: the application
+    reports configuration errors, and no Bench key is advertised without a
+    backend that can accept it.
+    """
+    try:
+        document = json.loads(Path(config_path).read_text(encoding="utf-8"))
+        instance_name = document["robot_instance"]
+        if not isinstance(instance_name, str) or not instance_name:
+            return None
+        instance = json.loads(
+            (Path(config_path).parent / instance_name).read_text(encoding="utf-8")
+        )
+        backend = instance["backend"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return backend if backend in ("fake", "real", "sim") else None
+
+
+def render_key_legend(
+    config_path: str,
+    *,
+    armed_real: bool = False,
+    backend: str | None = None,
+) -> list[str]:
     """Render the configured bindings as the lines printed before the app starts.
 
     The application owns the keyboard; the launcher only shows the configured
-    keys and the default Bench key in Real runs.
+    keys and the effective default Bench key. Bench is advertised only for a
+    runtime that can latch a drive-disable: an armed Real run or the Sim
+    backend. Fake never claims it.
     """
     try:
         document = json.loads(Path(config_path).read_text(encoding="utf-8"))
@@ -122,6 +151,9 @@ def render_key_legend(config_path: str, *, armed_real: bool = False) -> list[str
         return []
     if not isinstance(bindings, dict):
         return []
+    if backend is None:
+        backend = configured_backend(config_path)
+    bench_available = armed_real or backend == "sim"
 
     def key_of(action: str) -> str | None:
         value = bindings.get(action)
@@ -131,7 +163,7 @@ def render_key_legend(config_path: str, *, armed_real: bool = False) -> list[str
 
     modes = []
     for action, label in MODE_KEYS:
-        if action == "bench" and not armed_real:
+        if action == "bench" and not bench_available:
             continue
         key = "b" if action == "bench" and action not in bindings else key_of(action)
         if key is not None:

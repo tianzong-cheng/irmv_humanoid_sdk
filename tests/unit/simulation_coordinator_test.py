@@ -183,6 +183,18 @@ class CoordinatorTest(unittest.TestCase):
             tau=(value,),
         )
 
+    def absent(self, kind):
+        return identity(kind=kind)
+
+    def no_drive_torque(self, state_seq=None):
+        return dict(
+            write_id=0,
+            accepted=False,
+            state_seq=self.c.step + 1 if state_seq is None else state_seq,
+            command=identity(),
+            tau=(),
+        )
+
     def command(self, **values):
         m = identity(
             5,
@@ -249,6 +261,111 @@ class CoordinatorTest(unittest.TestCase):
             )
         self.assertEqual(self.c.state, "RuntimeTick", self.c.failure)
         self.assertFalse(self.c.physics_in_flight)
+
+    def no_drive_cycle(self):
+        """One full latched Bench step with no actuator command."""
+        before = self.c.step
+        self.send(2, "Torque", self.no_drive_torque())
+        seal, actions = self.inventory_with_actions(
+            2,
+            1,
+            (state_identity(before, execution_state=5, output_action=3),),
+        )
+        self.assertEqual([a.kind for a in actions], ["send", "step"], self.c.failure)
+        self.assertTrue(actions[1].no_drive)
+        self.assertEqual(actions[1].torque, ())
+        self.assertTrue(self.c.no_drive)
+        self.finish(2, 1, seal)
+        self.assertEqual(self.c.state, "ApplicationPhase", self.c.failure)
+        seal, actions = self.inventory_with_actions(3, 2)
+        self.assertEqual([a.kind for a in actions], ["send"], self.c.failure)
+        self.finish(3, 2, seal)
+        actions = self.c.advance(
+            Event("feedback", feedback=feedback((before + 1) * 2)),
+            self.c.host + 1,
+        )
+        self.assertEqual([a.kind for a in actions], ["send", "send", "send"])
+        self.assertEqual(self.c.step, before + 1)
+        self.assertFalse(self.c.no_drive)
+        self.assertIsNone(self.c.torque)
+
+    def test_no_drive_phases_continue_with_zero_engine_torque(self):
+        self.ready()
+        for _ in range(2):
+            self.no_drive_cycle()
+        self.assertEqual(self.c.state, "RuntimeTick")
+        self.assertFalse(self.c.physics_in_flight)
+
+    def test_powered_torque_after_no_drive_latch_is_refused(self):
+        self.ready()
+        self.no_drive_cycle()
+        self.send(2, "Torque", self.torque())
+        self.assertEqual(self.c.state, "Failed")
+        self.assertIn("no-drive latch", self.c.failure)
+
+    def test_powered_torque_after_sealed_bench_state_is_refused(self):
+        self.ready()
+        self.c.inventory = [state_identity(0, execution_state=5, output_action=2)]
+        self.c.seal = dict(sender=2, manifest_count=1, manifest_digest=b"x" * 32)
+        self.send(2, "Torque", self.torque())
+        self.assertEqual(self.c.state, "Failed")
+        self.assertIn("sealed Bench state", self.c.failure)
+
+    def test_bench_passive_leave_needs_fresh_no_drive_proof(self):
+        self.ready()
+        before = self.c.step
+        self.send(2, "Torque", self.no_drive_torque())
+        state = state_identity(before, execution_state=5, output_action=3)
+        seal, actions = self.inventory_with_actions(2, 1, (state,))
+        self.assertEqual([a.kind for a in actions], ["send", "step"], self.c.failure)
+        self.finish(2, 1, seal)
+        self.assertEqual(self.c.state, "ApplicationPhase", self.c.failure)
+        actions = self.send(
+            3,
+            "LeaveReady",
+            dict(
+                stop_request=self.absent(1),
+                stop_result=self.absent(2),
+                stopped_state=state,
+            ),
+            phase=2,
+        )
+        self.assertEqual([a.kind for a in actions], ["send", "send"], self.c.failure)
+        self.assertEqual(actions[0].frame.payload["proof"]["stopped_state"], state)
+        self.assertEqual(actions[1].peer, 2)
+        self.assertTrue(self.c.runtime_only)
+        self.assertFalse(self.c.stop_proven)
+
+    def test_no_drive_shutdown_is_a_separate_safe_stop_proof(self):
+        self.ready()
+        self.no_drive_cycle()
+        step = self.c.step
+        actions = self.c.advance(Event("stop"), self.c.host + 1)
+        self.assertEqual([a.frame.kind for a in actions], [17, 17, 2])
+        self.assertEqual(self.c.phase, 4)
+        # The latched runtime sends an explicit no-drive frame: no acceptance,
+        # no write id, no tau and no replay of the previous engine torque.
+        torque = self.no_drive_torque(state_seq=step + 1)
+        self.send(2, "Torque", torque, 4)
+        seal, actions = self.inventory_with_actions(
+            2,
+            4,
+            (state_identity(step, execution_state=5, output_action=3),),
+        )
+        self.assertEqual([a.kind for a in actions], ["stop_output"], self.c.failure)
+        self.assertTrue(actions[0].no_drive)
+        self.assertEqual(actions[0].torque, ())
+        self.assertEqual(self.c.state, "StopEngine")
+        self.assertTrue(self.c.no_drive_latched)
+        committed = self.c.advance(Event("stopped"), self.c.host + 1)
+        self.assertEqual(
+            [(a.peer, a.frame.payload) for a in committed],
+            [
+                (2, dict(write_id=0, state_seq=step + 1)),
+                (3, dict(write_id=0, state_seq=step + 1)),
+            ],
+        )
+        self.assertTrue(self.c.stop_proven)
 
     # -- overlap ordering and gates ---------------------------------------
 
@@ -678,7 +795,11 @@ class CoordinatorTest(unittest.TestCase):
             2,
             "Torque",
             dict(
-                write_id=1, accepted=True, state_seq=1, command=identity(), tau=(4.0,)
+                write_id=1,
+                accepted=True,
+                state_seq=1,
+                command=identity(),
+                tau=(4.0,),
             ),
         )
         m = state(1, 0)
@@ -712,7 +833,11 @@ class CoordinatorTest(unittest.TestCase):
             )
         self.assertEqual(actions[-1].frame.payload["physics_step"], 0)
         torque = dict(
-            write_id=2, accepted=True, state_seq=2, command=identity(), tau=(0.0,)
+            write_id=2,
+            accepted=True,
+            state_seq=2,
+            command=identity(),
+            tau=(0.0,),
         )
         send(2, "Torque", torque, 4, step=0)
         m = identity(

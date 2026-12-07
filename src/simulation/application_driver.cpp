@@ -107,7 +107,14 @@ bool ApplicationDriver::PrepareLifecycle(bool locomotion,
   if (!events_.has_state) return !exiting;
   if (!locomotion) arm_pending_ = false;
   const auto& state = events_.state;
-  if (exiting && state.execution_state == protocol::ExecutionState::Fault) {
+  const bool bench_no_drive =
+      state.execution_state == protocol::ExecutionState::Bench &&
+      state.output_action == protocol::OutputAction::NoDriveOutput;
+  if (exiting && (state.execution_state == protocol::ExecutionState::Fault ||
+                  bench_no_drive)) {
+    // Fault and Bench are passive leaves: no Damping request was applied and
+    // no physical stop is claimed. The absent request/result identities and the
+    // fresh Bench/NoDriveOutput state are the whole proof.
     leave_ = LeaveReady{};
     leave_.stop_request.kind = MessageKind::Request;
     leave_.stop_request.runtime_id = state.runtime_id;

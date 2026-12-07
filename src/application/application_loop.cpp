@@ -1845,6 +1845,11 @@ int RunApplication(const ApplicationOptions &options,
       if (behavior.exit_stop_confirmed) {
         std::printf("application: exit stop=confirmed state=%s\n", lower);
         exit_code = kExitOk;
+      } else if (behavior.exit_no_drive_confirmed) {
+        // The latched Bench state is a separate confirmed no-drive outcome,
+        // never a Damping stop and never a claim about physical torque.
+        std::printf("application: exit no-drive=confirmed state=%s\n", lower);
+        exit_code = kExitOk;
       } else {
         std::printf("application: exit stop=unknown lower=%s\n", lower);
       }

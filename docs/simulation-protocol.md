@@ -54,7 +54,7 @@ are not implicitly UTF-8 decoded.
 | --- | --- | --- |
 | Hello | 1 | Role; config/application/engine digests; runtime ID; physics/control dt |
 | Feedback | 2 | Physics step, engine time seconds, q/dq/tau, quaternion[4], angular velocity[3], specific force[3], base position[3], base velocity[6], feedback/IMU validity |
-| Torque | 3 | Write ID, local accepted flag, state seq, exact command identity, final tau |
+| Torque | 3 | State seq and exact command identity; either accepted write ID and final tau, or a Bench no-drive marker with no write or torque |
 | Manifest | 4 | Sender role and one exact DDS message identity |
 | Ack | 5 | Actual consumer role, disposition, complete echoed Manifest |
 | ReleaseArm | 6 | Exact Tracking request, first command, Applied result, Tracking state identities |
@@ -70,7 +70,7 @@ are not implicitly UTF-8 decoded.
 | FirstCommandProof | 16 | Exact outer Request identity and nested first-command identity; auxiliary local evidence, not DDS inventory |
 | ShutdownPermit | 17 | Role (Runtime); authenticated independent whole-experiment shutdown, phase4 |
 | RuntimeOnlyPermit | 18 | Role (Runtime); application membership removed, phase2 |
-| ShutdownCommitted | 19 | u64 write_id, u64 state_seq; engine completed guarded zero output and close |
+| ShutdownCommitted | 19 | State seq and accepted zero write ID, or a Bench no-drive proof with no write ID; both attest engine close |
 | ReleaseCancel | 20 | Role (Application); cancel pending release, original phase2 header |
 
 Feedback mirrors `engine.Feedback` without converting its coordinate
@@ -79,10 +79,22 @@ force, quaternion is wxyz in world, angular velocity and specific force are in
 the IMU site frame, base position is world metres, base velocity is world linear
 and local angular. The three joint counts must agree. The two validity flags
 carry delivery validity; they do not fabricate motor connectivity or ACKs.
+When present, a nonzero trailing `u64` in v2 Feedback carries the engine
+worker's host monotonic capture time in microseconds. Omitting it keeps the
+original v2 bytes; receive time is not substituted for a missing capture.
 
 `Torque.accepted` means acceptance into the local bounded send path only.
+The v2 no-drive sentinel has `accepted=false`, `write_id=0`, and zero torque
+elements. The phase-4 `ShutdownCommitted` uses `write_id=0` and a valid state
+sequence for the same kind of proof; neither sentinel adds a wire field.
+A Bench no-drive marker is not a torque write. It matches `Bench` /
+`NoDriveOutput`, carries no active target, and never credits an accepted
+write. The engine clears virtual actuator input when it enters this mode.
+Physics and feedback continue without reusing the previous torque.
 `AppliedToStep` is a distinct engine completion fact, never DDS
 `ExecutionResult::Applied`. Its end index cannot precede its start index.
+In Bench an `AppliedToStep` with `write_id=0` describes completed physics
+without an actuator write; it does not generate a `write_accepted` row.
 
 Roles: Coordinator=1, Runtime=2, Application=3. Dispositions: Ingress=1,
 BusinessConsumed=2. Neither a Manifest nor a sender's ACK is proof of consumer
@@ -359,16 +371,13 @@ For each control step, drivers MUST follow this order:
    performs **one** normal tick with the preceding application phase's ingress.
    Runtime computes final torque and all state/results without publishing DDS.
 2. Runtime sends Torque, then one Manifest per actual state/result, then
-   PhaseSeal, all phase 1. Torque write_id increases; accepted must be true.
-   The runtime driver enriches the backend TorqueFrame with actual state_seq and
-   command identity (including the bootstrap runtime_id, even when no command
-   is active). The sole state identity must match torque.state_seq and time t;
-   initialization/stop/Fault states are still normal states, not release proofs.
-   **Once the accepted Torque and the verified phase-1 seal exist, the
-   coordinator issues the engine action for `[t, t+control_dt)` immediately**
-   (step 7 below) and runs steps 3-6 concurrently with it. Nothing about the
-   application phase may start the physical interval, and nothing may start it
-   before the runtime's accepted write: the safety gate stays where it was.
+   PhaseSeal, all phase 1. A normal torque has an increasing write ID and
+   `accepted=true`; a Bench marker carries no write, target or torque.
+   Both carry the bootstrap runtime ID. The sole state identity must match
+   the reported state sequence and time t; the coordinator accepts a
+   no-drive marker only with `Bench` / `NoDriveOutput`. Once the output
+   and verified phase-1 seal exist, the coordinator issues the engine
+   action for `[t, t+control_dt)` and runs steps 3–6 concurrently with it.
 3. Coordinator streams manifests to Application, verifies the ordered inventory
    hash/count on seal, and forwards seal. The receiving driver assembles the
    exact PhaseManifest, calls BeginSimulationPhase, then **bounded-polls
@@ -688,18 +697,18 @@ local stop after natural lease expiry, with the unchanged route:
 ShutdownPlanner -> local_stop_requested -> HandleLocalStop -> backend Write.
 Boot/Fault and accepted-write guards remain; no Reset or fault bypass exists.
 
-Runtime reports actual accepted torque and fresh state under phase4. Coordinator
-requires increasing state_seq, actual ZeroTorque/output0, exact no-active target
-and zero torque, then asks the worker to apply that stop output WITHOUT advancing
-physics. The worker applies zero output and completes engine.close(); only then
-does it produce ShutdownCommitted19 with matching write_id/state_seq. Runtime's FinishStop waits for this exact commitment before
-clean-stop cleanup. For active application membership, the owner also sends a
-role-Application ShutdownPermit under the same phase4 identity. The application
-cancels pending inference/generation and normal-phase output, and waits under its
-host bound for ShutdownCommitted with nonzero write_id/state_seq and that exact
-identity. It exits cleanly only if no upper fault was already latched. This does
-not issue a runtime request or signal from application. Missing, unsolicited,
-wrong-phase or wrong-run proof and disconnect remain failures. Runner keeps both
+Runtime reports fresh state under phase4. The coordinator accepts either a
+`ZeroTorque` state with a newly accepted zero write, or a latched `Bench` state
+with an explicit `NoDriveOutput` marker and no write. Both require an increasing
+state sequence and no active target. The worker keeps physics frozen, applies
+the appropriate stop action, and closes the engine before `ShutdownCommitted`.
+That commitment matches the state sequence and either the write ID or the
+no-drive proof. Runtime and any active application wait for that exact
+commitment before ending. The application cancels pending inference and normal
+phase output on its phase4 ShutdownPermit, and exits cleanly only with no
+latched upper fault. It neither sends a runtime stop request nor signals it.
+Missing, unsolicited, wrong-phase or wrong-run proof and disconnect remain
+failures. The runner keeps both
 authenticated sockets alive until the SDK owners consume completion and close
 under the host deadline; the launcher still requires both child codes zero and
 actual coordinator stop proof. An application fault (including exit 3) remains
@@ -718,8 +727,8 @@ normal same-time tick or repeated inference submission is synthesized.
 APIs added: StepPermit.stop_control; RuntimeDriver.ShutdownAuthorized/FinishStop;
 ApplicationDriver.PrepareLifecycle/CancelRelease/Poll/LeaveComplete; session
 RuntimeOnly/ShutdownAuthorized/StopCommitted/Leave/Left. Runner actions additionally
-carry step.release, and stop_output; events add released feedback, cancelled and
-stopped. No execution DDS format/version/QoS or existing local payload changed.
+carry step.release, step.no_drive, and stop_output. The execution DDS format,
+version and QoS are unchanged.
 
 `simulation_lifecycle_test` uses actual SDK binaries, generated ONNX, real DDS and
 the deterministic test engine on reserved224 (RUN_SERIAL). Domains222 and223 stay

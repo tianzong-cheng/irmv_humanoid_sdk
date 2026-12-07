@@ -95,6 +95,9 @@ struct Feedback {
   A6 base_velocity{};
   bool valid{};
   bool imu_valid{};
+  // True host capture time of the feedback sample, produced by the engine
+  // worker. Optional on the wire: absent means 0 and keeps old v2 bytes.
+  std::uint64_t host_stamp_us{0};
 };
 struct Torque {
   std::uint64_t write_id{};

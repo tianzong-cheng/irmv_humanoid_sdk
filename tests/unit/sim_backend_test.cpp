@@ -21,10 +21,13 @@ int main() {
   f.feedback.valid = f.feedback.imu_valid = true;
   f.feedback.imu_quaternion = {std::sqrt(0.5), 0, 0, std::sqrt(0.5)};
   f.feedback.q.values[0] = 0.3;
+  f.feedback.host_stamp_us = 1234;
   auto invalid_run = f;
   invalid_run.identity.run_id = {};
   CHECK(!x.InstallFeedback(invalid_run));
   CHECK(x.InstallFeedback(f));
+  CHECK(x.FeedbackHostStampUs() == 1234);
+  CHECK(b.FeedbackHostStampUs() == 1234);
   auto r = b.Read(999);
   CHECK(r.stamp_us == 1);
   CHECK(r.joints[0].q == 0.3);
@@ -43,6 +46,7 @@ int main() {
   CHECK(b.Write(1, t).accepted);
   CHECK(!b.Write(1, t).accepted);
   auto next = f;
+  next.feedback.host_stamp_us = 0;
   next.identity.control_step = 1;
   next.identity.logical_us = 2001;
   CHECK(!x.InstallFeedback(next));
@@ -52,6 +56,8 @@ int main() {
   CHECK(out.torque.tau.values[0] == 4);
   CHECK(!b.Write(1, t).accepted);
   CHECK(x.InstallFeedback(next));
+  CHECK(x.FeedbackHostStampUs() == 0);
+  CHECK(b.FeedbackHostStampUs() == 0);
   CHECK(b.Read(999999).joints[0].freq_hz == 500);
   CHECK(b.Read(9999999).joints[0].freq_hz == 500);
   CHECK(!b.Write(1, t).accepted);
@@ -86,6 +92,30 @@ int main() {
   stop_phase.identity.phase = 2;
   stop_phase.feedback.q.values[0] = 42;
   CHECK(!x.InstallFeedback(stop_phase));
+
+  // The Sim backend owns a simulation-local latch. It never fabricates Real
+  // per-axis mode evidence, but it does refuse every later normal write.
+  CHECK(b.SupportsBenchDisable());
+  CHECK(!b.BenchEvidence(6001).latched);
+  const auto begin = b.BeginBench(6001);
+  CHECK(begin.latched);
+  CHECK(begin.attempted == 2);
+  CHECK(begin.accepted == 2);
+  CHECK(begin.refused == 0);
+  const auto status = b.BenchEvidence(7000);
+  CHECK(status.latched);
+  CHECK(status.ready);
+  CHECK(status.axis_count == 2);
+  CHECK(status.accepted_count == 2);
+  CHECK(status.ready_count == 2);
+  CHECK(!status.axes[0].last_mode_observed);
+  CHECK(status.axes[0].last_mode_rx_us == 0);
+  CHECK(!b.Write(6001, t).accepted);
+  CHECK(b.Write(6001, t).error_code == hardware::kBenchLatchedError);
+  CHECK(!x.TryTakeTorque(&out));
+  const auto again = b.BeginBench(7000);
+  CHECK(again.latched);
+  CHECK(again.attempted == 0);
   b.Close();
   CHECK(!b.Write(2001, t).accepted);
   c.backend = "sim";

@@ -47,8 +47,16 @@ class SimBackend final : public Backend {
   WriteResult Write(protocol::TimeUs, const TorqueOutput&) override;
   void Close() override;
 
+  // The simulated drives have no physical disable channel or decoded mode
+  // heartbeats. This latch is simulation-local: it completes inside the
+  // process and must never be presented as Real equipment evidence.
+  bool SupportsBenchDisable() const noexcept override { return true; }
+  BenchBeginResult BeginBench(protocol::TimeUs now_us) override;
+  BenchStatus BenchEvidence(protocol::TimeUs now_us) const override;
+
  private:
   simulation::SimulationExchange& exchange_;
   bool open_{false};
+  bool bench_latched_{false};
 };
 }  // namespace irmv::hardware

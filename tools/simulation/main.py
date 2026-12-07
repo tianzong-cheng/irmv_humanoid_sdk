@@ -19,7 +19,7 @@ import struct
 import threading
 import time
 from collections import deque
-from dataclasses import fields
+from dataclasses import fields, replace
 from pathlib import Path
 
 from . import protocol as p
@@ -197,6 +197,7 @@ class Runner:
 
     def _engine_worker(self):
         engine = None
+        no_drive_active = False
         visual_released = False
         try:
             while not self.stop.is_set():
@@ -209,6 +210,7 @@ class Runner:
                 release_duration = 0
                 if action.kind == "initialize":
                     engine = self.engine_factory()
+                    no_drive_active = False
                     engine.initialize(self.coordinator.b.engine_config)
                     if (
                         abs(
@@ -218,7 +220,7 @@ class Runner:
                         > 1e-6
                     ):
                         raise ValueError("engine timestep differs from bootstrap")
-                    feedback = engine.read_feedback()
+                    feedback = replace(engine.read_feedback(), host_stamp_us=host_us())
                 elif action.kind == "step":
                     with self.engine_gate:
                         cancelled = (
@@ -239,11 +241,32 @@ class Runner:
                         engine.release_base()
                         release_duration = host_us() - release_start
                         released = True
-                    engine.apply_torque(action.torque)
-                    feedback = engine.step(action.substeps)
+                    if action.no_drive:
+                        if release:
+                            raise ValueError("release during no-drive")
+                        # Clear the previous virtual control exactly once at the
+                        # latch; later latched steps apply no torque at all.
+                        if not no_drive_active:
+                            engine.clear_torque()
+                            no_drive_active = True
+                    else:
+                        if no_drive_active:
+                            raise ValueError("powered action after no-drive latch")
+                        engine.apply_torque(action.torque)
+                    feedback = replace(
+                        engine.step(action.substeps), host_stamp_us=host_us()
+                    )
                 elif action.kind == "stop_output":
-                    engine.apply_torque(action.torque)
-                    # Completion includes resource close, not just zero-output submission.
+                    if action.no_drive:
+                        if not no_drive_active:
+                            engine.clear_torque()
+                            no_drive_active = True
+                    else:
+                        if no_drive_active:
+                            raise ValueError("powered stop after no-drive latch")
+                        engine.apply_torque(action.torque)
+                    # Completion includes resource close, not just zero-output
+                    # submission. A latched no-drive stop submits no torque.
                     engine.close()
                     engine = None
                     self._post_result(
@@ -480,6 +503,7 @@ class Runner:
             and event.frame.kind == TORQUE_KIND
             and c.torque is not None
             and c.torque is not old_torque
+            and c.torque["accepted"]
         ):
             self._evidence("write_accepted", event.frame)
         for action in actions:

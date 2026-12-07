@@ -155,6 +155,7 @@ BehaviorStep BehaviorFsm::Step(protocol::TimeUs now_us, InputEvent event,
   out.last_reject_reason = last_reject_reason_;
   out.exit_ready = exit_ready_;
   out.exit_stop_confirmed = exit_stop_confirmed_;
+  out.exit_no_drive_confirmed = exit_no_drive_confirmed_;
   out.locomotion_armed = locomotion_armed_;
   return out;
 }
@@ -479,15 +480,21 @@ void BehaviorFsm::ExitStep(protocol::TimeUs now_us, const ClientView &view,
   const bool fresh = view.state_known && view.state_fresh;
 
   // Fault and Bench own their lower-layer outputs. No Damping request can be
-  // applied, and this exit does not prove a physical stop.
+  // applied, and this exit does not prove a physical stop. A fresh Bench state
+  // that publishes NoDriveOutput is a separate confirmed no-drive outcome.
+  const bool bench_state =
+      view.state_known &&
+      view.state.execution_state == protocol::ExecutionState::Bench;
   if ((fresh &&
        view.state.execution_state == protocol::ExecutionState::Fault) ||
-      (view.state_known &&
-       view.state.execution_state == protocol::ExecutionState::Bench)) {
+      bench_state) {
     client_.AbandonRequest();
     pending_ = Pending::None;
     exit_ready_ = true;
     exit_stop_confirmed_ = false;
+    exit_no_drive_confirmed_ =
+        fresh && bench_state &&
+        view.state.output_action == protocol::OutputAction::NoDriveOutput;
     return;
   }
   if (outcome == RequestOutcome::Confirmed) {
@@ -510,6 +517,7 @@ void BehaviorFsm::ExitStep(protocol::TimeUs now_us, const ClientView &view,
     pending_ = Pending::None;
     exit_ready_ = true;
     exit_stop_confirmed_ = false;
+    exit_no_drive_confirmed_ = false;
     return;
   }
   // The damping stop is asked for once, and never before the lower layer is
@@ -523,6 +531,7 @@ void BehaviorFsm::ExitStep(protocol::TimeUs now_us, const ClientView &view,
   if (now_us >= exit_deadline_us_) {
     exit_ready_ = true;
     exit_stop_confirmed_ = false;
+    exit_no_drive_confirmed_ = false;
   }
 }
 
@@ -741,9 +750,14 @@ void BehaviorFsm::OrdinaryRequests(protocol::TimeUs now_us, InputEvent event,
       break;
     }
     case BehaviorState::Standby:
+      // The terminal Bench request has the same ZeroTorque admission for Real
+      // and Sim. Fake has no capable backend and is refused before a request
+      // is published; the runtime enforces the same capability gate.
       if (event == InputEvent::Bench && fresh &&
           view.state.execution_state == protocol::ExecutionState::ZeroTorque &&
-          config_.runtime.backend == "real" && !client_.request_pending()) {
+          (config_.runtime.backend == "real" ||
+           config_.runtime.backend == "sim") &&
+          !client_.request_pending()) {
         BeginStop(protocol::Operation::EnterBench, Pending::Bench, now_us);
       } else if (event == InputEvent::Damping) {
         BeginDampingStop(now_us);

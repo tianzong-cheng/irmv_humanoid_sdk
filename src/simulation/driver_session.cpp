@@ -172,7 +172,7 @@ bool DriverSession::Poll() noexcept {
     }
     if (auto committed = std::get_if<ShutdownCommitted>(&f.payload)) {
       if (!shutdown_authorized_ || !SamePhase(f.identity, shutdown_identity_) ||
-          !committed->write_id || !committed->state_seq) {
+          !committed->state_seq) {
         failed_ = true;
         return false;
       }
@@ -207,9 +207,15 @@ bool DriverSession::Poll() noexcept {
       return false;
     }
     if (auto a = std::get_if<AppliedToStep>(&f.payload)) {
+      const bool no_drive_proof = a->write_id == 0 && no_drive_write_;
       if (!lower_ || f.identity.phase != 3 ||
-          f.identity.control_step + 1 != next_step_ || !a->write_id)
+          f.identity.control_step + 1 != next_step_ ||
+          (!a->write_id && !no_drive_proof) ||
+          (a->write_id != 0 && no_drive_write_)) {
         failed_ = true;
+      } else {
+        no_drive_write_ = false;
+      }
       continue;
     }
     if (auto feedback = std::get_if<Feedback>(&f.payload)) {

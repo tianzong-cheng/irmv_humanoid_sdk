@@ -93,6 +93,9 @@ struct BehaviorStep {
   // the stop was never proven, which the loop must report as Unknown (or as the
   // runtime's own fault), never as "damped".
   bool exit_stop_confirmed{false};
+  // The exit ended in the latched Bench/NoDriveOutput state: a confirmed safe
+  // no-drive outcome, not a Damping stop and not proof of a physical stop.
+  bool exit_no_drive_confirmed{false};
 };
 
 // The behaviour FSM and the serial supervision order of one iteration.
@@ -392,6 +395,7 @@ class BehaviorFsm {
   bool exit_requested_{false};
   bool exit_ready_{false};
   bool exit_stop_confirmed_{false};
+  bool exit_no_drive_confirmed_{false};
   protocol::TimeUs exit_deadline_us_{0};
 };
 

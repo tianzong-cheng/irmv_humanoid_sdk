@@ -239,6 +239,20 @@ int main(int argc, char** argv) {
         CHECK(!Decode({wire.bytes.data(), n}, &copy));
       forbid_allocation = false;
     }
+    // Optional nonzero Feedback host stamp. Absent keeps legacy bytes and
+    // decodes as zero; an explicit zero trailer is rejected.
+    frame.payload = GoldenPayload(FrameType::Feedback);
+    CHECK(Encode(frame, &wire));
+    Frame legacy;
+    CHECK(Decode({wire.bytes.data(), wire.size}, &legacy));
+    CHECK(std::get<Feedback>(legacy.payload).host_stamp_us == 0);
+    std::get<Feedback>(frame.payload).host_stamp_us = 42;
+    CHECK(Encode(frame, &wire));
+    Frame stamped;
+    CHECK(Decode({wire.bytes.data(), wire.size}, &stamped));
+    CHECK(std::get<Feedback>(stamped.payload).host_stamp_us == 42);
+    for (std::size_t i = wire.size - 8; i < wire.size; ++i) wire.bytes[i] = 0;
+    CHECK(!Decode({wire.bytes.data(), wire.size}, &stamped));
     CHECK(kMaxPhaseManifestEntries == 64);
     for (std::uint32_t count : {0U, 33U, 64U, 65U}) {
       auto seal = GoldenPhaseSeal();

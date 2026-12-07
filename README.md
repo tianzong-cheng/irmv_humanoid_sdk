@@ -86,9 +86,9 @@ Studio uses the configured recorder directory and prints its local URL.
 For the read-only [Bench pose view](docs/experiment-web.md), declare the robot
 description once in the model layer: `urdf_path` (relative to `model.json`) and
 `imu_link`. Studio and the Bench view read that pair; no launch flag selects
-them. From `ZeroTorque`, the SDK terminal key `b` (configurable) requests drive
-disable and locks out control until runtime restart. Standby feedback is not
-confirmation of power isolation.
+them. In both Real and Sim, `b` (configurable) enters Bench from `ZeroTorque`
+and locks out control until runtime restart. Real requests physical drive
+disable; reported standby is not confirmation of power isolation.
 
 ## Run the default Fake deployment
 
@@ -227,18 +227,18 @@ digest and the same instance. The file carries the runtime section plus the
 | `i` | initialize: `Damping` → `Initializing` (a trajectory towards `application.initialization.target_position`), then `Ready` once the target is reached and stable |
 | `l` | locomotion: from `Ready`, arm the source this run was started with - the local policy or the external producer process - and let the first frame it produces become the first frame of the Tracking request; the confirmed context enters `Locomotion`. Refused from any other behaviour |
 | `z` | zero torque: request a zero-torque stop; a confirmed `ZeroTorque` brings a non-faulted behaviour back to `Standby` |
-| `b` | Real Bench: from `ZeroTorque`, request per-axis drive disable and latch out drive commands until runtime restart |
+| `b` | Real or Sim Bench: from `ZeroTorque`, disable drive output and latch out control until runtime restart |
 | `r` | reset: the only way out of a latched `Fault`, and only into `Standby`, on a confirmed fresh `ZeroTorque` |
 | `x` | exit (see below) |
 | `w` / `s` | body-velocity intent forward / backward |
 | `a` / `f` | body-velocity intent left / right |
 | `q` / `e` | body-velocity intent yaw left / right |
 
-The bindings live in `input.bindings`. The Real-only `bench` action defaults
-to `b` if omitted; other unbound bytes are inert. `emergency_stop` must be the
-space character. `w`/`a`/`s`/`f`/`q`/`e` maintain and expire the one body-velocity
-intent (`input.intent_timeout_us`), which is the command observation the local
-policy tracks while it is in `Locomotion` and the intent the application
+The bindings live in `input.bindings`. In Real and Sim the `bench` action
+defaults to `b` if omitted; other unbound bytes are inert. `emergency_stop`
+must be the space character. `w`/`a`/`s`/`f`/`q`/`e` maintain and expire the
+body-velocity intent (`input.intent_timeout_us`) that the local policy
+tracks while in `Locomotion` and that the application
 publishes to an external producer; with no source selected and no `l` pressed,
 no intent ever becomes a joint target. `start_locomotion` may stay
 unbound, and is then inert like every other unbound byte.
@@ -292,6 +292,7 @@ for `Damping`, and the application waits for the `Result` **and** a fresh
 application: loop iterations=N overruns=M worst_gap_us=X worst_rx_us=R worst_tx_us=T period_us=P
 application: link results_dropped=A states_dropped=B requests_dropped=C commands_dropped=D heartbeats_dropped=E inbound_rejected=F read_failures=G
 application: exit stop=confirmed state=Damping   # the stop was proven, exit 0
+application: exit no-drive=confirmed state=Bench  # runtime is latched, exit 0
 application: exit stop=unknown lower=Fault       # the runtime was already in Fault, exit 3
 application: exit stop=unknown lower=Unknown     # the stop was never proven, exit 3
 ```
