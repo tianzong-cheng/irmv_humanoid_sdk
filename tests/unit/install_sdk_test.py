@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -165,7 +166,12 @@ class ConfigAssetTest(unittest.TestCase):
         shutil.copytree(ROOT / "config/irmv_lower", self.config)
         self.version = self.root / "version"
         self.urdf = Path("share/irmv/robot_description/urdf/irmv_v3.urdf")
-        self.onnx = self.source / "models/walk_261012_3k.onnx"
+        run_path = self.config / "run.json"
+        run = json.loads(run_path.read_text(encoding="utf-8"))
+        policy_ref = "../../models/fixture.onnx"
+        run["application"]["policy"]["model_path"] = policy_ref
+        run_path.write_text(json.dumps(run), encoding="utf-8")
+        self.onnx = (self.config / policy_ref).resolve()
         self.onnx.parent.mkdir()
         self.args = Namespace(config_dir=self.config)
 
@@ -204,7 +210,7 @@ class ConfigAssetTest(unittest.TestCase):
                 self.assertEqual(urdf.read_bytes(), urdf_bytes)
 
     def test_missing_policy_is_reported_during_preflight(self):
-        with self.assertRaisesRegex(layout.LayoutError, r"walk_261012_3k\.onnx"):
+        with self.assertRaisesRegex(layout.LayoutError, re.escape(str(self.onnx))):
             layout.check_config_dir(self.config)
 
     def test_missing_packaged_description_blocks_install(self):
