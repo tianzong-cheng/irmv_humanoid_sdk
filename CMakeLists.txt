@@ -92,9 +92,11 @@ target_link_libraries(protocol_test PRIVATE irmv_protocol)
 add_test(NAME protocol_test COMMAND protocol_test)
 set_tests_properties(protocol_test PROPERTIES LABELS core)
 
-add_library(irmv_ankle_kinematics src/hardware/parallel_ankle.cpp)
-target_compile_features(irmv_ankle_kinematics PUBLIC cxx_std_17)
-target_include_directories(irmv_ankle_kinematics PUBLIC "${PROJECT_SOURCE_DIR}/include")
+add_library(irmv_parallel_joint_kinematics src/kinematics/parallel_joint.cpp)
+target_compile_features(irmv_parallel_joint_kinematics PUBLIC cxx_std_17)
+target_include_directories(
+  irmv_parallel_joint_kinematics PUBLIC "${PROJECT_SOURCE_DIR}/include"
+)
 
 add_library(
   irmv_configuration
@@ -111,7 +113,8 @@ target_include_directories(
     "$<INSTALL_INTERFACE:include>"
 )
 target_link_libraries(
-  irmv_configuration PRIVATE nlohmann_json::nlohmann_json irmv_ankle_kinematics
+  irmv_configuration PRIVATE nlohmann_json::nlohmann_json
+    irmv_parallel_joint_kinematics
 )
 
 add_executable(robot_layers_test tests/unit/robot_layers_test.cpp)
@@ -448,7 +451,7 @@ target_include_directories(
 )
 target_link_libraries(
   irmv_hardware PUBLIC irmv_configuration irmv_protocol
-  PRIVATE irmv_ankle_kinematics
+  PRIVATE irmv_parallel_joint_kinematics
 )
 if(IRMV_HAS_REAL_BACKEND)
   target_compile_definitions(irmv_hardware PRIVATE IRMV_HAS_REAL_BACKEND=1)
@@ -457,7 +460,7 @@ endif()
 
 add_executable(parallel_ankle_test tests/unit/parallel_ankle_test.cpp)
 target_include_directories(parallel_ankle_test PRIVATE "${PROJECT_SOURCE_DIR}/tests")
-target_link_libraries(parallel_ankle_test PRIVATE irmv_hardware)
+target_link_libraries(parallel_ankle_test PRIVATE irmv_parallel_joint_kinematics)
 add_test(NAME parallel_ankle_test COMMAND parallel_ankle_test)
 set_tests_properties(parallel_ankle_test PROPERTIES LABELS core)
 

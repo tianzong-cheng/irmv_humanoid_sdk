@@ -11,7 +11,7 @@
 #include "irmv/hardware/backend.hpp"
 #include "irmv/hardware/device_lease.hpp"
 #include "irmv/hardware/driver_port.hpp"
-#include "irmv/hardware/parallel_ankle.hpp"
+#include "irmv/kinematics/parallel_joint.hpp"
 
 namespace irmv::hardware {
 
@@ -81,7 +81,7 @@ class RealBackend final : public Backend {
   // sample therefore leaves nothing for Write to reuse.
   struct PairState {
     bool usable{false};
-    AnkleJacobian jacobian{};
+    kinematics::Jacobian jacobian{};
     // Oldest and newest receive stamps of the usable pair. Age is judged from
     // the oldest; the newest bounds a stamp that is still from the future when
     // the command is submitted.

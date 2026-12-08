@@ -19,6 +19,8 @@ protocol::TimeUs SteadyNowUs() {
 }
 
 using configuration::ParallelAnkleConfig;
+using kinematics::AxisPair;
+using kinematics::Jacobian;
 using protocol::JointFeedback;
 
 bool IsAbsent(const JointFeedback &joint) noexcept {
@@ -27,7 +29,7 @@ bool IsAbsent(const JointFeedback &joint) noexcept {
          joint.tau_est == 0.0 && joint.freq_hz == 0.0;
 }
 
-bool IsFinitePair(const AnklePair &value) noexcept {
+bool IsFinitePair(const AxisPair &value) noexcept {
   return std::isfinite(value[0]) && std::isfinite(value[1]);
 }
 
@@ -94,8 +96,8 @@ bool JointWithinLimits(const JointFeedback &joint, int axis,
 // later failure never falls back to an older one.
 bool AssessPair(const ParallelAnkleConfig &config, const JointFeedback &a,
                 const JointFeedback &b, protocol::TimeUs now_us,
-                protocol::TimeUs feedback_timeout_us, AnklePair *pr,
-                AnkleJacobian *jacobian) noexcept {
+                protocol::TimeUs feedback_timeout_us, AxisPair *pr,
+                Jacobian *jacobian) noexcept {
   if (!a.valid || !a.connected || !b.valid || !b.connected) {
     return false;
   }
@@ -116,12 +118,13 @@ bool AssessPair(const ParallelAnkleConfig &config, const JointFeedback &a,
     return false;
   }
 
-  const AnklePair ab{a.q, b.q};
-  const auto solution = SolveAnkleForward(config.geometry, ab, config.seed);
+  const AxisPair actuators{a.q, b.q};
+  const auto solution =
+      kinematics::SolveLogicalJoints(config.geometry, actuators, config.seed);
   if (!solution) {
     return false;
   }
-  *pr = solution->pr;
+  *pr = solution->logical_joints;
   *jacobian = solution->jacobian;
   return true;
 }
@@ -148,40 +151,29 @@ void InvalidatePair(JointFeedback *a, JointFeedback *b,
 // J is d(AB)/d(PR): J * dq_pr = dq_ab and tau_pr = J^T * tau_ab. The solver has
 // already rejected a singular closure, so this is only the current read's
 // transform; it is never repaired from another sample.
-bool WritePrFeedback(const AnklePair &pr, const AnkleJacobian &jacobian,
+bool WritePrFeedback(const AxisPair &pr, const Jacobian &jacobian,
                      const JointFeedback &a, const JointFeedback &b,
                      JointFeedback *out_a, JointFeedback *out_b) noexcept {
-  const double det =
-      jacobian[0][0] * jacobian[1][1] - jacobian[0][1] * jacobian[1][0];
-  if (!std::isfinite(det) || det == 0.0) {
-    return false;
-  }
-  const AnklePair dq_ab{a.dq, b.dq};
-  const AnklePair tau_ab{a.tau_est, b.tau_est};
-  AnklePair dq_pr{};
-  AnklePair tau_pr{};
-  dq_pr[0] = (jacobian[1][1] * dq_ab[0] - jacobian[0][1] * dq_ab[1]) / det;
-  dq_pr[1] = (jacobian[0][0] * dq_ab[1] - jacobian[1][0] * dq_ab[0]) / det;
-  for (int column = 0; column < 2; ++column) {
-    tau_pr[column] =
-        jacobian[0][column] * tau_ab[0] + jacobian[1][column] * tau_ab[1];
-  }
-  if (!IsFinitePair(dq_pr) || !IsFinitePair(tau_pr)) {
+  const auto dq_pr =
+      kinematics::LogicalVelocityFromActuator(jacobian, {a.dq, b.dq});
+  const auto tau_pr =
+      kinematics::LogicalTorqueFromActuator(jacobian, {a.tau_est, b.tau_est});
+  if (!dq_pr || !tau_pr) {
     return false;
   }
   const double frequency = ConservativeFrequency(a.freq_hz, b.freq_hz);
   out_a->valid = true;
   out_a->connected = true;
   out_a->q = pr[0];
-  out_a->dq = dq_pr[0];
-  out_a->tau_est = tau_pr[0];
+  out_a->dq = (*dq_pr)[0];
+  out_a->tau_est = (*tau_pr)[0];
   out_a->freq_hz = frequency;
   out_a->error_code = 0;
   out_b->valid = true;
   out_b->connected = true;
   out_b->q = pr[1];
-  out_b->dq = dq_pr[1];
-  out_b->tau_est = tau_pr[1];
+  out_b->dq = (*dq_pr)[1];
+  out_b->tau_est = (*tau_pr)[1];
   out_b->freq_hz = frequency;
   out_b->error_code = 0;
   return true;
@@ -190,23 +182,13 @@ bool WritePrFeedback(const AnklePair &pr, const AnkleJacobian &jacobian,
 // A requested PR torque becomes an actuator torque by solving
 // J^T * tau_ab = tau_pr, the same virtual-work relation whose inverse produced
 // the PR torque estimate.
-bool MapPrTorque(const AnkleJacobian &jacobian, const AnklePair &tau_pr,
-                 AnklePair *tau_ab) noexcept {
-  if (!IsFinitePair(tau_pr)) {
+bool MapPrTorque(const Jacobian &jacobian, const AxisPair &tau_pr,
+                 AxisPair *tau_ab) noexcept {
+  const auto mapped = kinematics::ActuatorTorqueFromLogical(jacobian, tau_pr);
+  if (!mapped) {
     return false;
   }
-  const double det =
-      jacobian[0][0] * jacobian[1][1] - jacobian[0][1] * jacobian[1][0];
-  if (!std::isfinite(det) || det == 0.0) {
-    return false;
-  }
-  AnklePair mapped{};
-  mapped[0] = (jacobian[1][1] * tau_pr[0] - jacobian[1][0] * tau_pr[1]) / det;
-  mapped[1] = (jacobian[0][0] * tau_pr[1] - jacobian[0][1] * tau_pr[0]) / det;
-  if (!IsFinitePair(mapped)) {
-    return false;
-  }
-  *tau_ab = mapped;
+  *tau_ab = *mapped;
   return true;
 }
 
@@ -214,7 +196,7 @@ bool MapPrTorque(const AnkleJacobian &jacobian, const AnklePair &tau_pr,
 // actuator torques by the same factor so direction is preserved; PR and AB
 // writes use this same bound, so a direct Backend call cannot bypass it.
 bool ScalePairToActuatorLimits(const ParallelAnkleConfig &config,
-                               AnklePair *tau_ab) noexcept {
+                               AxisPair *tau_ab) noexcept {
   if (!IsFinitePair(*tau_ab) ||
       !std::isfinite(config.actuator_torque_limit[0]) ||
       !std::isfinite(config.actuator_torque_limit[1]) ||
@@ -664,7 +646,7 @@ protocol::FeedbackSnapshot RealBackend::Read(protocol::TimeUs now_us) {
       continue;
     }
     PairState &state = pair_states_[index];
-    AnklePair pr{};
+    AxisPair pr{};
     if (!AssessPair(pair, a, b, now_us, config_.timeouts.feedback_us, &pr,
                     &state.jacobian)) {
       InvalidatePair(&a, &b, pair.pitch_roll);
@@ -765,9 +747,9 @@ WriteResult RealBackend::Write(protocol::TimeUs now_us,
         result.error_code = kAnkleFeedbackUnavailableError;
         return result;
       }
-      AnklePair tau_ab{};
+      AxisPair tau_ab{};
       if (pair.pitch_roll) {
-        const AnklePair tau_pr{output.torque[first], output.torque[second]};
+        const AxisPair tau_pr{output.torque[first], output.torque[second]};
         if (!MapPrTorque(state.jacobian, tau_pr, &tau_ab)) {
           result.error_code = kAnkleMappingError;
           return result;

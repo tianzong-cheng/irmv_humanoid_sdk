@@ -111,12 +111,11 @@ void ReadGeometry(Json &value, const std::string &path,
   }
   value["roll_origin"] = config.geometry.roll_origin;
   value["seed"] = config.seed;
-  const auto neutral =
-      hardware::SolveAnkleInverse(config.geometry, config.seed);
+  const auto neutral = kinematics::SolveActuators(config.geometry, config.seed);
   if (!neutral) Fail(path, "seed does not close on a nonsingular branch");
   for (std::size_t i = 0; i < 2; ++i) {
-    if (neutral->ab[i] < config.actuator_min[i] ||
-        neutral->ab[i] > config.actuator_max[i]) {
+    if (neutral->actuators[i] < config.actuator_min[i] ||
+        neutral->actuators[i] > config.actuator_max[i]) {
       Fail(path + ".seed", "maps outside actuator position bounds");
     }
   }

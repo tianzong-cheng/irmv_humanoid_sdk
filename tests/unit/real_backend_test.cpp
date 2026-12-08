@@ -83,8 +83,8 @@ RuntimeConfig TwoJointConfig() {
 
 // The same mechanism shape as parallel_ankle_test: a neutral pose with a known
 // non-diagonal Jacobian, so a transposed mapping is visible.
-irmv::hardware::ParallelAnkleGeometry TestGeometry() {
-  irmv::hardware::ParallelAnkleGeometry geometry;
+irmv::kinematics::TwoRodAnkleGeometry TestGeometry() {
+  irmv::kinematics::TwoRodAnkleGeometry geometry;
   geometry.rods = {{{{0.03, -0.02, 0.15},
                      {0.01, 0, 0},
                      {0, 0, 0.01},
@@ -153,23 +153,24 @@ void SetObserved(irmv::protocol::FeedbackSnapshot *snapshot, std::size_t index,
 }
 
 // Expected conversions, written independently of the backend internals.
-irmv::hardware::AnklePair ExpectedDqPr(const irmv::hardware::AnkleJacobian &j,
-                                       const irmv::hardware::AnklePair &dq_ab) {
+irmv::kinematics::AxisPair ExpectedDqPr(
+    const irmv::kinematics::Jacobian &j,
+    const irmv::kinematics::AxisPair &dq_ab) {
   const double det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
   return {(j[1][1] * dq_ab[0] - j[0][1] * dq_ab[1]) / det,
           (j[0][0] * dq_ab[1] - j[1][0] * dq_ab[0]) / det};
 }
 
-irmv::hardware::AnklePair ExpectedTauPr(
-    const irmv::hardware::AnkleJacobian &j,
-    const irmv::hardware::AnklePair &tau_ab) {
+irmv::kinematics::AxisPair ExpectedTauPr(
+    const irmv::kinematics::Jacobian &j,
+    const irmv::kinematics::AxisPair &tau_ab) {
   return {j[0][0] * tau_ab[0] + j[1][0] * tau_ab[1],
           j[0][1] * tau_ab[0] + j[1][1] * tau_ab[1]};
 }
 
-irmv::hardware::AnklePair ExpectedTauAb(
-    const irmv::hardware::AnkleJacobian &j,
-    const irmv::hardware::AnklePair &tau_pr) {
+irmv::kinematics::AxisPair ExpectedTauAb(
+    const irmv::kinematics::Jacobian &j,
+    const irmv::kinematics::AxisPair &tau_pr) {
   const double det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
   return {(j[1][1] * tau_pr[0] - j[1][0] * tau_pr[1]) / det,
           (j[0][0] * tau_pr[1] - j[0][1] * tau_pr[0]) / det};
@@ -602,13 +603,13 @@ int main() {
   {
     const RuntimeConfig pair_config = PairConfig(false);
     const auto pose =
-        irmv::hardware::SolveAnkleInverse(TestGeometry(), {0.06, -0.03});
+        irmv::kinematics::SolveActuators(TestGeometry(), {0.06, -0.03});
     CHECK(pose);
     auto port = std::make_unique<ScriptedDriverPort>();
     ScriptedDriverPort *script = port.get();
     script->snapshot.count = 2;
-    SetObserved(&script->snapshot, 0, pose->ab[0], 0.2, 0.3, 900, 800);
-    SetObserved(&script->snapshot, 1, pose->ab[1], -0.1, 0.4, 950, 1000);
+    SetObserved(&script->snapshot, 0, pose->actuators[0], 0.2, 0.3, 900, 800);
+    SetObserved(&script->snapshot, 1, pose->actuators[1], -0.1, 0.4, 950, 1000);
     RealBackend backend(pair_config, std::move(port));
     backend.Initialize();
     script->sends.clear();
@@ -620,8 +621,8 @@ int main() {
     CHECK(feedback.joints[1].valid);
     CHECK(feedback.joints[0].connected);
     CHECK(feedback.joints[1].connected);
-    CHECK(std::abs(feedback.joints[0].q - pose->ab[0]) < 1e-12);
-    CHECK(std::abs(feedback.joints[1].q - pose->ab[1]) < 1e-12);
+    CHECK(std::abs(feedback.joints[0].q - pose->actuators[0]) < 1e-12);
+    CHECK(std::abs(feedback.joints[1].q - pose->actuators[1]) < 1e-12);
     CHECK(feedback.joints[0].dq == 0.2);
     CHECK(feedback.joints[1].dq == -0.1);
     CHECK(feedback.joints[0].tau_est == 0.3);
@@ -684,13 +685,14 @@ int main() {
   {
     const RuntimeConfig pair_config = PairConfig(true);
     const auto pose =
-        irmv::hardware::SolveAnkleInverse(TestGeometry(), {0.06, -0.03});
+        irmv::kinematics::SolveActuators(TestGeometry(), {0.06, -0.03});
     CHECK(pose);
     auto port = std::make_unique<ScriptedDriverPort>();
     ScriptedDriverPort *script = port.get();
     script->snapshot.count = 2;
-    SetObserved(&script->snapshot, 0, pose->ab[0], 0.5, 0.1, 900, 800);
-    SetObserved(&script->snapshot, 1, pose->ab[1], -0.25, 0.2, 950, 1000);
+    SetObserved(&script->snapshot, 0, pose->actuators[0], 0.5, 0.1, 900, 800);
+    SetObserved(&script->snapshot, 1, pose->actuators[1], -0.25, 0.2, 950,
+                1000);
     RealBackend backend(pair_config, std::move(port));
     backend.Initialize();
     script->sends.clear();
@@ -736,13 +738,13 @@ int main() {
     pair_config.hardware->parallel_ankles[0].actuator_torque_limit = {0.1,
                                                                       0.05};
     const auto pose =
-        irmv::hardware::SolveAnkleInverse(TestGeometry(), {0.06, -0.03});
+        irmv::kinematics::SolveActuators(TestGeometry(), {0.06, -0.03});
     CHECK(pose);
     auto port = std::make_unique<ScriptedDriverPort>();
     ScriptedDriverPort *script = port.get();
     script->snapshot.count = 2;
-    SetObserved(&script->snapshot, 0, pose->ab[0], 0.0, 0.0, 900);
-    SetObserved(&script->snapshot, 1, pose->ab[1], 0.0, 0.0, 900);
+    SetObserved(&script->snapshot, 0, pose->actuators[0], 0.0, 0.0, 900);
+    SetObserved(&script->snapshot, 1, pose->actuators[1], 0.0, 0.0, 900);
     RealBackend backend(pair_config, std::move(port));
     backend.Initialize();
     script->sends.clear();
@@ -776,7 +778,7 @@ int main() {
   {
     const RuntimeConfig pair_config = PairConfig(true);
     const auto pose =
-        irmv::hardware::SolveAnkleInverse(TestGeometry(), {0.06, -0.03});
+        irmv::kinematics::SolveActuators(TestGeometry(), {0.06, -0.03});
     CHECK(pose);
     auto port = std::make_unique<ScriptedDriverPort>();
     ScriptedDriverPort *script = port.get();
@@ -788,8 +790,8 @@ int main() {
     auto observed = [&] {
       irmv::protocol::FeedbackSnapshot snapshot;
       snapshot.count = 2;
-      SetObserved(&snapshot, 0, pose->ab[0], 0.5, 0.1, 900, 800);
-      SetObserved(&snapshot, 1, pose->ab[1], -0.25, 0.2, 950, 1000);
+      SetObserved(&snapshot, 0, pose->actuators[0], 0.5, 0.1, 900, 800);
+      SetObserved(&snapshot, 1, pose->actuators[1], -0.25, 0.2, 950, 1000);
       return snapshot;
     };
 
@@ -852,7 +854,7 @@ int main() {
     // all-default absence shape: the observed slot keeps its evidence.
     script->snapshot = irmv::protocol::FeedbackSnapshot{};
     script->snapshot.count = 2;
-    SetObserved(&script->snapshot, 0, pose->ab[0], 0.0, 0.0, 900);
+    SetObserved(&script->snapshot, 0, pose->actuators[0], 0.0, 0.0, 900);
     feedback = backend.Read(1000);
     CHECK(!feedback.joints[0].valid);
     CHECK(feedback.joints[0].connected);
@@ -881,7 +883,7 @@ int main() {
   {
     const RuntimeConfig pair_config = PairConfig(true);
     const auto pose =
-        irmv::hardware::SolveAnkleInverse(TestGeometry(), {0.06, -0.03});
+        irmv::kinematics::SolveActuators(TestGeometry(), {0.06, -0.03});
     CHECK(pose);
     auto port = std::make_unique<ScriptedDriverPort>();
     ScriptedDriverPort *script = port.get();
@@ -903,8 +905,8 @@ int main() {
 
     script->snapshot = irmv::protocol::FeedbackSnapshot{};
     script->snapshot.count = 2;
-    SetObserved(&script->snapshot, 0, pose->ab[0], 0.0, 0.0, 900);
-    SetObserved(&script->snapshot, 1, pose->ab[1], 0.0, 0.0, 950);
+    SetObserved(&script->snapshot, 0, pose->actuators[0], 0.0, 0.0, 900);
+    SetObserved(&script->snapshot, 1, pose->actuators[1], 0.0, 0.0, 950);
     backend.Read(1000);
     CHECK(backend.Write(1000, TorqueOutput{2, {1.0, 0.0}}).accepted);
     const int sent_after_valid = script->send_calls;
@@ -947,13 +949,13 @@ int main() {
     pair_config.hardware->parallel_ankles[0].actuator_torque_limit[0] =
         std::numeric_limits<double>::quiet_NaN();
     const auto pose =
-        irmv::hardware::SolveAnkleInverse(TestGeometry(), {0.06, -0.03});
+        irmv::kinematics::SolveActuators(TestGeometry(), {0.06, -0.03});
     CHECK(pose);
     auto port = std::make_unique<ScriptedDriverPort>();
     ScriptedDriverPort *script = port.get();
     script->snapshot.count = 2;
-    SetObserved(&script->snapshot, 0, pose->ab[0], 0.0, 0.0, 900);
-    SetObserved(&script->snapshot, 1, pose->ab[1], 0.0, 0.0, 950);
+    SetObserved(&script->snapshot, 0, pose->actuators[0], 0.0, 0.0, 900);
+    SetObserved(&script->snapshot, 1, pose->actuators[1], 0.0, 0.0, 950);
     RealBackend backend(pair_config, std::move(port));
     backend.Initialize();
     script->sends.clear();
@@ -972,13 +974,13 @@ int main() {
   {
     const RuntimeConfig pair_config = PairConfig(true);
     const auto pose =
-        irmv::hardware::SolveAnkleInverse(TestGeometry(), {0.06, -0.03});
+        irmv::kinematics::SolveActuators(TestGeometry(), {0.06, -0.03});
     CHECK(pose);
     auto port = std::make_unique<ScriptedDriverPort>();
     ScriptedDriverPort *script = port.get();
     script->snapshot.count = 2;
-    SetObserved(&script->snapshot, 0, pose->ab[0], 0.0, 0.0, 950);
-    SetObserved(&script->snapshot, 1, pose->ab[1], 0.0, 0.0, 1050);
+    SetObserved(&script->snapshot, 0, pose->actuators[0], 0.0, 0.0, 950);
+    SetObserved(&script->snapshot, 1, pose->actuators[1], 0.0, 0.0, 1050);
     RealBackend backend(pair_config, std::move(port));
     backend.Initialize();
     script->sends.clear();
@@ -1024,13 +1026,14 @@ int main() {
   {
     const RuntimeConfig pair_config = ThreeJointPairConfig(true);
     const auto pose =
-        irmv::hardware::SolveAnkleInverse(TestGeometry(), {0.06, -0.03});
+        irmv::kinematics::SolveActuators(TestGeometry(), {0.06, -0.03});
     CHECK(pose);
     auto port = std::make_unique<ScriptedDriverPort>();
     ScriptedDriverPort *script = port.get();
     script->snapshot.count = 3;
-    SetObserved(&script->snapshot, 0, pose->ab[0], 0.5, 0.1, 900, 800);
-    SetObserved(&script->snapshot, 1, pose->ab[1], -0.25, 0.2, 950, 1000);
+    SetObserved(&script->snapshot, 0, pose->actuators[0], 0.5, 0.1, 900, 800);
+    SetObserved(&script->snapshot, 1, pose->actuators[1], -0.25, 0.2, 950,
+                1000);
     SetObserved(&script->snapshot, 2, 0.25, -0.4, 0.7, 925, 900);
     RealBackend backend(pair_config, std::move(port));
     backend.Initialize();
@@ -1236,12 +1239,12 @@ int main() {
     CHECK(pose.joint_count == 2);
     CHECK(pose.joint_valid[0]);
     CHECK(pose.joint_valid[1]);
-    const auto expected = irmv::hardware::SolveAnkleForward(
+    const auto expected = irmv::kinematics::SolveLogicalJoints(
         pair_config.hardware->parallel_ankles[0].geometry, {0.02, -0.01},
         pair_config.hardware->parallel_ankles[0].seed);
     CHECK(expected.has_value());
-    CHECK(std::abs(pose.measured_q[0] - expected->pr[0]) < 1e-8);
-    CHECK(std::abs(pose.measured_q[1] - expected->pr[1]) < 1e-8);
+    CHECK(std::abs(pose.measured_q[0] - expected->logical_joints[0]) < 1e-8);
+    CHECK(std::abs(pose.measured_q[1] - expected->logical_joints[1]) < 1e-8);
 
     // Losing one axis invalidates both displayed PR coordinates.
     script->snapshot.joints[1] = {};

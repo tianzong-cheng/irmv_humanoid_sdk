@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-#include "irmv/hardware/parallel_ankle.hpp"
+#include "irmv/kinematics/parallel_joint.hpp"
 #include "irmv/protocol/types.hpp"
 
 namespace irmv::configuration {
@@ -68,12 +68,12 @@ struct ParallelAnkleConfig {
   std::array<std::size_t, 2> slots{};
   bool pitch_roll{false};
   std::array<std::string, 2> pr_joint_names{};
-  hardware::ParallelAnkleGeometry geometry;
-  hardware::AnklePair seed{};
-  hardware::AnklePair actuator_min{};
-  hardware::AnklePair actuator_max{};
-  hardware::AnklePair actuator_velocity_limit{};
-  hardware::AnklePair actuator_torque_limit{};
+  kinematics::TwoRodAnkleGeometry geometry;
+  kinematics::AxisPair seed{};
+  kinematics::AxisPair actuator_min{};
+  kinematics::AxisPair actuator_max{};
+  kinematics::AxisPair actuator_velocity_limit{};
+  kinematics::AxisPair actuator_torque_limit{};
   protocol::TimeUs max_feedback_skew_us{0};
 };
 
