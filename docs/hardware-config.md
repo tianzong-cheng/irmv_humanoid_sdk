@@ -233,25 +233,11 @@ complete ID. No match or multiple matches prevent IMU startup; an IMU required
 by the run must be available before tracking. A Real run that selects the local
 policy must set `runtime.imu_required: true`: the projected-gravity and
 base-angular-velocity observations use the IMU.
-The local ONNX policy must also declare the checkpoint and training
-environment configuration file names and SHA-256 values, the training
-repository and a full Git commit. For a Real run the SDK verifies the claimed
-artifacts before it creates a DDS transport: the checkpoint and environment
-files, plus the agent configuration when one is claimed, are looked up as
-relative paths below the directory that holds the run file passed with
-`--config` (for example the directory of `run.json`). Each must be a non-empty
-regular file - no symbolic link, FIFO or path escaping that directory - and its
-streamed SHA-256 must match the declared digest. A missing, unreadable or
-mismatching artifact refuses startup. The training repository and commit remain
-operator claims: the SDK starts no Git process and fetches nothing from the
-training network, so this verification does not replace a signed policy
-acceptance record. A run directory may, for example, hold `run.json`,
-`model_2999.pt`, `params/env.yaml` and `params/agent.yaml`; the contract's
-`*_file` values name the last three relative to that directory. The lookup
-uses Linux `openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`, so this
-Real-local gate requires Linux 5.6 or newer (CI uses Ubuntu 24.04); a kernel
-without that lookup refuses startup instead of falling back to a path that
-could follow a symbolic link.
+
+The local ONNX policy must carry the `irmv.deployment` contract. The SDK
+validates the embedded contract at startup. Its `source` fields record
+training provenance; the checkpoint and training configuration files do not
+need to be installed on the robot.
 
 The Real model defines each bus's vendor type, bit rates, ISO mode and
 termination. If the adapter rejects any of these settings, the runtime stops

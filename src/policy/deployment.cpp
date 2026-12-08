@@ -1,18 +1,9 @@
 #include "irmv/policy/deployment.hpp"
 
-#include <fcntl.h>
-#include <linux/openat2.h>
-#include <sys/stat.h>
-#include <sys/syscall.h>
-#include <unistd.h>
-
 #include <algorithm>
-#include <array>
-#include <cerrno>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <initializer_list>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -21,8 +12,6 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
-
-#include "irmv/configuration/sha256.hpp"
 
 namespace irmv::policy {
 namespace {
@@ -675,150 +664,6 @@ SourceContract ParseSource(const json &value, const std::string &path) {
   return source;
 }
 
-// One owned descriptor. A refusal can throw at any point after the open; the
-// destructor closes what the verification had opened.
-class FileDescriptor {
- public:
-  explicit FileDescriptor(int descriptor) : descriptor_(descriptor) {}
-  ~FileDescriptor() {
-    if (descriptor_ >= 0) {
-      ::close(descriptor_);
-    }
-  }
-  FileDescriptor(const FileDescriptor &) = delete;
-  FileDescriptor &operator=(const FileDescriptor &) = delete;
-  int get() const { return descriptor_; }
-
- private:
-  int descriptor_;
-};
-
-struct ArtifactClaim {
-  const char *file_field;
-  const char *digest_field;
-  const std::optional<std::string> *file;
-  const std::optional<std::string> *digest;
-};
-
-// Opens `path` beneath the pinned run-directory descriptor. RESOLVE_BENEATH
-// makes every lookup stay below that descriptor even if the directory's path is
-// renamed or replaced, and RESOLVE_NO_SYMLINKS refuses a link in any component.
-// An older kernel that cannot provide those semantics is a startup failure, not
-// a reason to fall back to a lookup that could follow a link.
-int OpenBeneath(int directory, const std::string &path,
-                const std::string &file_field) {
-  struct open_how how {};
-  how.flags = static_cast<std::uint64_t>(O_RDONLY | O_CLOEXEC | O_NOFOLLOW |
-                                         O_NONBLOCK);
-  how.mode = 0;
-  how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS;
-  const int descriptor = static_cast<int>(
-      ::syscall(SYS_openat2, directory, path.c_str(), &how, sizeof(how)));
-  if (descriptor >= 0) {
-    return descriptor;
-  }
-  const int error_number = errno;
-  if (error_number == ENOSYS || error_number == EINVAL ||
-      error_number == EOPNOTSUPP) {
-    Fail("source",
-         "Real policy artifact verification requires Linux 5.6 or newer with "
-         "openat2 RESOLVE_BENEATH and RESOLVE_NO_SYMLINKS");
-  }
-  if (error_number == EXDEV) {
-    Fail(file_field, "resolves outside the run configuration directory");
-  }
-  if (error_number == ELOOP) {
-    Fail(file_field, "must not contain symbolic links: \"" + path + "\"");
-  }
-  Fail(file_field,
-       "cannot open artifact \"" + path + "\": " + std::strerror(error_number));
-}
-
-// Verifies one claimed artifact through the pinned run-directory descriptor:
-// the path is relative, contains no `..`, has no terminal `/` or `/.`, resolves
-// beneath the descriptor without following any symbolic link, and names a
-// non-empty regular file whose streamed digest and byte count match. Every
-// refusal names the provenance field an operator has to fix.
-void VerifyArtifact(int root_descriptor, const ArtifactClaim &claim) {
-  const std::string file_field = "source." + std::string(claim.file_field);
-  const std::string digest_field = "source." + std::string(claim.digest_field);
-  const std::string &file = **claim.file;
-  const std::string &digest = **claim.digest;
-
-  if (file.empty() || file.find('\0') != std::string::npos) {
-    Fail(file_field, "must be a non-empty path without NUL bytes");
-  }
-  const std::filesystem::path relative(file);
-  if (relative.is_absolute()) {
-    Fail(file_field, "must be relative to the run configuration directory");
-  }
-  for (const std::filesystem::path &part : relative) {
-    if (part == "..") {
-      Fail(file_field, "must not escape the run configuration directory");
-    }
-  }
-  // A terminal `/.` or `/` names a directory as written; normalizing it away
-  // would hide that the declared provenance path is not a file path.
-  const bool terminal_slash = file.back() == '/';
-  const bool terminal_current =
-      file == "." ||
-      (file.size() >= 2 && file.compare(file.size() - 2, 2, "/.") == 0);
-  if (terminal_slash || terminal_current) {
-    Fail(file_field, "must not end with \"/\" or \"/.\"");
-  }
-
-  // O_NONBLOCK makes a FIFO open return immediately instead of waiting for a
-  // writer; O_NOFOLLOW is a second witness against a final link.
-  FileDescriptor descriptor(OpenBeneath(root_descriptor, file, file_field));
-
-  struct stat status {};
-  if (::fstat(descriptor.get(), &status) != 0) {
-    Fail(file_field,
-         "cannot inspect artifact \"" + file + "\": " + std::strerror(errno));
-  }
-  if (!S_ISREG(status.st_mode)) {
-    Fail(file_field, "must be a regular file: \"" + file + "\"");
-  }
-  if (status.st_size <= 0) {
-    Fail(file_field, "must not be empty: \"" + file + "\"");
-  }
-
-  configuration::Sha256Hasher hasher;
-  std::array<char, 64 * 1024> buffer{};
-  const std::uint64_t expected_size =
-      static_cast<std::uint64_t>(status.st_size);
-  std::uint64_t total = 0;
-  for (;;) {
-    const ssize_t count =
-        ::read(descriptor.get(), buffer.data(), buffer.size());
-    if (count < 0) {
-      if (errno == EINTR) {
-        continue;
-      }
-      Fail(file_field,
-           "cannot read artifact \"" + file + "\": " + std::strerror(errno));
-    }
-    if (count == 0) {
-      break;
-    }
-    total += static_cast<std::uint64_t>(count);
-    if (total > expected_size) {
-      Fail(file_field, "changed size while being read: \"" + file + "\"");
-    }
-    hasher.Update(
-        std::string_view(buffer.data(), static_cast<std::size_t>(count)));
-  }
-  if (total != expected_size) {
-    Fail(file_field,
-         "ended before its stated size while being read: \"" + file + "\"");
-  }
-
-  if (hasher.Final() != digest) {
-    Fail(digest_field,
-         "the artifact SHA-256 does not match the claimed digest");
-  }
-}
-
 }  // namespace
 
 DeploymentError::DeploymentError(std::string field_path, std::string message)
@@ -907,80 +752,6 @@ DeploymentContract ParseDeployment(std::string_view json_text) {
              " action joints of the contract");
   }
   return contract;
-}
-
-void VerifyRealPolicyArtifacts(
-    const SourceContract &source,
-    const std::filesystem::path &run_config_directory) {
-  // The digests and the paths are one pair each: a digest without a file names
-  // nothing to hash, and a file without a digest cannot be checked.
-  if (!source.checkpoint_sha256) {
-    Fail("source.checkpoint_sha256", "required for a Real local policy");
-  }
-  if (!source.checkpoint_file) {
-    Fail("source.checkpoint_file", "required for a Real local policy");
-  }
-  if (!source.env_config_sha256) {
-    Fail("source.env_config_sha256", "required for a Real local policy");
-  }
-  if (!source.env_config_file) {
-    Fail("source.env_config_file", "required for a Real local policy");
-  }
-  if (!source.training_repo) {
-    Fail("source.training_repo", "required for a Real local policy");
-  }
-  const auto &commit = source.training_commit;
-  if (!commit || (commit->size() != 40 && commit->size() != 64) ||
-      !IsLowerHex(*commit)) {
-    Fail("source.training_commit",
-         "a full lowercase Git object ID is required for a Real local policy");
-  }
-
-  // The agent configuration is optional: a package that never claimed one may
-  // leave both fields null. Claiming means supplying both, and the file is then
-  // verified like the checkpoint and the environment configuration.
-  const bool agent_claimed = source.agent_config_file.has_value() ||
-                             source.agent_config_sha256.has_value();
-  if (agent_claimed && !source.agent_config_file) {
-    Fail("source.agent_config_file",
-         "required when the agent configuration digest is claimed");
-  }
-  if (agent_claimed && !source.agent_config_sha256) {
-    Fail("source.agent_config_sha256",
-         "required when the agent configuration file is claimed");
-  }
-
-  std::error_code error;
-  const std::filesystem::path root =
-      std::filesystem::weakly_canonical(run_config_directory, error);
-  if (error) {
-    Fail("source",
-         "cannot resolve the run configuration directory: " + error.message());
-  }
-  // One descriptor is pinned for every claim: all artifacts must land beneath
-  // this directory, even if its path is renamed or replaced while the claims
-  // are checked.
-  FileDescriptor root_descriptor(
-      ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-  if (root_descriptor.get() < 0) {
-    Fail("source", "cannot open the run configuration directory: " +
-                       std::string(std::strerror(errno)));
-  }
-
-  const ArtifactClaim checkpoint{"checkpoint_file", "checkpoint_sha256",
-                                 &source.checkpoint_file,
-                                 &source.checkpoint_sha256};
-  const ArtifactClaim environment{"env_config_file", "env_config_sha256",
-                                  &source.env_config_file,
-                                  &source.env_config_sha256};
-  const ArtifactClaim agent{"agent_config_file", "agent_config_sha256",
-                            &source.agent_config_file,
-                            &source.agent_config_sha256};
-  VerifyArtifact(root_descriptor.get(), checkpoint);
-  VerifyArtifact(root_descriptor.get(), environment);
-  if (agent_claimed) {
-    VerifyArtifact(root_descriptor.get(), agent);
-  }
 }
 
 bool CoversEveryJoint(const DeploymentContract &contract,

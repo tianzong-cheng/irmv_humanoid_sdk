@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cstdint>
-#include <filesystem>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -211,23 +210,6 @@ struct DeploymentContract {
 // duplicated joint name, an unsupported transformation, unit, frame, policy
 // order or normalizer.
 DeploymentContract ParseDeployment(std::string_view json);
-
-// Verifies the training-input identities of a Real local policy: the
-// checkpoint and environment configuration, and the agent configuration when
-// claimed, must be present as regular files beside the run configuration
-// passed with `--config` and must match their declared SHA-256 digests.
-//
-// Resolution is deterministic and run-local: every artifact path in `source`
-// is relative to `run_config_directory` (the directory holding the run file,
-// for example `run.json`), must stay below it, and is hashed while it is read.
-// A missing, empty, non-regular or symbolic-link file, a path that escapes the
-// directory, and a digest mismatch are refused with the JSON field path of the
-// offending provenance entry. The training repository and commit are still
-// required as a claim, but they are never fetched or independently verified
-// here: this function starts no subprocess and opens no network connection.
-void VerifyRealPolicyArtifacts(
-    const SourceContract &source,
-    const std::filesystem::path &run_config_directory);
 
 // Where each element of the model's three ordered joint lists sits in the
 // deployment's canonical joint table. Every index is valid: a model joint the

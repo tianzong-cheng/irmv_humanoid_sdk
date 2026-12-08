@@ -16,7 +16,6 @@ is reported. Nothing here asserts anything about motor execution: only the host
 side (exit codes, exit lines, status lines and the terminal) is observed.
 """
 
-import hashlib
 import json
 import os
 import pty
@@ -359,11 +358,10 @@ def build_workspace(source_dir):
     real_instance["imu"] = {"hardware_id": "USB VID:PID=0483:5740 SNR=399037573137"}
     write_robot(workspace / "policy-order.json", real_run, real_model, real_instance)
 
-    # A Real configuration whose local policy model loads, but whose declared
-    # training artifacts are placed only in the model directory. The artifact
-    # gate must resolve them from the run file's directory, not from the model
-    # path, so this is still refused as a missing checkpoint before DDS.
-    policy_model_dir = workspace / "policy-artifact-model"
+    # The policy declares training artifacts, but only the ONNX is deployed.
+    # A deliberately invalid DDS interface lets the test check that startup
+    # passed policy validation without starting a runtime or touching hardware.
+    policy_model_dir = workspace / "real-policy-model"
     contract = json.loads(
         (source_dir / "tests/support/deployment/valid_two_axis.json").read_text("utf-8")
     )
@@ -375,18 +373,7 @@ def build_workspace(source_dir):
         contract["observation"][term]["joints"] = [
             joint_names[name] for name in contract["observation"][term]["joints"]
         ]
-    artifacts = {
-        "checkpoint": ("model_2999.pt", b"checkpoint bytes\n"),
-        "env_config": ("params/env.yaml", b"env: {}\n"),
-        "agent_config": ("params/agent.yaml", b"agent: {}\n"),
-    }
-    for field, (name, content) in artifacts.items():
-        contract["source"][field + "_file"] = name
-        contract["source"][field + "_sha256"] = hashlib.sha256(content).hexdigest()
-        artifact_path = policy_model_dir / name
-        artifact_path.parent.mkdir(parents=True, exist_ok=True)
-        artifact_path.write_bytes(content)
-    contract_path = workspace / "policy-artifact-contract.json"
+    contract_path = workspace / "real-policy-contract.json"
     contract_path.write_text(json.dumps(contract), encoding="utf-8")
     generated = subprocess.run(
         [
@@ -401,21 +388,10 @@ def build_workspace(source_dir):
     )
     if generated.returncode != 0:
         raise RuntimeError("cannot generate the Real policy model: " + generated.stderr)
-    real_artifact_run = json.loads((fixture / "real_two_joint.json").read_text("utf-8"))
-    real_artifact_run.pop("_comment", None)
-    real_artifact_run["runtime"]["imu_required"] = True
-    real_artifact_run["dds"]["domain"] = CONFIG_DOMAIN
-    real_artifact_run["dds"]["interface"] = "irmv-no-such-interface"
-    real_artifact_run["telemetry"]["directory"] = str(workspace / "logs")
-    real_artifact_run["application"]["policy"]["model_path"] = str(
+    real_run["application"]["policy"]["model_path"] = str(
         policy_model_dir / "valid.onnx"
     )
-    write_robot(
-        workspace / "policy-artifacts.json",
-        real_artifact_run,
-        real_model,
-        real_instance,
-    )
+    write_robot(workspace / "real-policy.json", real_run, real_model, real_instance)
 
     # A Sim run with a policy period that is not a multiple of the control
     # period and a DDS interface that cannot start. The period must be named
@@ -512,14 +488,6 @@ def test_startup_rejections(workspace):
             ["--config", str(workspace / "policy-order.json")],
             1,
             "missing-policy.onnx",
-        ),
-        # The model itself loads; the missing training artifact is refused
-        # after the model and before the transport that cannot start.
-        (
-            "real policy artifacts before transport",
-            ["--config", str(workspace / "policy-artifacts.json")],
-            1,
-            "source.checkpoint_file",
         ),
         (
             "simulation policy period before transport",
@@ -619,6 +587,17 @@ def test_startup_rejections(workspace):
                         name, app, "the application started anyway (%r)" % forbidden
                     ),
                 )
+
+
+def test_real_policy_without_training_artifacts(workspace):
+    name = "Real policy without training artifacts"
+    arguments = ["--config", str(workspace / "real-policy.json")]
+    with Application(arguments, workspace, terminal=False) as app:
+        code = app.wait_exit(EXIT_WAIT_S)
+        check(
+            code == 1 and "application: transport start failed:" in app.output(),
+            failure_report(name, app, "expected startup to reach DDS and fail there"),
+        )
 
 
 def test_normal_exit_by_key(workspace):
@@ -1104,6 +1083,7 @@ def main():
     workspace = build_workspace(SOURCE_DIR)
     try:
         test_startup_rejections(workspace)
+        test_real_policy_without_training_artifacts(workspace)
         test_normal_exit_by_key(workspace)
         test_signal_exit(workspace)
         test_latched_runtime_fault(workspace)
