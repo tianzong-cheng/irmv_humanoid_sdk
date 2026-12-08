@@ -108,26 +108,79 @@ def metadata_interpreter():
     )
 
 
-def _resolve_policy(layers):
-    application = layers.run.get("application")
-    policy_config = application.get("policy") if isinstance(application, dict) else None
+def _policy_config(document):
+    application = document.get("application")
+    return application.get("policy") if isinstance(application, dict) else None
+
+
+def _policy_reference(run_path, policy_config):
     policy_ref = (
         policy_config.get("model_path") if isinstance(policy_config, dict) else None
     )
     if not isinstance(policy_ref, str) or not policy_ref:
-        raise ValueError(
-            f"Sim launch requires application.policy.model_path: {layers.run_path}"
-        )
+        return None
     # The C++ loader resolves a relative policy path against the run document.
     # A private snapshot is stored elsewhere, so pin that same meaning
     # absolutely before the snapshot's run layer names it.
     policy = Path(policy_ref)
     if not policy.is_absolute():
-        policy = layers.run_path.parent / policy
-    policy = policy.resolve()
+        policy = run_path.parent / policy
+    return policy.resolve()
+
+
+def _resolve_policy_config(run_path, policy_config):
+    policy = _policy_reference(run_path, policy_config)
+    if policy is None:
+        raise ValueError(
+            f"Sim launch requires application.policy.model_path: {run_path}"
+        )
     if not policy.is_file():
         raise ValueError(f"policy does not exist: {policy}")
     return policy
+
+
+def _selected_profile(layers):
+    """The profile the C++ loader would apply, matching its exact-selection rule.
+
+    The all-logical base layout consults no profile; any other selection must
+    name one exact profile or the loader rejects the run.
+    """
+    selection = layers.run.get("parallel_control_space")
+    if not isinstance(selection, dict) or not selection:
+        return None
+    if all(value == "logical_joint" for value in selection.values()):
+        return None
+    profiles = layers.run.get("parallel_control_profiles")
+    if isinstance(profiles, list):
+        for profile in profiles:
+            if isinstance(profile, dict) and profile.get("selection") == selection:
+                return profile
+    raise ValueError(
+        "parallel_control_profiles: no profile declares an exact match for "
+        "parallel_control_space"
+    )
+
+
+def _effective_policy_config(layers):
+    profile = _selected_profile(layers)
+    if profile is not None:
+        overrides = profile.get("overrides")
+        application = (
+            overrides.get("application") if isinstance(overrides, dict) else None
+        )
+        # A profile replaces the whole policy section when it names it; an
+        # omitted section keeps the base policy.
+        if isinstance(application, dict) and "policy" in application:
+            return application.get("policy")
+    return _policy_config(layers.run)
+
+
+def _resolve_policy(layers):
+    return _resolve_policy_config(layers.run_path, _policy_config(layers.run))
+
+
+def _effective_policy(layers):
+    return _resolve_policy_config(layers.run_path, _effective_policy_config(layers))
 
 
 def _rebase_profile_policy_paths(run, run_path):
@@ -207,16 +260,20 @@ def prepare_snapshot(config, metadata_python=None, converter=prepare_asset):
         return None
     if layers.backend != "sim":
         raise ValueError("a model-declared URDF is only converted for the Sim backend")
-    if "model_path" in layers.simulation:
+    prepared = "model_path" in layers.simulation
+    if prepared:
         # Validate an explicit prepared declaration before creating any staged
         # run. It must never be silently replaced by inferred channels.
         require_socket_parallel_channels(layers.simulation)
-    converted = "model_path" not in layers.simulation
+    converted = not prepared
     directory = Path(tempfile.mkdtemp(prefix="irmv-sim-", dir="/tmp"))
     urdf, imu_link = description
-    policy = _resolve_policy(layers)
+    # A prepared asset only needs the policy the selected profile will load; a
+    # conversion must attest the logical base policy in its manifest.
+    policy = _effective_policy(layers) if prepared else _resolve_policy(layers)
+    base_policy = _policy_reference(layers.run_path, _policy_config(layers.run))
     bundle = None
-    if "model_path" in layers.simulation:
+    if prepared:
         # The launcher independently verifies the bound MJCF and engine.
         simulation = _document(layers.simulation_path)
         simulation["model_path"] = str(layers.simulation_model_path())
@@ -285,8 +342,8 @@ def prepare_snapshot(config, metadata_python=None, converter=prepare_asset):
     run["robot_instance"] = "instance.json"
     application = run.get("application")
     policy_config = application.get("policy") if isinstance(application, dict) else None
-    if isinstance(policy_config, dict):
-        policy_config["model_path"] = str(policy)
+    if isinstance(policy_config, dict) and base_policy is not None:
+        policy_config["model_path"] = str(base_policy)
     (directory / "model.json").write_text(snapshot_json(model), encoding="utf-8")
     (directory / "instance.json").write_text(snapshot_json(instance), encoding="utf-8")
     (directory / "simulation.json").write_text(

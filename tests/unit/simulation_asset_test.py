@@ -870,7 +870,7 @@ class AssetTest(unittest.TestCase):
                 application=dict(policy=dict(model_path=policy.name)),
                 parallel_control_profiles=[
                     dict(
-                        selection=dict(ankle="logical_joint"),
+                        selection=dict(ankle="direct_motor"),
                         overrides=dict(
                             application=dict(
                                 policy=dict(model_path=profile_policy.name)
@@ -1000,6 +1000,122 @@ class AssetTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "logical feedback"):
                 prepare_snapshot(
                     root / "run.json", metadata_python="/unused", converter=convert
+                )
+
+    def test_prepared_launch_resolves_selected_profile_policy(self):
+        import json
+
+        from simulation.model_launch import prepare_snapshot
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "robot.urdf").write_text(
+                '<robot name="shared"><link name="base"/></robot>'
+            )
+            selected = root / "selected_policy.onnx"
+            selected.write_bytes(b"selected profile policy")
+            model = dict(
+                schema_version=1,
+                model_id="m",
+                revision="1",
+                units=dict(position="rad", velocity="rad_s", torque="Nm"),
+                joints=[
+                    dict(
+                        name="j0",
+                        position_min=-1,
+                        position_max=1,
+                        velocity_limit=1,
+                        torque_limit=1,
+                    )
+                ],
+                urdf_path="robot.urdf",
+                imu_link="base",
+            )
+            channels = {
+                "ankle": {
+                    "feedback": ["logical_joint"],
+                    "torque": "logical_joint",
+                }
+            }
+            simulation = dict(
+                schema_version=1,
+                engine="mujoco_warp",
+                physics_dt_us=1000,
+                model_path="prepared.xml",
+                parallel_channels=channels,
+            )
+            run = dict(
+                schema_version=1,
+                robot_instance="instance.json",
+                parallel_control_space=dict(ankle="direct_motor"),
+                application=dict(policy=dict(model_path=None)),
+                parallel_control_profiles=[
+                    dict(
+                        selection=dict(ankle="direct_motor"),
+                        overrides=dict(
+                            application=dict(
+                                policy=dict(
+                                    model_path=selected.name,
+                                    inference_timeout_us=100000,
+                                )
+                            )
+                        ),
+                    )
+                ],
+            )
+            instance = dict(
+                schema_version=1,
+                robot_model="model.json",
+                backend="sim",
+                simulation="simulation.json",
+            )
+            for name, document in (
+                ("model.json", model),
+                ("simulation.json", simulation),
+                ("instance.json", instance),
+                ("run.json", run),
+            ):
+                (root / name).write_text(json.dumps(document))
+
+            def unexpected_conversion(*args, **kwargs):
+                raise AssertionError("an already prepared asset was converted")
+
+            snapshot = prepare_snapshot(
+                root / "run.json",
+                metadata_python="/unused",
+                converter=unexpected_conversion,
+            )
+            private_run = json.loads(snapshot.config.read_text())
+            # The base policy stays absent; the selected exact profile owns the
+            # effective policy and its relative path is pinned to the original
+            # run document.
+            self.assertIsNone(private_run["application"]["policy"]["model_path"])
+            self.assertEqual(
+                private_run["parallel_control_profiles"][0]["overrides"]["application"][
+                    "policy"
+                ]["model_path"],
+                str(selected.resolve()),
+            )
+            self.assertTrue((snapshot.directory / "simulation.json").is_file())
+
+            # Conversion still needs the logical base policy for its manifest
+            # attestation even when a selected profile names another file.
+            (root / "simulation.json").write_text(
+                json.dumps(
+                    dict(
+                        schema_version=1,
+                        engine="mujoco_warp",
+                        physics_dt_us=1000,
+                    )
+                )
+            )
+            with self.assertRaisesRegex(
+                ValueError, "requires application.policy.model_path"
+            ):
+                prepare_snapshot(
+                    root / "run.json",
+                    metadata_python="/unused",
+                    converter=unexpected_conversion,
                 )
 
     def test_offline_resolver_loads_external_simulation_only(self):
