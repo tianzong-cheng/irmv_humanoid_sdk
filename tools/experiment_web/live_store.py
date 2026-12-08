@@ -483,9 +483,11 @@ class LiveStore:
 
         A runtime/application signal has three segments. A version-5 parallel
         signal has five: the literal `parallel`, the binding, the side, the
-        axis name and one of the three physical fields. A parallel id still
-        belongs to the runtime run, so it reports `runtime` as its source and
-        keeps the same run identity and sample key.
+        axis name and one of the three physical fields. A rotor detail id uses
+        `rotor` in the side segment and is history-only: it is recognized so a
+        subscription never fails, but it has no live points. A parallel id
+        still belongs to the runtime run, so it reports `runtime` as its source
+        and keeps the same run identity and sample key.
         """
         parts = signal_id.split("/")
         if len(parts) == 3:
@@ -502,6 +504,19 @@ class LiveStore:
                 parts[4],
                 _decode_joint(parts[1]),
                 parts[2],
+            )
+        if (
+            len(parts) == 5
+            and parts[0] == "parallel"
+            and parts[2] == "rotor"
+            and parts[4] in {"position_rad", "velocity_rad_s", "current_a"}
+        ):
+            return (
+                "runtime",
+                _decode_joint(parts[3]),
+                parts[4],
+                _decode_joint(parts[1]),
+                "rotor",
             )
         raise LiveError(f"the signal id is not canonical: {signal_id}")
 
@@ -572,6 +587,10 @@ class LiveStore:
                     binding = candidate
                     break
             if binding_index is None or binding is None:
+                return []
+            if side == "rotor":
+                # Raw rotor diagnostics are committed history only; a live
+                # subscription still succeeds and simply has no tail points.
                 return []
             axes_key = "actuators" if side == "actuator" else "logical_joints"
             axes = binding.get(axes_key)

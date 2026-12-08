@@ -245,6 +245,22 @@ an explicit unresolved-mapping state.
 - Legends identify each curve by joint/source, signal and unit, using the same
   color and line style as the trace. Hover a legend entry to
   emphasize its trace; use its close button to remove that signal.
+- A run that declares parallel bindings shows each binding as one group with a
+  **Direct motors** subgroup and a **Logical joints** subgroup. Both subgroups
+  always appear; the binding's control mode is a group label, never a filter.
+  Each subgroup has the binding's two ordered axes, and every axis exposes the
+  same **Position** [rad], **Velocity** [rad/s] and **Feedback torque** [Nm]
+  signals with the same invalid-value gap semantics. A source badge in the
+  signal tree and chart legend names where that axis came from: **Real
+  feedback**, **SDK-derived** (estimated by the SDK solver, not measured),
+  **Simulation engine feedback**, or **Simulation engine solved**. A Real run
+  that recorded raw rotor diagnostics exposes them under the direct motor's
+  optional **Raw rotor details**: rotor position [rad], velocity [rad/s] and
+  current [A]. They are a per-motor drill-down, not one of the symmetric axis
+  signals, are committed history only, and an unavailable rotor publishes no
+  values instead of zeros. They are never fabricated as logical-axis fields.
+  Switching between direct-motor and logical-joint control keeps the canonical
+  signal IDs and units but changes the plotted values and source badges.
 - Value axes group signals automatically by physical quantity and unit. The
   unit beside each legend entry identifies its axis. Ctrl-drag adjusts all
   value axes in that chart using the same selected vertical band.

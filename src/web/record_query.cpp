@@ -301,6 +301,21 @@ Json RuntimeSignals(const telemetry::RunMetadata &metadata) {
       {"velocity", "velocity", "rad_s", "joint_velocity"},
       {"feedback_torque", "feedback torque", "Nm", "joint_torque"},
   };
+  // Raw rotor diagnostics are kept apart from the four symmetric axes. They
+  // are Real-only and are exposed as an optional drill-down below a direct
+  // motor axis, never as a synthetic logical-joint field. Validity is the
+  // per-sample rotor availability; an unavailable rotor publishes no value.
+  struct ParallelRotorField {
+    const char *field;
+    const char *label;
+    const char *unit;
+    const char *quantity;
+  };
+  static constexpr ParallelRotorField kParallelRotorFields[] = {
+      {"position_rad", "rotor position", "rad", "rotor_position"},
+      {"velocity_rad_s", "rotor velocity", "rad_s", "rotor_velocity"},
+      {"current_a", "rotor current", "A", "rotor_current"},
+  };
   for (const telemetry::ParallelBindingMetadata &binding :
        metadata.parallel_bindings) {
     for (const bool logical_side : {false, true}) {
@@ -334,6 +349,30 @@ Json RuntimeSignals(const telemetry::RunMetadata &metadata) {
             signal["binding_control_space"] = binding.control_space;
           }
           signals.push_back(std::move(signal));
+        }
+        if (!logical_side && metadata.backend == "real") {
+          for (const ParallelRotorField &field : kParallelRotorFields) {
+            Json signal;
+            signal["id"] = ParallelSignalId(binding.name, "rotor", names[axis],
+                                            field.field);
+            signal["source"] = "runtime";
+            signal["joint_name"] = names[axis];
+            signal["field"] = field.field;
+            signal["label"] = "Direct motor " + names[axis] + " " + field.label;
+            signal["unit"] = field.unit;
+            signal["quantity"] = field.quantity;
+            signal["value_kind"] = "scalar";
+            signal["validity"] = "parallel_rotor_available";
+            signal["binding"] = binding.name;
+            signal["side"] = "actuator";
+            signal["axis_index"] = axis;
+            signal["detail"] = "rotor";
+            signal["feedback_source"] = "real_measured";
+            if (!binding.control_space.empty()) {
+              signal["binding_control_space"] = binding.control_space;
+            }
+            signals.push_back(std::move(signal));
+          }
         }
       }
     }
@@ -778,6 +817,9 @@ struct ResolvedSignal {
   int parallel_binding{-1};
   int parallel_axis{-1};
   bool parallel_logical_side{false};
+  // Raw rotor diagnostics are an optional direct-motor detail, not one of the
+  // four symmetric axis signals and never a logical-side field.
+  bool parallel_rotor{false};
 };
 
 const Json *FindCatalogSignal(const Json &signals, const std::string &id) {
@@ -831,8 +873,16 @@ bool ResolveRuntimeSignals(const telemetry::RunMetadata &metadata,
         return false;
       }
       resolved.parallel_axis = static_cast<int>(axis);
+      resolved.parallel_rotor =
+          signal->value("detail", std::string()) == "rotor";
       resolved.parallel_logical_side =
+          !resolved.parallel_rotor &&
           signal->value("side", std::string()) == "logical_joint";
+      if (resolved.parallel_rotor &&
+          signal->value("side", std::string()) != "actuator") {
+        *error = "signal " + id + " is not a direct-motor rotor detail";
+        return false;
+      }
       resolved.joint_index = -1;
     } else if (!resolved.joint_name.empty()) {
       const auto found = std::find(metadata.joints.begin(),
@@ -874,6 +924,21 @@ bool ResolveApplicationSignals(const Json &requested,
   return true;
 }
 
+const telemetry::ParallelRotorSample *ParallelRotor(
+    const telemetry::RecordSample &sample, const ResolvedSignal &signal) {
+  if (signal.parallel_binding < 0 || signal.parallel_axis < 0 ||
+      signal.parallel_axis > 1) {
+    return nullptr;
+  }
+  const auto binding = static_cast<std::uint32_t>(signal.parallel_binding);
+  if (binding >= sample.parallel.count ||
+      binding >= telemetry::kMaxParallelBindings) {
+    return nullptr;
+  }
+  return &sample.parallel.bindings[binding]
+              .rotor[static_cast<std::size_t>(signal.parallel_axis)];
+}
+
 const telemetry::ParallelAxisSample *ParallelAxis(
     const telemetry::RecordSample &sample, const ResolvedSignal &signal) {
   if (signal.parallel_binding < 0 || signal.parallel_axis < 0 ||
@@ -896,6 +961,11 @@ const telemetry::ParallelAxisSample *ParallelAxis(
 bool RuntimeSignalValid(const telemetry::RecordSample &sample,
                         const ResolvedSignal &signal) {
   if (signal.parallel_binding >= 0) {
+    if (signal.parallel_rotor) {
+      const telemetry::ParallelRotorSample *rotor =
+          ParallelRotor(sample, signal);
+      return rotor != nullptr && rotor->available;
+    }
     const telemetry::ParallelAxisSample *axis = ParallelAxis(sample, signal);
     if (axis == nullptr) {
       return false;
@@ -933,6 +1003,23 @@ bool RuntimeSignalValue(const telemetry::RecordSample &sample,
                         const ResolvedSignal &signal, double *value) {
   const std::string &field = signal.field;
   if (signal.parallel_binding >= 0) {
+    if (signal.parallel_rotor) {
+      const telemetry::ParallelRotorSample *rotor =
+          ParallelRotor(sample, signal);
+      if (rotor == nullptr || !rotor->available) {
+        return false;
+      }
+      if (field == "position_rad") {
+        *value = rotor->position_rad;
+      } else if (field == "velocity_rad_s") {
+        *value = rotor->velocity_rad_s;
+      } else if (field == "current_a") {
+        *value = rotor->current_a;
+      } else {
+        return false;
+      }
+      return true;
+    }
     const telemetry::ParallelAxisSample *axis = ParallelAxis(sample, signal);
     if (axis == nullptr) {
       return false;

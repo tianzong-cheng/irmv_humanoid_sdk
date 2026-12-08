@@ -55,6 +55,10 @@ PARALLEL_LOGICAL_POSITION = parallel_signal(
 PARALLEL_LOGICAL_VELOCITY = parallel_signal(
     "logical_joint", PARALLEL_LOGICAL_JOINTS[1], "velocity"
 )
+PARALLEL_ROTOR_POSITION = (
+    f"parallel/{_escape_parallel_segment(PARALLEL_BINDING)}/rotor/"
+    f"{_escape_parallel_segment(PARALLEL_ACTUATORS[0])}/position_rad"
+)
 
 
 def runtime_run(root: Path, name: str, boot_id: str = "boot-live") -> Path:
@@ -576,7 +580,10 @@ class LiveStoreTest(unittest.TestCase):
         actuator = PARALLEL_ACTUATOR_POSITION
         logical = PARALLEL_LOGICAL_POSITION
         invalid = PARALLEL_LOGICAL_VELOCITY
-        snapshot = self.store.Snapshot(run_id, [actuator, logical, invalid], 0, 5000)
+        rotor = PARALLEL_ROTOR_POSITION
+        snapshot = self.store.Snapshot(
+            run_id, [actuator, logical, invalid, rotor], 0, 5000
+        )
         self.assertTrue(snapshot["ok"])
         points = {item["signal_id"]: item["points"] for item in snapshot["series"]}
         self.assertEqual(points[actuator][0]["v"], 0.21)
@@ -587,6 +594,9 @@ class LiveStoreTest(unittest.TestCase):
         self.assertEqual(points[logical][0]["source"], "shared_solver_derived")
         self.assertFalse(points[invalid][0]["valid"])
         self.assertIsNone(points[invalid][0]["v"])
+        # Rotor details are committed history only; a live subscription does
+        # not fail and publishes no tail points.
+        self.assertEqual(points[rotor], [])
         identity = snapshot["identity"]
         self.assertEqual(identity["schema_version"], 5)
         self.assertEqual(identity["parallel_bindings"][0]["name"], PARALLEL_BINDING)

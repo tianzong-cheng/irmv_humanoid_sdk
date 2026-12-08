@@ -242,6 +242,63 @@ main {
   font-weight: 550;
   overflow-wrap: anywhere;
 }
+.binding-control {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 450;
+}
+.signal-subgroup {
+  margin: 0 0 var(--space-2);
+  padding-inline: var(--space-2);
+}
+.signal-subgroup h4 {
+  margin: var(--space-1) 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 550;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.signal-axis {
+  border-left: 1px solid var(--border);
+  padding-left: var(--space-2);
+  margin-bottom: var(--space-1);
+}
+.signal-axis-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-inline: var(--space-1);
+}
+.signal-axis-name {
+  font-size: 12px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.axis-source {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 10px;
+}
+.signal-axis .signal {
+  padding-left: var(--space-2);
+}
+.signal-details {
+  margin: var(--space-1) 0 var(--space-2) var(--space-2);
+  font-size: 11px;
+}
+.signal-details summary {
+  color: var(--muted);
+  cursor: pointer;
+  padding: var(--space-1) 0;
+}
+.signal-details .signal {
+  padding-left: var(--space-2);
+}
+.signal-detail {
+  color: var(--muted);
+}
 .signal {
   display: flex;
   align-items: baseline;
@@ -805,6 +862,12 @@ main {
   flex-shrink: 0;
   color: var(--muted);
   font-size: 11px;
+}
+
+.legend-source {
+  flex-shrink: 0;
+  color: var(--accent);
+  font-size: 10px;
 }
 
 .legend-item.missing {

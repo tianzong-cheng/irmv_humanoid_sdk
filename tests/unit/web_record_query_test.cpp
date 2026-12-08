@@ -378,6 +378,11 @@ bool WriteParallelRuntime(const std::filesystem::path &root,
     binding.pair_valid = true;
     binding.motor_stamps_valid = true;
     binding.motor_rx_stamp_us = {sample.stamp_us + 1, sample.stamp_us + 2};
+    // The first motor exposes raw rotor diagnostics; the second does not.
+    // An unavailable rotor must stay absent instead of becoming zeros.
+    binding.rotor[0] = irmv::telemetry::ParallelRotorSample{
+        true, 0.61 + 0.01 * seq, 0.62, 0.63, sample.stamp_us + 3,
+    };
     sample.parallel.count = 1;
     if (!recorder.TryRecord(sample)) {
       std::cerr << "parallel runtime recorder refused a sample\n";
@@ -616,6 +621,14 @@ int main(int argc, char **argv) {
       signal_id("logical_joint", 1, "velocity");
   const std::string logical_torque =
       signal_id("logical_joint", 0, "feedback_torque");
+  const auto rotor_id = [&binding, &parallel_fixture](std::size_t axis,
+                                                      const char *field) {
+    return "parallel/" + EscapeJoint(binding) + "/rotor/" +
+           EscapeJoint(parallel_fixture["actuators"][axis].get<std::string>()) +
+           "/" + field;
+  };
+  const std::string rotor_position = rotor_id(0, "position_rad");
+  const std::string missing_rotor_current = rotor_id(1, "current_a");
   const Json *motor_signal = FindSignal(parallel_context, actuator_position);
   const Json *logical_signal = FindSignal(parallel_context, logical_position);
   const Json *torque_signal = FindSignal(parallel_context, logical_torque);
@@ -632,6 +645,22 @@ int main(int argc, char **argv) {
         parallel_fixture["control_space"]);
   CHECK((*logical_signal)["feedback_source"] ==
         parallel_fixture["sources"]["logical_joints"][0]);
+  const Json *rotor_signal = FindSignal(parallel_context, rotor_position);
+  CHECK(rotor_signal != nullptr);
+  CHECK((*rotor_signal)["detail"] == "rotor");
+  CHECK((*rotor_signal)["side"] == "actuator");
+  CHECK((*rotor_signal)["axis_index"] == 0);
+  CHECK((*rotor_signal)["unit"] == "rad");
+  CHECK((*rotor_signal)["validity"] == "parallel_rotor_available");
+  CHECK((*rotor_signal)["feedback_source"] == "real_measured");
+  CHECK(FindSignal(parallel_context, rotor_id(0, "velocity_rad_s")) != nullptr);
+  CHECK(FindSignal(parallel_context, rotor_id(0, "current_a")) != nullptr);
+  CHECK(FindSignal(parallel_context, missing_rotor_current) != nullptr);
+  // Rotor details are not among the four symmetric axis signals.
+  for (const char *field : {"position", "velocity", "feedback_torque"}) {
+    CHECK(FindSignal(parallel_context, signal_id("actuator", 0, field)) !=
+          nullptr);
+  }
   // The old version-4 run still exposes its ordinary joint signals unchanged.
   CHECK(FindSignal(described["context"],
                    "runtime/" + EscapeJoint(joints.front()) + "/q") != nullptr);
@@ -640,10 +669,11 @@ int main(int argc, char **argv) {
       &query, {{"op", "range"},
                {"run_id", parallel_id},
                {"signal_ids", Json::array({actuator_position, logical_position,
-                                           logical_velocity})},
+                                           logical_velocity, rotor_position,
+                                           missing_rotor_current})},
                {"pixel_width", 100}});
   CHECK(parallel_range["ok"] == true);
-  CHECK(parallel_range["series"].size() == 3);
+  CHECK(parallel_range["series"].size() == 5);
   const Json &motor_points = parallel_range["series"][0]["points"];
   CHECK(!motor_points.empty());
   CHECK(motor_points[0]["v"].get<double>() > 0.21);
@@ -654,6 +684,13 @@ int main(int argc, char **argv) {
     saw_invalid_velocity = saw_invalid_velocity || point["valid"] == false;
   }
   CHECK(saw_invalid_velocity);
+  const Json &rotor_points = parallel_range["series"][3]["points"];
+  CHECK(!rotor_points.empty());
+  CHECK(rotor_points[0]["v"].get<double>() > 0.61);
+  CHECK(rotor_points[0]["v"].get<double>() < 0.65);
+  CHECK(rotor_points[0]["valid"] == true);
+  // Motor B has no rotor diagnostics: no synthetic zero points are published.
+  CHECK(parallel_range["series"][4]["points"].empty());
 
   Json described_app =
       Call(&query, {{"op", "describe"}, {"run_id", application_a_id}});
