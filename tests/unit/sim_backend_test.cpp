@@ -381,6 +381,50 @@ int main() {
           motors[0]);
   }
 
+  // Direct-motor Sim keeps the active joints in motor coordinates but its Bench
+  // pose projects the same tick's logical snapshot, never the motor values.
+  {
+    const AxisPair logical = {0.05, -0.04};
+    const AxisPair motors = {0.20, -0.18};
+    auto config = Config(ParallelControlSpace::DirectMotor, true, true, false);
+    irmv::simulation::SimulationExchange exchange(2);
+    irmv::hardware::SimBackend backend(config, exchange);
+    backend.Initialize();
+    CHECK(!backend.BenchPoseLatest().available);
+    auto frame = Frame(true, true);
+    frame.feedback.q.values[0] = logical[0];
+    frame.feedback.q.values[1] = logical[1];
+    frame.feedback.dq.values[0] = 0.2;
+    frame.feedback.dq.values[1] = -0.3;
+    frame.feedback.tau.values[0] = 0.4;
+    frame.feedback.tau.values[1] = 0.5;
+    frame.actuators.q.values[0] = motors[0];
+    frame.actuators.q.values[1] = motors[1];
+    CHECK(exchange.InstallNativeFeedback(frame));
+    const auto read = backend.Read(1);
+    CHECK(read.joints[0].q == motors[0]);
+    CHECK(read.joints[1].q == motors[1]);
+    const auto pose = backend.BenchPoseLatest();
+    CHECK(pose.available);
+    CHECK(pose.joint_count == 2);
+    CHECK(pose.joint_valid[0]);
+    CHECK(pose.joint_valid[1]);
+    CHECK(pose.measured_q[0] == logical[0]);
+    CHECK(pose.measured_q[1] == logical[1]);
+    // A later read without a usable logical snapshot never falls back to the
+    // previous pose or relabels the motor sample.
+    auto invalid = Frame(true, false);
+    invalid.feedback.valid = false;
+    invalid.identity.control_step = 1;
+    invalid.identity.logical_us = 2001;
+    CHECK(exchange.InstallNativeFeedback(invalid));
+    static_cast<void>(backend.Read(2001));
+    const auto lost = backend.BenchPoseLatest();
+    CHECK(lost.available);
+    CHECK(!lost.joint_valid[0]);
+    CHECK(!lost.joint_valid[1]);
+  }
+
   // A declared conversion loses its current destination sample: nonzero is
   // refused, never reusing the previous step; exact zero stays valid.
   {

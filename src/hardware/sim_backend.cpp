@@ -202,6 +202,7 @@ protocol::FeedbackSnapshot SimBackend::Read(protocol::TimeUs) {
   protocol::FeedbackSnapshot r{};
   r.count = static_cast<std::uint32_t>(config_.joint_count());
   parallel_ = {};
+  bench_pose_ = {};
   if (!open_ || !exchange_.observed_) return r;
   const auto& native = exchange_.native_;
   const auto& f = native.feedback;
@@ -236,6 +237,18 @@ protocol::FeedbackSnapshot SimBackend::Read(protocol::TimeUs) {
 
   const auto& layouts = config_.simulation->parallel_channels;
   parallel_.count = static_cast<std::uint32_t>(bindings.size());
+  // Bench always renders the logical side of the same read, independent of the
+  // active control space and of the bench latch. Bound slots are overwritten
+  // below; independent axes keep their native logical sample.
+  bench_pose_.available = true;
+  bench_pose_.joint_count = r.count;
+  if (native.logical_present) {
+    const std::uint32_t count = std::min(f.q.count, r.count);
+    for (std::uint32_t joint = 0; joint < count; ++joint) {
+      bench_pose_.measured_q[joint] = f.q.values[joint];
+      bench_pose_.joint_valid[joint] = f.valid;
+    }
+  }
   std::array<bool, protocol::kMaxJoints> covered{};
   for (std::size_t index = 0; index < bindings.size(); ++index) {
     const ParallelBindingConfig& binding = bindings[index];
@@ -348,6 +361,14 @@ protocol::FeedbackSnapshot SimBackend::Read(protocol::TimeUs) {
                            : ParallelFeedbackSource::SimulationEngineSolved);
     }
     group.pair_valid = logical_q_valid && actuator_q_valid;
+    // Bench keeps the binding in logical coordinates whichever coordinate is
+    // active. An unavailable logical side stays invalid; the motor sample is
+    // never relabelled as a logical/URDF angle.
+    for (std::size_t side = 0; side < 2; ++side) {
+      const std::size_t slot = binding.active_slots[side];
+      bench_pose_.joint_valid[slot] = logical_q_valid;
+      bench_pose_.measured_q[slot] = logical_q_valid ? logical_q[side] : 0.0;
+    }
 
     const bool use_logical =
         binding.control_space == ParallelControlSpace::LogicalJoint;
@@ -414,6 +435,8 @@ const ParallelFeedbackSnapshot* SimBackend::ParallelFeedbackLatest()
     const noexcept {
   return config_.parallel_bindings.empty() ? nullptr : &parallel_;
 }
+
+BenchPose SimBackend::BenchPoseLatest() const { return bench_pose_; }
 
 BenchStatus SimBackend::BenchEvidence(protocol::TimeUs now_us) const {
   static_cast<void>(now_us);

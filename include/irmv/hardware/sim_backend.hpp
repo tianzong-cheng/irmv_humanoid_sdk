@@ -84,11 +84,13 @@ class SimBackend final : public Backend {
   protocol::TimeUs FeedbackHostStampUs() const noexcept override;
   const ParallelFeedbackSnapshot *ParallelFeedbackLatest()
       const noexcept override;
+  BenchPose BenchPoseLatest() const override;
 
  private:
   const configuration::RuntimeConfig &config_;
   simulation::SimulationExchange &exchange_;
   ParallelFeedbackSnapshot parallel_{};
+  BenchPose bench_pose_{};
   bool open_{false};
   bool bench_latched_{false};
 };
