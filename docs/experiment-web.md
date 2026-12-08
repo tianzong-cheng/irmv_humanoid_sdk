@@ -223,14 +223,15 @@ Sim Bench readiness are simulated evidence about the simulated robot; they are
 never measured hardware or a physical standby claim.
 
 URDF joint names must match the runtime joint layout exactly. For a parallel
-ankle, the active layout may be AB: the view never relabels AB as PR. When the
-runtime supplies the optional complete trio `bench_pose_joints`,
-`bench_pose_measured_q` and `bench_pose_joint_valid`, those SDK-resolved output
-coordinates are used; an incomplete trio, an unknown name or a missing
-measurement makes the view unavailable. Without the trio, the normal runtime
-`joints`/`measured_q` layout is used. For a PR-configured ankle that is already
-the solved output coordinate; an AB layout whose URDF names PR joints remains
-an explicit unresolved-mapping state.
+ankle, the active layout may be direct motor: the view never relabels
+direct-motor values as logical joints. When the runtime supplies the optional
+complete trio `bench_pose_joints`, `bench_pose_measured_q` and
+`bench_pose_joint_valid`, those SDK-resolved logical-joint coordinates are
+used; an incomplete trio, an unknown name or a missing measurement makes the
+view unavailable. Without the trio, the normal runtime `joints`/`measured_q`
+layout is used. For a logical-joint-configured ankle that is already the solved
+output coordinate; a direct-motor layout whose URDF names logical joints
+remains an explicit unresolved-mapping state.
 
 ## Chart interaction
 

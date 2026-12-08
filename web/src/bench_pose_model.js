@@ -318,9 +318,10 @@ export function ComputePose(model, sample, imuMetadata) {
 /**
  * Choose the SDK-resolved pose coordinates when the active layout differs.
  *
- * A coupled ankle may run in AB while the URDF names PR joints. The runtime
- * then publishes paired `bench_pose_*` columns; an incomplete pair is refused,
- * never reinterpreted as the active AB layout. Otherwise use runtime feedback.
+ * A coupled ankle may run direct-motor while the URDF names logical joints.
+ * The runtime then publishes paired `bench_pose_*` columns; an incomplete pair
+ * is refused, never reinterpreted as the active direct-motor layout. Otherwise
+ * use runtime feedback.
  */
 export function SelectPoseMeasurements(snapshot) {
   const sample = snapshot?.sample ?? {};

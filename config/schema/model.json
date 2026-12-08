@@ -183,7 +183,7 @@
           "$comment": "N*m; physical requirement, never exceeded by runtime.safety.torque_limits."
         }
       },
-      "$comment": "For a PR axis the position bounds also define the allowed PR workspace. LoadConfig additionally requires position_min < position_max."
+      "$comment": "For a logical joint the position bounds also define the allowed logical workspace. LoadConfig additionally requires position_min < position_max."
     },
     "vector3": {
       "type": "array",
@@ -220,7 +220,7 @@
         },
         "foot_attachment": {
           "$ref": "#/$defs/vector3",
-          "$comment": "Foot-side rod attachment in the PR frame, metres."
+          "$comment": "Foot-side rod attachment in the logical-joint frame, metres."
         },
         "length": {
           "$ref": "#/$defs/positiveNumber",
@@ -251,7 +251,7 @@
           "items": {
             "$ref": "#/$defs/rod"
           },
-          "$comment": "One rod per physical actuator, in AB order."
+          "$comment": "One rod per physical actuator, in direct-motor order."
         },
         "roll_origin": {
           "$ref": "#/$defs/vector3",

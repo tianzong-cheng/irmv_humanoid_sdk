@@ -180,7 +180,8 @@ may replace the joint-keyed sections for a non-default selection:
       "joint_position_limits": {"left_ankle_motor_a": {"min": -1.5, "max": 1.5}},
       "runtime": {"damping": {"kd": {"left_ankle_motor_a": 0.5,
                                      "left_ankle_motor_b": 0.5}}},
-      "application": {"policy": {"model_path": "motor_policy.onnx"}}
+      "application": {"policy": {"model_path": "motor_policy.onnx",
+                                 "inference_timeout_us": 100000}}
     }
   }
 ]
