@@ -109,8 +109,7 @@ def _preflight_common(args: argparse.Namespace, runner: Runner, source: Path) ->
             _require_clean_source(runner, source)
     if getattr(args, "config_dir", None):
         config_dir = Path(args.config_dir).expanduser().resolve()
-        if not (config_dir / "run.json").is_file():
-            raise LayoutError(f"{config_dir} has no run.json")
+        layout.check_config_dir(config_dir)
     if not _prefix(args).is_absolute():
         raise LayoutError("the install prefix must be absolute")
 
@@ -371,26 +370,27 @@ def _assemble(
 
 def _migrate_config(
     args: argparse.Namespace,
+    source: Path,
     version_dir: Path,
     old_root: Path | None,
 ) -> list[str]:
     config_root = version_dir / "etc/irmv"
     copied: list[str] = []
-    if old_root is not None and old_root.is_dir():
-        copied.extend(layout.copy_operator_files(old_root, version_dir))
+    # Materialize explicit configuration first so it wins over migrated files.
     if getattr(args, "config_dir", None):
         copied.extend(
             layout.copy_config_dir(
-                Path(args.config_dir).expanduser().resolve(), config_root
+                Path(args.config_dir).expanduser().resolve(), version_dir, source
             )
         )
-        copied = sorted(set(copied))
+    if old_root is not None and old_root.is_dir():
+        copied.extend(layout.copy_operator_files(old_root, version_dir))
     if not (config_root / "run.json").is_file():
         raise LayoutError(
             "the new version has no etc/irmv/run.json. Pass --config-dir with "
             "the deployment files, or install over an existing configuration."
         )
-    return copied
+    return sorted(copied)
 
 
 def _manifest(
@@ -603,7 +603,7 @@ def run_real(args: argparse.Namespace) -> int:
         old_root = layout.current_target(prefix)
         if old_root is None and legacy:
             old_root = prefix
-        copied = _migrate_config(args, version_dir, old_root)
+        copied = _migrate_config(args, source, version_dir, old_root)
         _manifest(
             args,
             source,
@@ -702,7 +702,7 @@ def run_sim(args: argparse.Namespace) -> int:
         old_root = layout.current_target(prefix)
         if old_root is None and legacy:
             old_root = prefix
-        copied = _migrate_config(args, version_dir, old_root)
+        copied = _migrate_config(args, source, version_dir, old_root)
         _manifest(
             args,
             source,

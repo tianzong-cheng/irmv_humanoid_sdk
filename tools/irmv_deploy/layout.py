@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 from datetime import datetime, timezone
@@ -220,19 +221,89 @@ def config_hashes(config_root: Path) -> dict[str, str]:
     return hashes
 
 
-def copy_config_dir(source: Path, config_root: Path) -> list[str]:
-    names = ("run.json", "instance.json", "model.json", "simulation.json")
+def _read_config(path: Path) -> dict:
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise LayoutError(f"cannot read {path}: {error}") from error
+    if not isinstance(document, dict):
+        raise LayoutError(f"{path}: expected a JSON object")
+    return document
+
+
+def _policy_reference(run: dict, run_path: Path) -> tuple[dict, Path] | None:
+    application = run.get("application", {})
+    policy = application.get("policy", {}) if isinstance(application, dict) else None
+    if not isinstance(policy, dict):
+        raise LayoutError(f"{run_path}: expected an application.policy object")
+    reference = policy.get("model_path")
+    if reference is None:
+        return None
+    if not isinstance(reference, str) or not reference:
+        raise LayoutError(f"{run_path}: application.policy.model_path must name a file")
+    path = run_path.parent / reference
+    if not path.is_file():
+        raise LayoutError(
+            f"{run_path}: application.policy.model_path points to a missing file: "
+            f"{path.resolve()}; provision the ONNX model before installing"
+        )
+    return policy, path
+
+
+def check_config_dir(config_dir: Path) -> None:
+    run_path = config_dir / "run.json"
+    _policy_reference(_read_config(run_path), run_path)
+
+
+def copy_config_dir(config_dir: Path, version_dir: Path, source: Path) -> list[str]:
+    config_root = version_dir / "etc/irmv"
+    run_path = config_dir / "run.json"
+    run = _read_config(run_path)
+    policy_ref = _policy_reference(run, run_path)
+    rewrites: dict[str, dict] = {}
     copied: list[str] = []
+    if policy_ref is not None:
+        policy, path = policy_ref
+        target = version_dir / "share/irmv/policy" / path.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
+        target.chmod(0o644)  # The Real service runs as a different user.
+        policy["model_path"] = os.path.relpath(target, config_root)
+        rewrites["run.json"] = run
+        copied.append(str(target.relative_to(version_dir)))
+
+    model_path = config_dir / "model.json"
+    if model_path.is_file():
+        model = _read_config(model_path)
+        urdf_ref = model.get("urdf_path")
+        bundled = source / "deps/irmv-humanoid-v3-description/urdf/irmv_v3.urdf"
+        if (
+            isinstance(urdf_ref, str)
+            and (model_path.parent / urdf_ref).resolve() == bundled.resolve()
+        ):
+            target = version_dir / "share/irmv/robot_description/urdf/irmv_v3.urdf"
+            if not target.is_file():
+                raise LayoutError(
+                    f"{model_path}: CMake did not install the robot description at "
+                    f"{target}; initialize the robot-description submodule and rebuild"
+                )
+            model["urdf_path"] = os.path.relpath(target, config_root)
+            rewrites["model.json"] = model
+
+    names = ("run.json", "instance.json", "model.json", "simulation.json")
     for name in names:
-        path = source / name
+        path = config_dir / name
         if not path.is_file():
             continue
         target = config_root / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, target)
-        copied.append(name)
-    if not (config_root / "run.json").is_file():
-        raise LayoutError(f"{source} has no run.json")
+        if name in rewrites:
+            target.write_text(
+                json.dumps(rewrites[name], indent=2) + "\n", encoding="utf-8"
+            )
+        else:
+            shutil.copy2(path, target)
+        copied.append(str(target.relative_to(version_dir)))
     return copied
 
 

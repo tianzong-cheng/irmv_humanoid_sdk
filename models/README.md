@@ -24,5 +24,6 @@ path to the file you actually provision. The model must carry the
 python3 tools/verify_policy.py candidate.onnx models/walk_261012_3k.onnx
 ```
 
-The policy is never installed by CMake. A deployed Real or Sim installation
-provisions the same file separately and points its own run document at it.
+The one-key installer (`tools/install_sdk.py ... --config-dir ...`) copies the
+referenced ONNX to `<prefix>/share/irmv/policy/` and rewrites the installed
+`run.json` to use it. Bare `cmake --install` does not copy the policy.

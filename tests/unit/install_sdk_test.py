@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import shutil
 import sys
 import tempfile
 import unittest
+from argparse import Namespace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -150,6 +153,66 @@ class OperatorFileTest(unittest.TestCase):
             self.assertEqual(
                 (new / "etc/irmv/run.json").read_text(encoding="utf-8"), "real"
             )
+
+
+class ConfigAssetTest(unittest.TestCase):
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.root = Path(workspace.name)
+        self.source = self.root / "source"
+        self.config = self.source / "config/irmv_lower"
+        shutil.copytree(ROOT / "config/irmv_lower", self.config)
+        self.version = self.root / "version"
+        self.urdf = Path("share/irmv/robot_description/urdf/irmv_v3.urdf")
+        self.onnx = self.source / "models/walk_261012_3k.onnx"
+        self.onnx.parent.mkdir()
+        self.args = Namespace(config_dir=self.config)
+
+    def test_installed_references_resolve_without_source_checkout(self):
+        config_files = ("run.json", "model.json")
+        originals = {name: (self.config / name).read_bytes() for name in config_files}
+        self.onnx.write_bytes(b"operator policy")
+        self.onnx.chmod(0o600)
+        (self.version / self.urdf).parent.mkdir(parents=True)
+        (self.version / self.urdf).write_bytes(b"packaged URDF")
+        flows._migrate_config(self.args, self.source, self.version, None)
+
+        for name, original in originals.items():
+            self.assertEqual((self.config / name).read_bytes(), original)
+        shutil.rmtree(self.source)
+        upgraded = self.root / "upgraded"
+        (upgraded / self.urdf).parent.mkdir(parents=True)
+        (upgraded / self.urdf).write_bytes(b"updated packaged URDF")
+        flows._migrate_config(Namespace(), self.source, upgraded, self.version)
+
+        for version, urdf_bytes in (
+            (self.version, b"packaged URDF"),
+            (upgraded, b"updated packaged URDF"),
+        ):
+            with self.subTest(version=version.name):
+                config_root = version / "etc/irmv"
+                run = json.loads((config_root / "run.json").read_bytes())
+                model = json.loads((config_root / "model.json").read_bytes())
+                policy_ref = run["application"]["policy"]["model_path"]
+                policy = (config_root / policy_ref).resolve()
+                urdf = (config_root / model["urdf_path"]).resolve()
+                self.assertEqual(policy, version / "share/irmv/policy" / self.onnx.name)
+                self.assertEqual(policy.read_bytes(), b"operator policy")
+                self.assertEqual(policy.stat().st_mode & 0o777, 0o644)
+                self.assertEqual(urdf, version / self.urdf)
+                self.assertEqual(urdf.read_bytes(), urdf_bytes)
+
+    def test_missing_policy_is_reported_during_preflight(self):
+        with self.assertRaisesRegex(layout.LayoutError, r"walk_261012_3k\.onnx"):
+            layout.check_config_dir(self.config)
+
+    def test_missing_packaged_description_blocks_install(self):
+        self.onnx.write_bytes(b"operator policy")
+        with self.assertRaisesRegex(
+            layout.LayoutError, "did not install the robot description"
+        ):
+            flows._migrate_config(self.args, self.source, self.version, None)
 
 
 class ManifestTest(unittest.TestCase):

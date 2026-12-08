@@ -93,6 +93,15 @@ python3 tools/install_sdk.py real --config-dir /path/to/real-config
 python3 tools/install_sdk.py sim  --config-dir /path/to/sim-config
 ```
 
+For `--config-dir config/irmv_lower`, put the exported ONNX at
+`models/walk_261012_3k.onnx` in the source checkout before running the
+installer. The installer copies the policy into `<prefix>/share/irmv/policy/`
+and updates the installed `run.json` to point there. It also updates the
+installed `model.json` to point to the URDF and meshes that CMake installs
+from the submodule under `<prefix>/share/irmv/robot_description/`.
+The source configuration is unchanged. An update without `--config-dir`
+keeps the installed policy.
+
 The packaging identity is controlled by CMake cache variables:
 `IRMV_SERVICE_USER` and `IRMV_SERVICE_GROUP` default to `irmv-sdk`,
 `IRMV_DEVICE_GROUP` to `irmv-devices`, `IRMV_CAN_USB_ID` to `04d8:0053` and

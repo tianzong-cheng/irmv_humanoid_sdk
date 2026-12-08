@@ -27,11 +27,12 @@ under `urdf/` and the referenced meshes under `meshes/`. An installed
 `../../share/irmv/robot_description/urdf/irmv_v3.urdf`. The source-tree
 `config/irmv_lower/model.json` names the submodule path directly.
 
-The policy ONNX is operator data, never installed and never committed. Put it
-under the git-ignored `models/` directory; `application.policy.model_path`
-resolves relative to the run document that declares it (an absolute path is
-also accepted), so `config/irmv_lower/run.json` names
-`../../models/walk_261012_3k.onnx`.
+The policy ONNX is supplied by the operator, not committed. Put it at
+`models/walk_261012_3k.onnx` before installing `config/irmv_lower`.
+The source `application.policy.model_path` resolves relative to `run.json`
+(an absolute path is also accepted). The [one-key installer](../packaging/README.md#one-key-installer)
+copies the policy and writes the installed `run.json` with a relative path to
+`share/irmv/policy/`. Bare `cmake --install` does not copy the policy.
 
 Configuration identity covers resolved data, not the reference paths.
 

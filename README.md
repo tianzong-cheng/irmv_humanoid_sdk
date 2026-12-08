@@ -77,6 +77,10 @@ not own, and reuses the existing service account and USB ids. Pass
 override them; `--adopt` is required when the prefix is a legacy directory
 rather than a symlink. See [packaging](packaging/README.md#one-key-installer).
 
+To install with `--config-dir config/irmv_lower`, first put the exported
+locomotion policy at `models/walk_261012_3k.onnx` in the source checkout.
+See [local policy models](models/README.md) for verification instructions.
+
 Provision `etc/irmv/run.json` for `sim` or `robot`. It references a
 robot instance, which references a robot model and, for Sim, `simulation.json`.
 Relative paths resolve against the file declaring each reference. The
