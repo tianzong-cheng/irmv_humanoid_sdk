@@ -7,6 +7,10 @@ reader's committed files; the live tail is a temporary, bounded view.
 
 ## Start
 
+For the installed Real deployment, follow [Live Studio on the robot
+host](../packaging/README.md#live-studio). The SDK stays in `irmv-dds`;
+its `--web` flag feeds a separate host service rather than launching Studio.
+
 1. Enable the recorder in the SDK config. The workbench needs the runtime's
    `run_*` directory; the application's `app_run_*` stream is optional:
 

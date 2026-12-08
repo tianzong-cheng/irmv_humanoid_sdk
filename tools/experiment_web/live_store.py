@@ -904,7 +904,9 @@ class LiveStore:
 class LiveReceiver:
     """The service's single datagram consumer."""
 
-    def __init__(self, store: LiveStore, path: Path) -> None:
+    def __init__(
+        self, store: LiveStore, path: Path, *, group_writable: bool = False
+    ) -> None:
         self.store = store
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -914,7 +916,7 @@ class LiveReceiver:
             pass
         self._socket = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         self._socket.bind(str(self.path))
-        os.chmod(self.path, 0o600)
+        os.chmod(self.path, 0o660 if group_writable else 0o600)
         self._closed = False
         self._thread = threading.Thread(
             target=self._run, name="live-receiver", daemon=True

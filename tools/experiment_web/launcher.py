@@ -26,15 +26,21 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="irmv_experiment_web")
     parser.add_argument("--records-root", required=True)
     parser.add_argument("--data-dir", required=True)
-    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--port", type=int, default=None)
     parser.add_argument(
         "--reader", default=None, help="defaults to the reader installed in this prefix"
     )
     parser.add_argument(
         "--assets", default=None, help="defaults to the static workbench of this prefix"
     )
-    parser.add_argument(
+    telemetry = parser.add_mutually_exclusive_group()
+    telemetry.add_argument(
         "--telemetry-socket", default=None, help="defaults to <data-dir>/live.sock"
+    )
+    telemetry.add_argument(
+        "--robot",
+        action="store_true",
+        help="receive Real telemetry on the fixed, group-writable host socket",
     )
     parser.add_argument(
         "--config",
@@ -60,10 +66,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
     socket_path = (
-        Path(options.telemetry_socket)
-        if options.telemetry_socket
-        else Path(options.data_dir) / "live.sock"
+        Path("/run/irmv-telemetry/live.sock")
+        if options.robot
+        else Path(options.telemetry_socket or Path(options.data_dir) / "live.sock")
     )
+    port = options.port if options.port is not None else (8765 if options.robot else 0)
     try:
         bench = resolve_bench_model(Path(options.config)) if options.config else None
     except RunConfigError as error:
@@ -75,11 +82,12 @@ def main(argv: list[str] | None = None) -> int:
             data_dir=Path(options.data_dir),
             reader=reader,
             assets=assets,
-            port=options.port,
+            port=port,
             telemetry_socket=socket_path,
             urdf=bench.urdf if bench else None,
             imu_link=bench.imu_link if bench else None,
             asset_root=bench.asset_root if bench else None,
+            group_writable_telemetry=options.robot,
         )
     except (OSError, ValueError) as error:
         print(f"irmv_experiment_web: {error}", file=sys.stderr)

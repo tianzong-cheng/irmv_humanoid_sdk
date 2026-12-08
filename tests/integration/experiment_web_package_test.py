@@ -148,6 +148,26 @@ def main() -> int:
         records = work / "records"
         make_application_run(records)
         data = work / "data"
+        conflicting_endpoint = subprocess.run(
+            [
+                str(entry),
+                "--records-root",
+                str(records),
+                "--data-dir",
+                str(data),
+                "--robot",
+                "--telemetry-socket",
+                str(work / "override.sock"),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if conflicting_endpoint.returncode != 2 or (
+            "not allowed with argument --robot" not in conflicting_endpoint.stderr
+        ):
+            print("the robot Studio accepted a socket override", file=sys.stderr)
+            return 1
         process = subprocess.Popen(
             [
                 str(entry),

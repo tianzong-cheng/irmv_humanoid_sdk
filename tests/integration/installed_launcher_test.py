@@ -115,13 +115,15 @@ def main() -> int:
         # the launcher next to itself, forward the run options, and return the
         # child's explicit exit code. Controlled executables replace the two
         # processes; no device, DDS peer or source tree is involved.
+        runtime_socket = work / "runtime-socket"
+        application_socket = work / "application-socket"
         runtime_argv = work / "runtime-argv.json"
         application_argv = work / "application-argv.json"
         runtime_stopped = work / "runtime-stopped"
         runtime = bin_dir / "robot_runtime"
         runtime.write_text(
             "#!/usr/bin/env python3\n"
-            "import json, signal, sys, time\n"
+            "import json, os, signal, sys, time\n"
             "from pathlib import Path\n"
             "def stop(signum, _frame):\n"
             f"    Path({str(runtime_stopped)!r}).write_text(str(signum))\n"
@@ -130,6 +132,7 @@ def main() -> int:
             # that stops on BootCompleted must not race the registration.
             "signal.signal(signal.SIGTERM, stop)\n"
             f"Path({str(runtime_argv)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+            f"Path({str(runtime_socket)!r}).write_text(os.getenv('IRMV_WEB_TELEMETRY_SOCKET', ''))\n"
             "print('INFO BootCompleted {event=1}', flush=True)\n"
             "time.sleep(30)\n"
         )
@@ -140,6 +143,7 @@ def main() -> int:
             "import json, os, sys\n"
             "from pathlib import Path\n"
             f"Path({str(application_argv)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+            f"Path({str(application_socket)!r}).write_text(os.getenv('IRMV_WEB_TELEMETRY_SOCKET', ''))\n"
             "os._exit(7)\n"
         )
         application.chmod(0o755)
@@ -269,6 +273,64 @@ def main() -> int:
             f"Path({str(studio_started)!r}).write_text('1')\n"
         )
         studio.chmod(0o755)
+
+        # Exercise the installed Real launch path on builds without vendor
+        # hardware too. Only the configured build capability is overridden;
+        # the actual launcher and its two process boundaries are exercised.
+        (work / "instance.json").write_text(
+            json.dumps(dict(schema_version=1, backend="real")) + "\n"
+        )
+        config.write_text(
+            json.dumps(
+                dict(
+                    robot_instance="instance.json",
+                    telemetry=dict(recorder=dict(enabled=True, directory="records")),
+                )
+            )
+        )
+        for web_args, expected_socket in (
+            (["--web"], "/run/irmv-telemetry/live.sock"),
+            ([], ""),
+        ):
+            real = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "import runpy, sys; sys.argv.pop(0); "
+                    "sys.path.insert(0, sys.argv[1]); sys.argv.pop(1); "
+                    "main = runpy.run_path(sys.argv[0])['main']; "
+                    "main.__globals__['REAL_ENABLED'] = True; sys.exit(main())",
+                    str(entry),
+                    str(bin_dir),
+                    "--config",
+                    str(config),
+                    "--arm-real",
+                    "--stop-all",
+                    "--require-network-namespace",
+                    "/proc/self/ns/net",
+                    *web_args,
+                ],
+                cwd=work,
+                env=dict(environment, IRMV_WEB_TELEMETRY_SOCKET="/wrong.sock"),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if (
+                real.returncode != 7
+                or studio_started.exists()
+                or "http://" in real.stdout + real.stderr
+                or (web_args and "irmv-studio.service" not in real.stdout)
+                or runtime_socket.read_text() != expected_socket
+                or application_socket.read_text() != expected_socket
+            ):
+                print(
+                    f"unexpected Real Studio behavior ({web_args}):\n"
+                    f"{real.stdout}{real.stderr}",
+                    file=sys.stderr,
+                )
+                return 1
+
         sim_launcher_started = work / "sim-launcher-started"
         sim_launcher = bin_dir / "sim_launch.py"
         sim_launcher.write_text(

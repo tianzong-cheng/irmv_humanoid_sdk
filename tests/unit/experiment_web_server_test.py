@@ -24,13 +24,32 @@ import urllib.error
 import urllib.request
 from http.cookiejar import CookieJar
 from pathlib import Path
+from stat import S_IMODE
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(SOURCE_ROOT))
 
 from tools.experiment_web.bridge import BridgePool  # noqa: E402
+from tools.experiment_web.live_store import LiveReceiver, LiveStore  # noqa: E402
 
 READER: Path | None = None
+
+
+class LiveSocketPermissionsTest(unittest.TestCase):
+    def test_robot_receiver_grants_group_access_only_when_requested(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "live.sock"
+            for group_writable, expected_mode in ((False, 0o600), (True, 0o660)):
+                with self.subTest(group_writable=group_writable):
+                    receiver = LiveReceiver(
+                        LiveStore(root), path, group_writable=group_writable
+                    )
+                    try:
+                        self.assertEqual(S_IMODE(path.stat().st_mode), expected_mode)
+                    finally:
+                        receiver.close()
+                    self.assertFalse(path.exists())
 
 
 def runtime_run(
@@ -1119,9 +1138,7 @@ class BenchServerTest(unittest.TestCase):
         (package / "meshes" / "base.stl").write_text(BENCH_STL, encoding="utf-8")
         urdf = package / "urdf" / "robot.urdf"
         urdf.write_text(
-            BENCH_URDF.replace(
-                "meshes/base.stl", "package://irmv_v3/meshes/base.stl"
-            ),
+            BENCH_URDF.replace("meshes/base.stl", "package://irmv_v3/meshes/base.stl"),
             encoding="utf-8",
         )
         self.start(urdf)

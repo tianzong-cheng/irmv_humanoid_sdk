@@ -165,7 +165,7 @@ def main():
     parser.add_argument(
         "--web",
         action="store_true",
-        help="start Studio, print its URL, and open it on a desktop if available",
+        help="enable live Studio telemetry; Real uses the separate host Studio service",
     )
     parser.add_argument(
         "--locomotion-source",
@@ -287,6 +287,14 @@ def main():
                 raise ValueError(
                     "--web requires telemetry.recorder.enabled=true in the run configuration"
                 )
+            if backend == "real":
+                command += ["--web-telemetry-socket", "/run/irmv-telemetry/live.sock"]
+                notice(
+                    "Studio",
+                    "Real telemetry enabled; open Studio on the host "
+                    "(irmv-studio.service), not inside irmv-dds.",
+                )
+                os.execve(command[0], command, environment)
             root = recorder.get("directory")
             if root is None:
                 root = telemetry.get("directory", "logs")

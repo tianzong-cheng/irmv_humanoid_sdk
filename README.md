@@ -97,8 +97,9 @@ See [simulation preparation](docs/simulation.md) or
 /path/to/sim-sdk/bin/irmv-sdk --config /path/to/run.json --domain 3
 ```
 
-Both packages include Studio but start it only with `--web`. The `robot`
-package excludes simulation tooling. Viewer flags and unavailable features
+Both packages include Studio. Sim `--web` starts a local Studio. Real `--web`
+only sends telemetry to the [separate host Studio service](packaging/README.md#live-studio).
+The `robot` package excludes simulation tooling. Viewer flags and unavailable features
 are rejected before starting the SDK. In simulation, `x` leaves the
 application while Ctrl-C requests whole-experiment shutdown. The Real runtime
 requires an explicit `--arm-real`, also accepted by
@@ -116,7 +117,7 @@ through the coordinator's ordered shutdown. A simulation run requires the local
 policy, so the simulation launcher refuses `none` and `external` before
 starting the engine or any child - including for `--check-config`. For live
 Studio, enable `telemetry.recorder.enabled` in the deployment config.
-Studio uses the configured recorder directory and prints its local URL.
+Open the URL printed by Studio itself, not by the Real SDK launcher.
 For the read-only [Bench pose view](docs/experiment-web.md), declare the robot
 description once in the model layer: `urdf_path` (relative to `model.json`) and
 `imu_link`. Studio and the Bench view read that pair; no launch flag selects

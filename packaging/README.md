@@ -250,14 +250,63 @@ Use the launcher's install defaults and the `/var/lib/irmv` working directory
 (the runtime log is written below it), and pass a deployment-specific setting
 explicitly, for example `-E IRMV_LOCK_DIR=/run/lock/irmv`. Ensure a custom lock
 directory is also used by `irmv_maintenance` and is provisioned for `irmv-sdk`. The
-launcher removes an ambient `IRMV_WEB_TELEMETRY_SOCKET` unless `--web` starts
-Studio; `--web` binds a loopback URL inside the namespace, which a browser
-outside the namespace cannot reach. Do not add host networking or publish that
-port to make it work.
+launcher ignores an ambient `IRMV_WEB_TELEMETRY_SOCKET`. To watch live,
+append `--web` to the SDK arguments above and run Studio separately on
+the host as described below. Do not add host networking or publish a
+port from the DDS namespace.
 
 `--stop-all` stops the runtime after the application exits; it is a host
 request, not proof of physical motion. An accepted host write is never proof of
 physical motion.
+
+## Live Studio
+
+Start Studio on the robot host, **outside** `irmv-dds`. For Real,
+`irmv-sdk --web` enables the recorder's live output to
+`/run/irmv-telemetry/live.sock`; it does not start Studio or print an SDK
+loopback URL. Enable `telemetry.recorder.enabled` in the run configuration.
+
+Create the separate Studio user once (use your SDK's primary group in place
+of `irmv-sdk` if customized). Do not add this user to the device group.
+On a fresh machine, provision the SDK working directory and recording root
+before starting Studio (adjust `/var/lib/irmv/logs` for a custom recorder):
+
+```sh
+sudo useradd --system --gid irmv-sdk --no-create-home --shell /usr/sbin/nologin irmv-studio
+sudo install -d -m 0750 -o irmv-sdk -g irmv-sdk /var/lib/irmv /var/lib/irmv/logs
+```
+
+Start the independent Studio service (adjust the prefix, config, and records
+root to match the SDK). Use `telemetry.recorder.directory` for `--records-root`,
+falling back to `telemetry.directory` if the recorder directory is `null`.
+Relative paths are interpreted from `/var/lib/irmv` in both services. The SDK
+group needs traverse/read access to the recordings;
+keep the recorder's standard file modes or grant group read access if the
+deployment uses stricter modes.
+
+```sh
+sudo systemd-run --unit=irmv-studio --collect \
+  --uid=irmv-studio --gid=irmv-sdk \
+  --property=WorkingDirectory=/var/lib/irmv \
+  --property=RuntimeDirectory=irmv-telemetry \
+  --property=RuntimeDirectoryMode=0750 \
+  --property=StateDirectory=irmv-studio \
+  --property=StateDirectoryMode=0700 \
+  --property=UMask=0077 \
+  --property=PrivateDevices=yes \
+  --property=NoNewPrivileges=yes \
+  --property=ProtectSystem=strict \
+  --property=ProtectHome=yes \
+  /opt/irmv/bin/irmv_experiment_web --robot \
+  --config /opt/irmv/etc/irmv/run.json \
+  --records-root /var/lib/irmv/logs --data-dir /var/lib/irmv-studio
+```
+
+Studio reports its URL in `journalctl -u irmv-studio`. Open
+`http://127.0.0.1:8765/` on the robot host. From an operator machine, run
+`ssh -N -L 127.0.0.1:8765:127.0.0.1:8765 <robot-host>` and open the same
+URL there. No DDS traffic is forwarded. Studio can stop or restart
+independently; live updates are best-effort and committed recording continues.
 
 ## Licensing
 

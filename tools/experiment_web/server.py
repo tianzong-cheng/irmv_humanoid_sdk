@@ -77,6 +77,8 @@ class ExperimentWebServer:
         urdf: Path | None = None,
         imu_link: str | None = None,
         asset_root: Path | None = None,
+        *,
+        group_writable_telemetry: bool = False,
     ) -> None:
         self.records_root = Path(records_root)
         self.data_dir = Path(data_dir)
@@ -125,7 +127,9 @@ class ExperimentWebServer:
             if telemetry_socket is not None
             else self.data_dir / "live.sock"
         )
-        self.live_receiver = LiveReceiver(self.live, self.live_socket_path)
+        self.live_receiver = LiveReceiver(
+            self.live, self.live_socket_path, group_writable=group_writable_telemetry
+        )
         self.live_receiver.start()
         self._slots = threading.BoundedSemaphore(_MAX_ACTIVE_REQUESTS)
         self._tokens: deque[str] = deque()
