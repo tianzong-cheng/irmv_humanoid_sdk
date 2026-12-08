@@ -1284,6 +1284,38 @@ set_tests_properties(
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
 )
 
+# The recorder-bound sample composition lives in the runtime loop's translation
+# unit. This focused test drives that exact composition without DDS, a device or
+# a process, covering the bench-pose validity of a paired Sim sample.
+add_executable(
+  runtime_record_test tests/unit/runtime_record_test.cpp src/runtime/runtime_loop.cpp
+)
+target_compile_features(runtime_record_test PRIVATE cxx_std_17)
+target_include_directories(
+  runtime_record_test
+  PRIVATE
+    "${PROJECT_SOURCE_DIR}/include"
+    "${PROJECT_SOURCE_DIR}/tests"
+)
+target_link_libraries(
+  runtime_record_test
+  PRIVATE
+    irmv_runtime
+    irmv_transport
+    irmv_telemetry
+    irmv_build_identity
+    nlohmann_json::nlohmann_json
+    Threads::Threads
+)
+add_test(NAME runtime_record_test COMMAND runtime_record_test)
+set_tests_properties(
+  runtime_record_test
+  PROPERTIES
+    LABELS core
+    TIMEOUT 120
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+)
+
 add_test(
   NAME runtime_cli_test
   COMMAND
@@ -1866,7 +1898,8 @@ target_compile_features(irmv_simulation_drivers PUBLIC cxx_std_17)
 target_include_directories(irmv_simulation_drivers PUBLIC "${PROJECT_SOURCE_DIR}/include")
 target_link_libraries(irmv_simulation_drivers PUBLIC irmv_transport irmv_simulation_endpoint
   irmv_simulation_clock irmv_hardware nlohmann_json::nlohmann_json)
-foreach(target robot_runtime scenario_test real_backend_runtime application)
+foreach(target robot_runtime scenario_test runtime_record_test
+        real_backend_runtime application)
   if(TARGET ${target})
     target_link_libraries(${target} PRIVATE irmv_simulation_drivers)
   endif()

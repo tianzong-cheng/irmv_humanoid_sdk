@@ -614,11 +614,15 @@ telemetry::ParallelFeedbackSource DeclaredSource(
   return telemetry::ParallelFeedbackSource::Unavailable;
 }
 
+}  // namespace
+
 // One coherent snapshot of this tick for the run recorder: the state the
 // runtime published, the target that was in force for it - the same frame the
 // trace records, so the two files describe the same run - the feedback the tick
 // used and the host send path's answer. It is built from values the tick
-// already holds; nothing here reads a device, a clock or a file.
+// already holds; nothing here reads a device, a clock or a file. It stays in
+// the runtime namespace so the record regression can exercise this exact
+// composition without a second production entry point.
 telemetry::RecordSample MakeRecordSample(
     const configuration::RuntimeConfig &config,
     const hardware::Backend &backend, const ExecutionFsm &fsm,
@@ -749,8 +753,13 @@ telemetry::RecordSample MakeRecordSample(
       sample.bench_pose_joint_count = count;
       for (std::uint32_t index = 0; index < count; ++index) {
         sample.bench_pose_measured_q[index] = pose.measured_q[index];
+        // A Sim pairing's Bench columns come from the same read's logical
+        // snapshot; its own validity is the truthful one even when the active
+        // motor slot could not be projected. Real keeps the freshness coupling
+        // to the active feedback the pose is rendered from.
         sample.bench_pose_joint_valid[index] =
-            pose.joint_valid[index] && sample.joint_valid[index];
+            pose.joint_valid[index] &&
+            (config.backend == "sim" || sample.joint_valid[index]);
         if (index < config.joint_names.size()) {
           static_cast<void>(sample.bench_pose_joints[index].Assign(
               config.joint_names[index]));
@@ -790,6 +799,8 @@ telemetry::RecordSample MakeRecordSample(
   }
   return sample;
 }
+
+namespace {
 
 // One session event for the recorder's side channel: the authorization context
 // this tick observes - the runtime instance and session, the producer and epoch
