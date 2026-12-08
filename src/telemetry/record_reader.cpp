@@ -7,6 +7,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
@@ -15,6 +16,20 @@ namespace irmv::telemetry {
 namespace {
 
 using Json = nlohmann::json;
+
+bool SupportedSchemaVersion(std::uint32_t version) noexcept {
+  return version == kRecordSchemaVersion ||
+         version == kRecordSchemaVersionParallelFeedback;
+}
+
+std::string SupportedSchemaVersions() {
+  return std::to_string(kRecordSchemaVersion) + " or " +
+         std::to_string(kRecordSchemaVersionParallelFeedback);
+}
+
+std::uint32_t ParallelBindingCount(const RunMetadata &metadata) noexcept {
+  return static_cast<std::uint32_t>(metadata.parallel_bindings.size());
+}
 
 // A cursor over the raw bytes of one chunk. It never reads past the end: a
 // short file is reported, not read into.
@@ -162,7 +177,8 @@ bool ReadChunkInfo(const std::filesystem::path &path,
   if (schema_version != metadata.schema_version ||
       joint_count != metadata.joint_count ||
       header_crc != ChunkCrc32(bytes.data(), kChunkHeaderCrcOffset) ||
-      payload_length != ChunkPayloadBytes(row_count, joint_count) ||
+      payload_length != ChunkPayloadBytes(row_count, joint_count,
+                                          ParallelBindingCount(metadata)) ||
       static_cast<std::uint64_t>(size) != kChunkHeaderBytes + payload_length) {
     if (error != nullptr) {
       *error = path.filename().string() + " is not a committed chunk";
@@ -267,10 +283,12 @@ bool DecodeChunk(const std::vector<std::uint8_t> &bytes,
   // schema is named and refused rather than reinterpreted: its rows mean
   // something else, and reading them with this layout would silently misalign
   // every field after the header.
-  if (schema_version != metadata.schema_version) {
+  if (!SupportedSchemaVersion(schema_version) ||
+      schema_version != metadata.schema_version) {
     *error = "a chunk declares schema version " +
              std::to_string(schema_version) + ", the run declares " +
-             std::to_string(metadata.schema_version);
+             std::to_string(metadata.schema_version) +
+             " and this build reads " + SupportedSchemaVersions();
     return false;
   }
   // The header's own checksum is verified before any structural field is
@@ -286,7 +304,8 @@ bool DecodeChunk(const std::vector<std::uint8_t> &bytes,
     // A chunk of another layout is not this run's data.
     return false;
   }
-  if (payload_length != ChunkPayloadBytes(row_count, joint_count)) {
+  if (payload_length != ChunkPayloadBytes(row_count, joint_count,
+                                          ParallelBindingCount(metadata))) {
     // A header whose length cannot hold its own rows is corrupt, and reading it
     // would mean trusting a number the chunk's own checksum already vouched for
     // against the layout this schema fixes.
@@ -475,6 +494,81 @@ bool DecodeChunk(const std::vector<std::uint8_t> &bytes,
       }
       if (joint_selected(joint)) {
         decoded[row].joint_valid[joint] = valid != 0;
+      }
+    }
+  }
+  // A version-5 run ends every row with the fixed-width paired-observation
+  // extension. Its width was validated against the header's payload length
+  // before a row was decoded, but the bytes can still end early: a chunk cut
+  // inside the extension leaves no row with a complete extension, so no row is
+  // returned. The run is still named as truncated rather than silently
+  // presenting the version-4 part as if the pair had been observed.
+  const std::uint32_t binding_count = ParallelBindingCount(metadata);
+  if (binding_count != 0) {
+    for (std::uint32_t row = 0; row < row_count; ++row) {
+      std::uint32_t count = 0;
+      if (!cursor.U32(&count) || count > binding_count) {
+        if (count > binding_count) {
+          *corrupt = true;
+          *error = "a row declares more parallel bindings than the run";
+        }
+        rows->clear();
+        return true;
+      }
+      RecordSample &sample = decoded[row];
+      sample.parallel.count = count;
+      for (std::uint32_t binding = 0; binding < binding_count; ++binding) {
+        ParallelBindingSample &group = sample.parallel.bindings[binding];
+        const auto read_axis = [&cursor](ParallelAxisSample *axis) {
+          std::uint8_t position_valid = 0;
+          std::uint8_t velocity_valid = 0;
+          std::uint8_t torque_valid = 0;
+          std::uint32_t source = 0;
+          if (!cursor.U8(&position_valid) || !cursor.Double(&axis->position) ||
+              !cursor.U8(&velocity_valid) || !cursor.Double(&axis->velocity) ||
+              !cursor.U8(&torque_valid) ||
+              !cursor.Double(&axis->feedback_torque) || !cursor.U32(&source)) {
+            return false;
+          }
+          axis->position_valid = position_valid != 0;
+          axis->velocity_valid = velocity_valid != 0;
+          axis->feedback_torque_valid = torque_valid != 0;
+          axis->source = static_cast<ParallelFeedbackSource>(source);
+          return true;
+        };
+        bool ok = true;
+        for (ParallelAxisSample &axis : group.actuators) {
+          ok = ok && read_axis(&axis);
+        }
+        for (ParallelAxisSample &axis : group.logical_joints) {
+          ok = ok && read_axis(&axis);
+        }
+        std::uint8_t pair_valid = 0;
+        std::uint8_t stamps_valid = 0;
+        if (ok) {
+          ok = cursor.U8(&pair_valid) && cursor.U8(&stamps_valid) &&
+               cursor.U64(&group.motor_rx_stamp_us[0]) &&
+               cursor.U64(&group.motor_rx_stamp_us[1]) &&
+               cursor.U64(&group.motor_skew_us);
+        }
+        for (ParallelRotorSample &rotor : group.rotor) {
+          std::uint8_t available = 0;
+          if (!ok || !cursor.U8(&available) ||
+              !cursor.Double(&rotor.position_rad) ||
+              !cursor.Double(&rotor.velocity_rad_s) ||
+              !cursor.Double(&rotor.current_a) ||
+              !cursor.U64(&rotor.rx_stamp_us)) {
+            ok = false;
+            continue;
+          }
+          rotor.available = available != 0;
+        }
+        if (!ok) {
+          rows->clear();
+          return true;
+        }
+        group.pair_valid = pair_valid != 0;
+        group.motor_stamps_valid = stamps_valid != 0;
       }
     }
   }
@@ -671,20 +765,37 @@ bool RecordReader::Open(const std::filesystem::path &run_directory,
     *error = "the run has no readable " + std::string(kRecordMetadataFile);
     return false;
   }
-  if (!metadata.contains("schema_version") ||
-      metadata["schema_version"] != kRecordSchemaVersion) {
+  std::uint64_t declared_version = 0;
+  bool version_ok = metadata.contains("schema_version");
+  if (version_ok && metadata["schema_version"].is_number_unsigned()) {
+    declared_version = metadata["schema_version"].get<std::uint64_t>();
+  } else if (version_ok && metadata["schema_version"].is_number_integer()) {
+    const std::int64_t signed_version =
+        metadata["schema_version"].get<std::int64_t>();
+    version_ok = signed_version >= 0;
+    declared_version = static_cast<std::uint64_t>(signed_version);
+  } else {
+    version_ok = false;
+  }
+  // The declared version is compared at its full width before it is narrowed:
+  // 4294967300 is not version 4 and must not become it.
+  if (!version_ok ||
+      declared_version > std::numeric_limits<std::uint32_t>::max() ||
+      !SupportedSchemaVersion(static_cast<std::uint32_t>(declared_version))) {
     // An unknown version is refused rather than reinterpreted: the bytes of
-    // another schema mean something else. The version this build can read is
+    // another schema mean something else. The versions this build can read are
     // named, and so is the one the run declared, so an operator sees which side
     // has to move.
     *error =
         "the run declares schema version " +
         (metadata.contains("schema_version") ? metadata["schema_version"].dump()
                                              : std::string("null")) +
-        "; this build implements " + std::to_string(kRecordSchemaVersion);
+        "; this build reads " + SupportedSchemaVersions();
     return false;
   }
-  opened.metadata_.schema_version = kRecordSchemaVersion;
+  const std::uint32_t schema_version =
+      static_cast<std::uint32_t>(declared_version);
+  opened.metadata_.schema_version = schema_version;
   if (metadata.contains("clock")) {
     if (!DecodeRecordClock(metadata["clock"].dump(), &opened.metadata_.clock)) {
       *error = "invalid record clock identity";
@@ -720,18 +831,94 @@ bool RecordReader::Open(const std::filesystem::path &run_directory,
   if (metadata.contains("imu") && metadata["imu"].is_object()) {
     opened.metadata_.imu_json = metadata["imu"].dump();
   }
+  // The binding declaration fixes the group order and the extension width of
+  // every chunk. Version 5 requires it; version 4 must not carry it, because a
+  // run with bindings is exactly the run that writes the extension.
+  const bool has_bindings = metadata.contains("parallel_bindings");
+  if (schema_version == kRecordSchemaVersionParallelFeedback) {
+    if (!has_bindings || !metadata["parallel_bindings"].is_array() ||
+        metadata["parallel_bindings"].empty() ||
+        metadata["parallel_bindings"].size() > kMaxParallelBindings) {
+      *error =
+          "the version-5 run declares no usable parallel_bindings; a binding "
+          "run must declare 1.." +
+          std::to_string(kMaxParallelBindings) + " bindings";
+      return false;
+    }
+    const auto read_names = [](const Json &entry, const char *key,
+                               std::array<std::string, 2> *out) {
+      if (!entry.contains(key) || !entry[key].is_array() ||
+          entry[key].size() != 2) {
+        return false;
+      }
+      for (std::size_t axis = 0; axis < 2; ++axis) {
+        if (!entry[key][axis].is_string() ||
+            entry[key][axis].get<std::string>().empty()) {
+          return false;
+        }
+        (*out)[axis] = entry[key][axis].get<std::string>();
+      }
+      return true;
+    };
+    for (const Json &entry : metadata["parallel_bindings"]) {
+      if (!entry.is_object()) {
+        *error = "a parallel binding declaration is not an object";
+        return false;
+      }
+      ParallelBindingMetadata binding;
+      binding.name = entry.value("name", std::string());
+      if (binding.name.empty() ||
+          !read_names(entry, "actuators", &binding.actuator_names) ||
+          !read_names(entry, "logical_joints", &binding.logical_joint_names)) {
+        *error =
+            "a parallel binding must name itself and both ordered axis pairs";
+        return false;
+      }
+      binding.control_space = entry.value("control_space", std::string());
+      if (binding.control_space != "direct_motor" &&
+          binding.control_space != "logical_joint") {
+        *error = "a parallel binding declares an unknown control_space";
+        return false;
+      }
+      if (entry.contains("sources")) {
+        if (!entry["sources"].is_object()) {
+          *error = "a parallel binding sources declaration is not an object";
+          return false;
+        }
+        const Json &sources = entry["sources"];
+        if (sources.contains("actuators") &&
+            !read_names(sources, "actuators", &binding.actuator_sources)) {
+          *error = "a parallel binding actuator sources are not two names";
+          return false;
+        }
+        if (sources.contains("logical_joints") &&
+            !read_names(sources, "logical_joints",
+                        &binding.logical_joint_sources)) {
+          *error = "a parallel binding logical-joint sources are not two names";
+          return false;
+        }
+      }
+      opened.metadata_.parallel_bindings.push_back(std::move(binding));
+    }
+  } else if (has_bindings && metadata["parallel_bindings"].is_array() &&
+             !metadata["parallel_bindings"].empty()) {
+    *error =
+        "the version-4 run declares parallel_bindings; only a version-5 run "
+        "carries the paired observation";
+    return false;
+  }
 
   Json index;
   const bool have_index =
       ReadJson(run_directory / std::string(kRecordIndexFile), &index) &&
       index.is_object();
   if (have_index) {
-    if (index.value("schema_version", 0U) != kRecordSchemaVersion) {
+    if (index.value("schema_version", 0U) != schema_version) {
       *error =
           "the run index declares schema version " +
           (index.contains("schema_version") ? index["schema_version"].dump()
                                             : std::string("null")) +
-          "; this build implements " + std::to_string(kRecordSchemaVersion);
+          ", the run declares " + std::to_string(schema_version);
       return false;
     }
     opened.complete_ = index.value("complete", false);
@@ -844,8 +1031,7 @@ bool RecordReader::Open(const std::filesystem::path &run_directory,
         continue;
       }
       RecordSessionEvent event;
-      event.schema_version =
-          entry.value("schema_version", kRecordSchemaVersion);
+      event.schema_version = entry.value("schema_version", schema_version);
       IdFromHex(entry.value("runtime_id", std::string()), &event.runtime_id);
       IdFromHex(entry.value("session_id", std::string()), &event.session_id);
       IdFromHex(entry.value("producer_id", std::string()), &event.producer_id);

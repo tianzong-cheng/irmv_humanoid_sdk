@@ -308,6 +308,11 @@ struct Recorder::Impl {
   std::unique_ptr<FaultWriter> fault_writer;
   std::uint32_t joint_count{0};
   bool have_joint_count{false};
+  // The on-disk version this run writes: 4 for an ordinary run, 5 for a run
+  // that declares parallel bindings. The extension width is fixed by the
+  // metadata, never discovered from a sample.
+  std::uint32_t schema_version{kRecordSchemaVersion};
+  std::uint32_t parallel_binding_count{0};
   std::uint64_t write_failure_count{0};
   std::uint64_t fault_write_failure_count{0};
   FaultLossSpan fault_write_loss_open{};
@@ -327,6 +332,49 @@ bool Recorder::Impl::Prepare(const RecorderConfig &recorder_config,
   config = recorder_config;
   live_options = std::move(live_options_in);
   metadata = std::move(meta_json);
+  // One run has one layout. The version and the binding count decide the chunk
+  // extension's width, so they are read once here and every chunk and index of
+  // the run carries them; a reader can then reject a chunk of another width
+  // instead of reinterpreting its bytes.
+  {
+    const Json document = Json::parse(metadata, nullptr, false);
+    if (document.is_discarded() || !document.is_object()) {
+      *error = "the recorder metadata is not a JSON object";
+      return false;
+    }
+    const std::uint32_t declared =
+        document.value("schema_version", kRecordSchemaVersion);
+    if (declared != kRecordSchemaVersion &&
+        declared != kRecordSchemaVersionParallelFeedback) {
+      *error = "the recorder metadata declares unsupported schema version " +
+               std::to_string(declared) + "; this build writes " +
+               std::to_string(kRecordSchemaVersion) + " or " +
+               std::to_string(kRecordSchemaVersionParallelFeedback);
+      return false;
+    }
+    std::size_t bindings = 0;
+    if (document.contains("parallel_bindings")) {
+      if (!document["parallel_bindings"].is_array()) {
+        *error = "the recorder metadata parallel_bindings is not an array";
+        return false;
+      }
+      bindings = document["parallel_bindings"].size();
+    }
+    if (declared == kRecordSchemaVersion && bindings != 0) {
+      *error =
+          "a version-4 run cannot declare parallel_bindings; the extension "
+          "requires schema version 5";
+      return false;
+    }
+    if (declared == kRecordSchemaVersionParallelFeedback &&
+        (bindings == 0 || bindings > kMaxParallelBindings)) {
+      *error = "a version-5 run must declare 1.." +
+               std::to_string(kMaxParallelBindings) + " parallel_bindings";
+      return false;
+    }
+    schema_version = declared;
+    parallel_binding_count = static_cast<std::uint32_t>(bindings);
+  }
   if (config.queue_capacity == 0 ||
       config.queue_capacity > kRecordQueueCapacity) {
     *error = "the recorder queue capacity must be 1.." +
@@ -433,7 +481,7 @@ void Recorder::Impl::WriteChunk() {
   // reader then tells a chunk whose bytes were corrupted from one that was cut
   // short without trusting either.
   std::vector<std::uint8_t> payload;
-  payload.reserve(ChunkPayloadBytes(rows, joint_count));
+  payload.reserve(ChunkPayloadBytes(rows, joint_count, parallel_binding_count));
 
   for (const RecordSample &sample : buffer) {
     AppendU64(&payload, sample.stamp_us);
@@ -521,6 +569,57 @@ void Recorder::Impl::WriteChunk() {
       AppendU8(&payload, sample.joint_valid[joint] ? 1U : 0U);
     }
   }
+  // A version-5 run carries the paired observation of every binding as one
+  // fixed-width, row-major extension after the version-4 payload. Its width is
+  // fixed by the run's metadata, so the header's payload length and checksum
+  // validate it together with the rest of the row. A version-4 run writes no
+  // extension at all.
+  if (parallel_binding_count != 0) {
+    for (const RecordSample &sample : buffer) {
+      const std::uint32_t count =
+          std::min(sample.parallel.count, parallel_binding_count);
+      AppendU32(&payload, count);
+      for (std::uint32_t binding = 0; binding < count; ++binding) {
+        const ParallelBindingSample &group = sample.parallel.bindings[binding];
+        const auto append_axis = [&payload](const ParallelAxisSample &axis) {
+          AppendU8(&payload, axis.position_valid ? 1U : 0U);
+          AppendDouble(&payload, axis.position);
+          AppendU8(&payload, axis.velocity_valid ? 1U : 0U);
+          AppendDouble(&payload, axis.velocity);
+          AppendU8(&payload, axis.feedback_torque_valid ? 1U : 0U);
+          AppendDouble(&payload, axis.feedback_torque);
+          AppendU32(&payload, static_cast<std::uint32_t>(axis.source));
+        };
+        for (const ParallelAxisSample &axis : group.actuators) {
+          append_axis(axis);
+        }
+        for (const ParallelAxisSample &axis : group.logical_joints) {
+          append_axis(axis);
+        }
+        AppendU8(&payload, group.pair_valid ? 1U : 0U);
+        AppendU8(&payload, group.motor_stamps_valid ? 1U : 0U);
+        for (const protocol::TimeUs stamp : group.motor_rx_stamp_us) {
+          AppendU64(&payload, stamp);
+        }
+        AppendU64(&payload, group.motor_skew_us);
+        for (const ParallelRotorSample &rotor : group.rotor) {
+          AppendU8(&payload, rotor.available ? 1U : 0U);
+          AppendDouble(&payload, rotor.position_rad);
+          AppendDouble(&payload, rotor.velocity_rad_s);
+          AppendDouble(&payload, rotor.current_a);
+          AppendU64(&payload, rotor.rx_stamp_us);
+        }
+      }
+      // A short snapshot writes the declared width: the missing bindings are
+      // explicit empty groups rather than a row of another length.
+      for (std::uint32_t binding = count; binding < parallel_binding_count;
+           ++binding) {
+        for (std::size_t byte = 0; byte < kParallelBindingSampleBytes; ++byte) {
+          AppendU8(&payload, 0U);
+        }
+      }
+    }
+  }
 
   // The header is assembled after the payload it describes, so its length and
   // checksum fields hold real values rather than being patched in afterwards.
@@ -531,7 +630,7 @@ void Recorder::Impl::WriteChunk() {
   chunk.reserve(kChunkHeaderBytes + payload.size());
   AppendBytes(&chunk, reinterpret_cast<const std::uint8_t *>(kChunkMagic),
               sizeof(kChunkMagic));
-  AppendU32(&chunk, kRecordSchemaVersion);
+  AppendU32(&chunk, schema_version);
   AppendU32(&chunk, joint_count);
   AppendU32(&chunk, rows);
   AppendU32(&chunk, static_cast<std::uint32_t>(payload.size()));
@@ -623,6 +722,16 @@ std::size_t Recorder::Impl::DrainInto() {
     if (sample.joint_count != joint_count) {
       // A run describes one layout: a sample of another joint count is not the
       // same run and is refused rather than silently truncated.
+      continue;
+    }
+    if (parallel_binding_count != 0 &&
+        sample.parallel.count != parallel_binding_count) {
+      // The extension's width is the run's declaration. A sample of another
+      // binding count would make later rows of the chunk ambiguous.
+      continue;
+    }
+    if (parallel_binding_count == 0 && sample.parallel.count != 0) {
+      // A version-4 run has no extension; a paired sample is not its row.
       continue;
     }
     buffer.push_back(sample);
@@ -898,7 +1007,7 @@ void Recorder::Impl::Run() {
 bool Recorder::Impl::WriteIndex(const std::vector<RecordGap> &gaps,
                                 bool complete) const {
   Json index;
-  index["schema_version"] = kRecordSchemaVersion;
+  index["schema_version"] = schema_version;
   index["complete"] = complete;
   index["joint_count"] = joint_count;
   index["rows_recorded"] = 0;

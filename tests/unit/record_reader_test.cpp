@@ -228,6 +228,117 @@ std::string ReaderMetadata(std::uint32_t joint_count) {
          R"(],"units":{"position":"rad"}})";
 }
 
+std::string ParallelReaderMetadata() {
+  nlohmann::json metadata;
+  metadata["schema_version"] =
+      irmv::telemetry::kRecordSchemaVersionParallelFeedback;
+  metadata["config_id"] = "cfg";
+  metadata["layout_id"] = "lay";
+  metadata["backend"] = "real";
+  metadata["control_hz"] = 500.0;
+  metadata["sample_hz"] = 100;
+  metadata["joint_count"] = 2;
+  metadata["joints"] = {"motor_a", "motor_b"};
+  metadata["parallel_bindings"] = {{
+      {"name", "ankle"},
+      {"actuators", {"motor_a", "motor_b"}},
+      {"logical_joints", {"ankle_roll", "ankle_pitch"}},
+      {"control_space", "logical_joint"},
+      {"sources",
+       {{"actuators", {"real_measured", "real_measured"}},
+        {"logical_joints",
+         {"shared_solver_derived", "shared_solver_derived"}}}},
+  }};
+  return metadata.dump();
+}
+
+RecordSample MakeParallelSample(Sequence state_seq) {
+  RecordSample sample;
+  sample.schema_version = irmv::telemetry::kRecordSchemaVersionParallelFeedback;
+  sample.stamp_us = 1000 + state_seq * kStampStepUs;
+  sample.state_seq = state_seq;
+  sample.execution_state = ExecutionState::Tracking;
+  sample.output_action = OutputAction::Tracking;
+  sample.healthy = true;
+  sample.command_present = true;
+  sample.feedback_valid = true;
+  sample.output_valid = true;
+  sample.joint_count = 2;
+  sample.q[0] = 0.1 + 0.001 * state_seq;
+  sample.joint_valid[0] = true;
+  irmv::telemetry::ParallelBindingSample &binding = sample.parallel.bindings[0];
+  binding.actuators[0] = {
+      true,
+      0.11 + 0.01 * state_seq,
+      true,
+      0.12,
+      true,
+      0.13,
+      irmv::telemetry::ParallelFeedbackSource::RealMeasured};
+  binding.actuators[1] = {
+      true,
+      -0.21,
+      true,
+      0.0,
+      false,
+      0.0,
+      irmv::telemetry::ParallelFeedbackSource::RealMeasured};
+  binding.logical_joints[0] = {
+      true,
+      0.31,
+      true,
+      0.32,
+      true,
+      0.33,
+      irmv::telemetry::ParallelFeedbackSource::SharedSolverDerived};
+  binding.logical_joints[1] = {
+      false,
+      0.0,
+      false,
+      0.0,
+      true,
+      -0.43,
+      irmv::telemetry::ParallelFeedbackSource::SharedSolverDerived};
+  binding.pair_valid = true;
+  binding.motor_stamps_valid = true;
+  binding.motor_rx_stamp_us = {sample.stamp_us + 1, sample.stamp_us + 2};
+  binding.motor_skew_us = 2;
+  binding.rotor[0] = {true, 0.51, 0.52, 0.53, sample.stamp_us + 3};
+  binding.rotor[1] = {false, 0.0, 0.0, 0.0, 0};
+  sample.parallel.count = 1;
+  return sample;
+}
+
+bool WriteParallelRun(const std::filesystem::path &directory,
+                      std::vector<RecordSample> *written,
+                      std::filesystem::path *run_directory) {
+  Recorder recorder;
+  RecorderConfig config;
+  config.enabled = true;
+  config.sample_hz = 100;
+  config.stride = 1;
+  config.directory = directory;
+  std::string error;
+  if (!recorder.Start(config, ParallelReaderMetadata(), &error)) {
+    std::cerr << "parallel recorder start failed: " << error << '\n';
+    return false;
+  }
+  for (Sequence seq = 1; seq <= 3; ++seq) {
+    const RecordSample sample = MakeParallelSample(seq);
+    if (!recorder.TryRecord(sample)) {
+      return false;
+    }
+    if (written != nullptr) {
+      written->push_back(sample);
+    }
+  }
+  const bool stopped = recorder.Stop();
+  if (stopped && run_directory != nullptr) {
+    *run_directory = recorder.run_directory();
+  }
+  return stopped;
+}
+
 // Starts a recorder whose metadata a reader can open and whose samples are the
 // four-joint run this file reads.
 bool StartReaderRecorder(Recorder *recorder,
@@ -631,6 +742,32 @@ int UnknownVersion() {
   std::string error;
   CHECK(!RecordReader::Open(run, &reader, &error));
   CHECK(error.find("7") != std::string::npos);
+  std::filesystem::remove_all(directory);
+  return 0;
+}
+
+// A version wider than 32 bits is refused exactly, not narrowed to its low
+// 32 bits first: 4294967300 must never be accepted as version 4.
+int UnknownWideVersion() {
+  const std::filesystem::path directory = MakeDirectory();
+  std::filesystem::path run;
+  CHECK(WriteRun(directory, 1, 0, 0, nullptr, &run));
+  nlohmann::json metadata;
+  {
+    std::ifstream input(run / "meta.json");
+    CHECK(input.good());
+    input >> metadata;
+  }
+  metadata["schema_version"] = 4294967300ULL;
+  {
+    std::ofstream output(run / "meta.json", std::ios::trunc);
+    CHECK(output.good());
+    output << metadata.dump();
+  }
+  RecordReader reader;
+  std::string error;
+  CHECK(!RecordReader::Open(run, &reader, &error));
+  CHECK(error.find("4294967300") != std::string::npos);
   std::filesystem::remove_all(directory);
   return 0;
 }
@@ -1280,6 +1417,89 @@ int SimulationInterruptedTail() {
   return 0;
 }
 
+// A version-5 run reads both sides of every binding with independent
+// per-field validity, and the binding order is the metadata's order.
+int ParallelRunRead() {
+  const std::filesystem::path directory = MakeDirectory();
+  std::vector<RecordSample> written;
+  std::filesystem::path run;
+  CHECK(WriteParallelRun(directory, &written, &run));
+  CHECK(written.size() == 3);
+  RecordReader reader;
+  std::string error;
+  CHECK(RecordReader::Open(run, &reader, &error));
+  CHECK(reader.metadata().schema_version ==
+        irmv::telemetry::kRecordSchemaVersionParallelFeedback);
+  CHECK(reader.metadata().parallel_bindings.size() == 1);
+  CHECK(reader.metadata().parallel_bindings[0].name == "ankle");
+  CHECK(reader.metadata().parallel_bindings[0].logical_joint_names[0] ==
+        "ankle_roll");
+  RecordRange range;
+  CHECK(reader.ReadRange(0, ~0ULL, &range));
+  CHECK(range.ok);
+  CHECK(!range.truncated);
+  CHECK(!range.corrupt);
+  CHECK(range.samples.size() == written.size());
+  for (std::size_t index = 0; index < written.size(); ++index) {
+    CHECK(range.samples[index] == written[index]);
+    const irmv::telemetry::ParallelBindingSample &binding =
+        range.samples[index].parallel.bindings[0];
+    CHECK(binding.actuators[0].position_valid);
+    CHECK(binding.actuators[1].position_valid);
+    CHECK(!binding.actuators[1].feedback_torque_valid);
+    CHECK(!binding.logical_joints[1].position_valid);
+    CHECK(binding.logical_joints[1].feedback_torque_valid);
+    CHECK(binding.logical_joints[1].feedback_torque == -0.43);
+    CHECK(binding.rotor[0].available);
+    CHECK(!binding.rotor[1].available);
+  }
+  std::filesystem::remove_all(directory);
+  return 0;
+}
+
+// A chunk cut inside the version-5 extension is a truncation and yields no
+// row: the version-4 part is not presented as if the pair was observed.
+int ParallelExtensionCut() {
+  const std::filesystem::path directory = MakeDirectory();
+  std::filesystem::path run;
+  CHECK(WriteParallelRun(directory, nullptr, &run));
+  RecordReader reader;
+  std::string error;
+  CHECK(RecordReader::Open(run, &reader, &error));
+  const std::filesystem::path chunk = run / reader.chunks().front().file;
+  CHECK(std::filesystem::file_size(chunk) >
+        kChunkHeaderBytes + irmv::telemetry::ChunkPayloadBytes(3, 2, 0));
+  std::filesystem::resize_file(chunk, std::filesystem::file_size(chunk) - 1);
+  RecordRange range;
+  CHECK(reader.ReadRange(0, ~0ULL, &range));
+  CHECK(range.ok);
+  CHECK(range.truncated);
+  CHECK(!range.corrupt);
+  CHECK(range.samples.empty());
+  std::filesystem::remove_all(directory);
+  return 0;
+}
+
+// A version-5 run whose metadata was rewritten to version 4 while still
+// declaring bindings is refused as a whole-run mismatch, before a chunk is
+// interpreted with the wrong width.
+int ParallelVersionMismatch() {
+  const std::filesystem::path directory = MakeDirectory();
+  std::filesystem::path run;
+  CHECK(WriteParallelRun(directory, nullptr, &run));
+  std::ofstream file(run / "meta.json", std::ios::trunc);
+  CHECK(file.good());
+  file
+      << R"({"schema_version":4,"joint_count":2,"joints":["a","b"],"parallel_bindings":[{"name":"ankle","actuators":["a","b"],"logical_joints":["c","d"],"control_space":"logical_joint"}]})";
+  file.close();
+  RecordReader reader;
+  std::string error;
+  CHECK(!RecordReader::Open(run, &reader, &error));
+  CHECK(error.find("parallel_bindings") != std::string::npos);
+  std::filesystem::remove_all(directory);
+  return 0;
+}
+
 int main() {
   int failures = 0;
   failures += FullRead();
@@ -1293,8 +1513,12 @@ int main() {
   failures += CorruptLength();
   failures += IntactRunUnchanged();
   failures += UnknownVersion();
+  failures += UnknownWideVersion();
   failures += SchemaThreeRun();
   failures += SchemaThreeChunk();
+  failures += ParallelRunRead();
+  failures += ParallelExtensionCut();
+  failures += ParallelVersionMismatch();
   failures += ZeroRowRun();
   failures += MaximumJoints();
   failures += NaNAndInvalidJointKeepOriginalValues();

@@ -27,6 +27,7 @@
 #include <thread>
 #include <vector>
 
+#include "irmv/telemetry/live_telemetry.hpp"
 #include "irmv/telemetry/record.hpp"
 #include "irmv/telemetry/record_reader.hpp"
 #include "support/check.hpp"
@@ -344,6 +345,107 @@ void PauseAfterDecrement() {
   pause->entered = true;
   pause->cv.notify_all();
   pause->cv.wait(lock, [pause] { return pause->released; });
+}
+
+std::string ParallelMetadata() {
+  nlohmann::json metadata;
+  metadata["schema_version"] =
+      irmv::telemetry::kRecordSchemaVersionParallelFeedback;
+  metadata["config_id"] = "cfg";
+  metadata["layout_id"] = "lay";
+  metadata["backend"] = "real";
+  metadata["control_hz"] = 500.0;
+  metadata["sample_hz"] = 100;
+  metadata["joint_count"] = 2;
+  metadata["joints"] = {"motor_a", "motor_b"};
+  metadata["parallel_bindings"] = {{
+      {"name", "ankle"},
+      {"actuators", {"motor_a", "motor_b"}},
+      {"logical_joints", {"ankle_roll", "ankle_pitch"}},
+      {"control_space", "logical_joint"},
+      {"sources",
+       {{"actuators", {"real_measured", "real_measured"}},
+        {"logical_joints",
+         {"shared_solver_derived", "shared_solver_derived"}}}},
+  }};
+  return metadata.dump();
+}
+
+RecordSample MakeParallelSample(Sequence state_seq) {
+  RecordSample sample;
+  sample.schema_version = irmv::telemetry::kRecordSchemaVersionParallelFeedback;
+  sample.stamp_us = 1000 + state_seq * 10000;
+  sample.state_seq = state_seq;
+  sample.execution_state = ExecutionState::Tracking;
+  sample.output_action = OutputAction::Tracking;
+  sample.healthy = true;
+  sample.command_present = true;
+  sample.feedback_valid = true;
+  sample.output_valid = true;
+  sample.joint_count = 2;
+  sample.q[0] = 0.1 + 0.001 * state_seq;
+  sample.q[1] = -0.2;
+  sample.measured_q[0] = 0.3;
+  sample.measured_q[1] = 0.4;
+  sample.joint_valid[0] = true;
+  sample.joint_valid[1] = true;
+  irmv::telemetry::ParallelBindingSample &binding = sample.parallel.bindings[0];
+  // Four distinct axes with independently missing fields: a decoder that
+  // shifted one side into another cannot agree with these values.
+  binding.actuators[0] = {
+      true,
+      0.11 + 0.01 * state_seq,
+      true,
+      0.12,
+      true,
+      0.13,
+      irmv::telemetry::ParallelFeedbackSource::RealMeasured};
+  binding.actuators[1] = {
+      true,
+      -0.21,
+      false,
+      0.0,
+      true,
+      -0.23,
+      irmv::telemetry::ParallelFeedbackSource::RealMeasured};
+  binding.logical_joints[0] = {
+      true,
+      0.31,
+      true,
+      0.32,
+      true,
+      0.33,
+      irmv::telemetry::ParallelFeedbackSource::SharedSolverDerived};
+  binding.logical_joints[1] = {
+      false,
+      0.0,
+      true,
+      -0.42,
+      false,
+      0.0,
+      irmv::telemetry::ParallelFeedbackSource::Unavailable};
+  binding.pair_valid = true;
+  binding.motor_stamps_valid = true;
+  binding.motor_rx_stamp_us = {sample.stamp_us + 1, sample.stamp_us + 2};
+  binding.motor_skew_us = 1;
+  binding.rotor[0] = {true, 0.51, 0.52, 0.53, sample.stamp_us + 3};
+  binding.rotor[1] = {false, 0.0, 0.0, 0.0, 0};
+  sample.parallel.count = 1;
+  return sample;
+}
+
+bool StartParallelRecorder(Recorder *recorder,
+                           const std::filesystem::path &directory) {
+  RecorderConfig config;
+  config.enabled = true;
+  config.sample_hz = 100;
+  config.directory = directory;
+  std::string error;
+  const bool started = recorder->Start(config, ParallelMetadata(), &error);
+  if (!started) {
+    std::cerr << "parallel recorder start failed: " << error << '\n';
+  }
+  return started;
 }
 
 }  // namespace
@@ -1143,6 +1245,205 @@ int WideTimestampsAndJointValidity() {
   return 0;
 }
 
+// A version-5 run writes the paired observation extension, and the reader
+// returns every axis, its own validity and its source exactly as written.
+int ParallelChunkRoundTrip() {
+  const std::filesystem::path directory = MakeDirectory();
+  Recorder recorder;
+  CHECK(StartParallelRecorder(&recorder, directory));
+  std::vector<RecordSample> written;
+  for (Sequence seq = 1; seq <= 3; ++seq) {
+    const RecordSample sample = MakeParallelSample(seq);
+    CHECK(recorder.TryRecord(sample));
+    written.push_back(sample);
+  }
+  CHECK(recorder.Stop());
+
+  const nlohmann::json index = ReadIndex(recorder.run_directory());
+  CHECK(index["schema_version"] ==
+        irmv::telemetry::kRecordSchemaVersionParallelFeedback);
+  CHECK(index["joint_count"] == 2);
+  const std::filesystem::path chunk =
+      recorder.run_directory() / index["chunks"][0]["file"].get<std::string>();
+  CHECK(std::filesystem::file_size(chunk) ==
+        kChunkHeaderBytes + ChunkPayloadBytes(3, 2, 1));
+
+  RecordReader reader;
+  std::string error;
+  CHECK(RecordReader::Open(recorder.run_directory(), &reader, &error));
+  CHECK(reader.metadata().schema_version ==
+        irmv::telemetry::kRecordSchemaVersionParallelFeedback);
+  CHECK(reader.metadata().parallel_bindings.size() == 1);
+  CHECK(reader.metadata().parallel_bindings[0].name == "ankle");
+  CHECK(reader.metadata().parallel_bindings[0].actuator_names[0] == "motor_a");
+  CHECK(reader.metadata().parallel_bindings[0].logical_joint_names[1] ==
+        "ankle_pitch");
+  CHECK(reader.metadata().parallel_bindings[0].control_space ==
+        "logical_joint");
+  CHECK(reader.metadata().parallel_bindings[0].actuator_sources[0] ==
+        "real_measured");
+
+  RecordRange range;
+  CHECK(reader.ReadRange(0, ~0ULL, &range));
+  CHECK(range.ok);
+  CHECK(!range.truncated);
+  CHECK(!range.corrupt);
+  CHECK(range.samples.size() == written.size());
+  for (std::size_t row = 0; row < written.size(); ++row) {
+    CHECK(range.samples[row] == written[row]);
+    const irmv::telemetry::ParallelBindingSample &binding =
+        range.samples[row].parallel.bindings[0];
+    CHECK(binding.actuators[0].position_valid);
+    CHECK(binding.actuators[0].source ==
+          irmv::telemetry::ParallelFeedbackSource::RealMeasured);
+    CHECK(!binding.actuators[1].velocity_valid);
+    CHECK(binding.actuators[1].velocity == 0.0);
+    CHECK(!binding.logical_joints[1].position_valid);
+    CHECK(!binding.logical_joints[1].feedback_torque_valid);
+    CHECK(binding.logical_joints[1].source ==
+          irmv::telemetry::ParallelFeedbackSource::Unavailable);
+    CHECK(binding.rotor[0].available);
+    CHECK(binding.rotor[0].current_a == 0.53);
+    CHECK(!binding.rotor[1].available);
+  }
+  std::filesystem::remove_all(directory);
+  return 0;
+}
+
+// A version-5 extension cut or flipped is named, and not one row is handed out
+// with a pair the bytes never held.
+int ParallelExtensionDamaged() {
+  const std::filesystem::path directory = MakeDirectory();
+  for (const bool corrupt : {false, true}) {
+    const std::filesystem::path run_directory =
+        directory / (corrupt ? "corrupt" : "truncated");
+    std::filesystem::create_directory(run_directory);
+    Recorder recorder;
+    CHECK(StartParallelRecorder(&recorder, run_directory));
+    for (Sequence seq = 1; seq <= 3; ++seq) {
+      CHECK(recorder.TryRecord(MakeParallelSample(seq)));
+    }
+    CHECK(recorder.Stop());
+    RecordReader reader;
+    std::string error;
+    CHECK(RecordReader::Open(recorder.run_directory(), &reader, &error));
+    const std::filesystem::path chunk =
+        recorder.run_directory() / reader.chunks().front().file;
+    const std::uint64_t extension_begin =
+        kChunkHeaderBytes + ChunkPayloadBytes(3, 2, 0);
+    if (corrupt) {
+      std::fstream file(chunk, std::ios::binary | std::ios::in | std::ios::out);
+      CHECK(static_cast<bool>(file));
+      file.seekg(static_cast<std::streamoff>(extension_begin + 5));
+      char byte = 0;
+      file.read(&byte, 1);
+      CHECK(file.good());
+      byte = static_cast<char>(byte ^ 0x40);
+      file.seekp(static_cast<std::streamoff>(extension_begin + 5));
+      file.write(&byte, 1);
+      file.close();
+    } else {
+      CHECK(std::filesystem::file_size(chunk) > extension_begin + 1);
+      std::filesystem::resize_file(chunk,
+                                   std::filesystem::file_size(chunk) - 1);
+    }
+    RecordRange range;
+    CHECK(reader.ReadRange(0, ~0ULL, &range));
+    CHECK(range.ok);
+    CHECK(range.samples.empty());
+    if (corrupt) {
+      CHECK(range.corrupt);
+      CHECK(!range.truncated);
+      CHECK(range.error.find("checksum") != std::string::npos);
+    } else {
+      CHECK(range.truncated);
+      CHECK(!range.corrupt);
+    }
+  }
+  std::filesystem::remove_all(directory);
+  return 0;
+}
+
+// Every group at the supported maximum, together with the bench-pose arrays a
+// paired Real run always carries, still fits the live envelope. Raw rotor
+// diagnostics are persisted in the v5 run but are not part of the per-sample
+// live payload, so they cannot exhaust it.
+int ParallelLiveEnvelope() {
+  RecordSample sample = MakeParallelSample(10);
+  sample.stamp_us = 4'000'000'000;  // ten decimal digits, like a live tick
+  sample.joint_count = irmv::protocol::kMaxJoints;
+  sample.parallel.count = irmv::telemetry::kMaxParallelBindings;
+  sample.bench_pose_available = true;
+  sample.bench_pose_joint_count = irmv::protocol::kMaxJoints;
+  const double extreme = -1.2345678901234567e+300;
+  const std::string long_name = "bench_" + std::string(57, 'x');
+  CHECK(long_name.size() == 63);  // the longest a Text64 name can carry
+  for (std::uint32_t joint = 0; joint < sample.joint_count; ++joint) {
+    sample.q[joint] = extreme;
+    sample.dq[joint] = extreme;
+    sample.tau_ff[joint] = extreme;
+    sample.kp[joint] = extreme;
+    sample.kd[joint] = extreme;
+    sample.measured_q[joint] = extreme;
+    sample.measured_dq[joint] = extreme;
+    sample.measured_tau_est[joint] = extreme;
+    sample.output_torque[joint] = extreme;
+    static_cast<void>(
+        sample.bench_pose_joints[joint].Assign(long_name.c_str()));
+    sample.bench_pose_measured_q[joint] =
+        1.2345678901234567 * static_cast<double>(joint);
+    sample.bench_pose_joint_valid[joint] = true;
+  }
+  for (std::uint32_t binding = 0;
+       binding < irmv::telemetry::kMaxParallelBindings; ++binding) {
+    irmv::telemetry::ParallelBindingSample &group =
+        sample.parallel.bindings[binding];
+    for (std::size_t axis = 0; axis < 2; ++axis) {
+      group.actuators[axis] = {
+          true,
+          extreme,
+          true,
+          extreme,
+          true,
+          extreme,
+          irmv::telemetry::ParallelFeedbackSource::RealMeasured};
+      group.logical_joints[axis] = {
+          true,
+          extreme,
+          true,
+          extreme,
+          true,
+          extreme,
+          irmv::telemetry::ParallelFeedbackSource::SharedSolverDerived};
+      group.rotor[axis] = {true, extreme, extreme, extreme, sample.stamp_us};
+    }
+  }
+  const std::string payload = irmv::telemetry::EncodeLiveSample(sample);
+  CHECK(payload.size() < 64 * 1024);
+  CHECK(payload.find("\"rotor\"") == std::string::npos);
+
+  struct Captured {
+    std::size_t size{0};
+  } captured;
+  const auto hook = [](void *context, std::string_view bytes) {
+    static_cast<Captured *>(context)->size = bytes.size();
+    return 0;
+  };
+  irmv::telemetry::SetLiveTelemetrySendHookForTest(hook, &captured);
+  irmv::telemetry::LiveTelemetryOptions options;
+  options.socket_path = "/tmp/irmv-parallel-live-test.sock";
+  irmv::telemetry::LiveTelemetrySender sender(
+      options,
+      R"({"source":"runtime","run_path":"/tmp/run","config_id":"c","layout_id":"l","sample_hz":100})");
+  CHECK(sender.enabled());
+  CHECK(sender.TrySend("sample", payload));
+  CHECK(sender.sent() == 1);
+  CHECK(sender.oversize() == 0);
+  CHECK(captured.size <= 64 * 1024);
+  irmv::telemetry::SetLiveTelemetrySendHookForTest(nullptr, nullptr);
+  return 0;
+}
+
 int main() {
   int failures = 0;
   failures += Lifecycle();
@@ -1160,6 +1461,9 @@ int main() {
   failures += Disabled();
   failures += SchemaFourChunkRoundTrip();
   failures += WideTimestampsAndJointValidity();
+  failures += ParallelChunkRoundTrip();
+  failures += ParallelExtensionDamaged();
+  failures += ParallelLiveEnvelope();
   failures += BlockedWriterDoesNotBlockStop();
   failures += ProducerAfterDecrementDoesNotTouchSharedState();
   if (failures == 0) {

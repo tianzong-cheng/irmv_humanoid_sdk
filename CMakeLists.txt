@@ -1356,6 +1356,24 @@ target_link_libraries(
 )
 irmv_add_build_identity_gate(read_record)
 
+# The operator export path for a version-5 paired run: the reader's per-sample
+# JSON and the NPZ archive must both carry the parallel extension, while a v4
+# run keeps exactly its old output.
+add_test(
+  NAME parallel_record_export_test
+  COMMAND
+    "${Python3_EXECUTABLE}"
+    "${PROJECT_SOURCE_DIR}/tests/unit/parallel_record_export_test.py"
+    "$<TARGET_FILE:read_record>"
+)
+set_tests_properties(
+  parallel_record_export_test
+  PROPERTIES
+    LABELS core
+    TIMEOUT 120
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+)
+
 # The read-only experiment web bridge: a JSONL stdin/stdout process that
 # answers catalog and metadata questions about one records root. It is a pure
 # reader and never links the runtime, transport or policy layers.

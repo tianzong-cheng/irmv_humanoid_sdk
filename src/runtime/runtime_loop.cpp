@@ -564,6 +564,56 @@ void CopyFixedName(std::string_view text, char *destination,
   destination[length] = '\0';
 }
 
+// The stored source values are the backend's, but telemetry owns a copy of the
+// enum so a row never depends on a driver header. The switch makes a backend
+// source this build did not expect explicit rather than silently renumbered.
+telemetry::ParallelFeedbackSource TelemetrySource(
+    hardware::ParallelFeedbackSource source) {
+  switch (source) {
+    case hardware::ParallelFeedbackSource::RealMeasured:
+      return telemetry::ParallelFeedbackSource::RealMeasured;
+    case hardware::ParallelFeedbackSource::SharedSolverDerived:
+      return telemetry::ParallelFeedbackSource::SharedSolverDerived;
+    case hardware::ParallelFeedbackSource::SimulationEngineFeedback:
+      return telemetry::ParallelFeedbackSource::SimulationEngineFeedback;
+    case hardware::ParallelFeedbackSource::SimulationEngineSolved:
+      return telemetry::ParallelFeedbackSource::SimulationEngineSolved;
+    default:
+      return telemetry::ParallelFeedbackSource::Unavailable;
+  }
+}
+
+const char *ParallelControlSpaceName(
+    configuration::ParallelControlSpace space) {
+  return space == configuration::ParallelControlSpace::DirectMotor
+             ? "direct_motor"
+             : "logical_joint";
+}
+
+// The source a run's declaration expects for one axis. Real observes motors
+// directly and derives logical joints; the simulation adapter declares whether
+// it supplies a side natively or the SDK must solve it. An absent declaration
+// is unavailable, never a guessed source.
+telemetry::ParallelFeedbackSource DeclaredSource(
+    const configuration::RuntimeConfig &config, std::size_t binding,
+    bool logical_side) {
+  if (config.backend == "real") {
+    return logical_side ? telemetry::ParallelFeedbackSource::SharedSolverDerived
+                        : telemetry::ParallelFeedbackSource::RealMeasured;
+  }
+  if (config.backend == "sim" && config.simulation &&
+      binding < config.simulation->parallel_channels.size()) {
+    const configuration::SimulationBindingLayout &layout =
+        config.simulation->parallel_channels[binding];
+    const bool native = logical_side
+                            ? layout.logical_feedback_slots.has_value()
+                            : layout.actuator_feedback_slots.has_value();
+    return native ? telemetry::ParallelFeedbackSource::SimulationEngineFeedback
+                  : telemetry::ParallelFeedbackSource::SimulationEngineSolved;
+  }
+  return telemetry::ParallelFeedbackSource::Unavailable;
+}
+
 // One coherent snapshot of this tick for the run recorder: the state the
 // runtime published, the target that was in force for it - the same frame the
 // trace records, so the two files describe the same run - the feedback the tick
@@ -575,6 +625,9 @@ telemetry::RecordSample MakeRecordSample(
     const runtime::TickResult &result, bool feedback_valid,
     protocol::TimeUs host_stamp_us) {
   telemetry::RecordSample sample;
+  sample.schema_version = config.parallel_bindings.empty()
+                              ? telemetry::kRecordSchemaVersion
+                              : telemetry::kRecordSchemaVersionParallelFeedback;
   sample.stamp_us = result.state.stamp_us;
   sample.host_stamp_us = host_stamp_us;
   sample.state_seq = result.state.state_seq;
@@ -633,6 +686,49 @@ telemetry::RecordSample MakeRecordSample(
   for (std::uint32_t index = 0;
        index < result.output.count && index < sample.joint_count; ++index) {
     sample.output_torque[index] = result.output.torque[index];
+  }
+
+  // Both observation sides of every configured binding, copied from the
+  // backend's fixed-capacity latest-read snapshot. This is the existing
+  // sampling boundary: one coherent pointer read and a bounded copy, no
+  // allocation, no lock and no per-binding refresh.
+  if (!config.parallel_bindings.empty()) {
+    const hardware::ParallelFeedbackSnapshot *snapshot =
+        backend.ParallelFeedbackLatest();
+    if (snapshot != nullptr) {
+      const std::uint32_t count = std::min<std::uint32_t>(
+          snapshot->count, telemetry::kMaxParallelBindings);
+      sample.parallel.count = count;
+      for (std::uint32_t binding = 0; binding < count; ++binding) {
+        const hardware::ParallelBindingFeedback &source =
+            snapshot->bindings[binding];
+        telemetry::ParallelBindingSample &group =
+            sample.parallel.bindings[binding];
+        const auto copy_axis = [](const hardware::ParallelAxisFeedback &from,
+                                  telemetry::ParallelAxisSample *to) {
+          to->position_valid = from.position_valid;
+          to->position = from.position;
+          to->velocity_valid = from.velocity_valid;
+          to->velocity = from.velocity;
+          to->feedback_torque_valid = from.feedback_torque_valid;
+          to->feedback_torque = from.feedback_torque;
+          to->source = TelemetrySource(from.source);
+        };
+        for (std::size_t axis = 0; axis < 2; ++axis) {
+          copy_axis(source.actuators[axis], &group.actuators[axis]);
+          copy_axis(source.logical_joints[axis], &group.logical_joints[axis]);
+          group.rotor[axis].available = source.rotor[axis].available;
+          group.rotor[axis].position_rad = source.rotor[axis].position_rad;
+          group.rotor[axis].velocity_rad_s = source.rotor[axis].velocity_rad_s;
+          group.rotor[axis].current_a = source.rotor[axis].current_a;
+          group.rotor[axis].rx_stamp_us = source.rotor[axis].rx_stamp_us;
+        }
+        group.pair_valid = source.pair_valid;
+        group.motor_stamps_valid = source.motor_stamps_valid;
+        group.motor_rx_stamp_us = source.motor_rx_stamp_us;
+        group.motor_skew_us = source.motor_skew_us;
+      }
+    }
   }
 
   // Live-only bench status of this run, in the same sample as the state and the
@@ -1985,7 +2081,10 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
   const auto record_metadata = [&record_clock, &record_clock_error](
                                    const configuration::RuntimeConfig &config) {
     Json metadata;
-    metadata["schema_version"] = telemetry::kRecordSchemaVersion;
+    metadata["schema_version"] =
+        config.parallel_bindings.empty()
+            ? telemetry::kRecordSchemaVersion
+            : telemetry::kRecordSchemaVersionParallelFeedback;
     metadata["config_id"] = config.config_id;
     metadata["layout_id"] = config.layout_id;
     metadata["backend"] = config.backend;
@@ -1993,6 +2092,37 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
     metadata["sample_hz"] = config.telemetry.recorder.sample_hz;
     metadata["joint_count"] = config.joint_count();
     metadata["joints"] = config.joint_names;
+    // The binding declaration is the group order and the four axis names of
+    // every sample's extension. The expected source is stated per axis so a
+    // consumer labels a value by what the run declared, not by a guess; the
+    // sample still records the source it actually observed.
+    if (!config.parallel_bindings.empty()) {
+      Json bindings = Json::array();
+      for (std::size_t index = 0; index < config.parallel_bindings.size();
+           ++index) {
+        const configuration::ParallelBindingConfig &binding =
+            config.parallel_bindings[index];
+        Json entry;
+        entry["name"] = binding.name;
+        entry["actuators"] = binding.actuator_names;
+        entry["logical_joints"] = binding.logical_joint_names;
+        entry["control_space"] =
+            ParallelControlSpaceName(binding.control_space);
+        Json sources;
+        for (bool logical_side : {false, true}) {
+          Json names = Json::array();
+          for (std::size_t axis = 0; axis < 2; ++axis) {
+            names.push_back(telemetry::ParallelFeedbackSourceName(
+                DeclaredSource(config, index, logical_side)));
+          }
+          sources[logical_side ? "logical_joints" : "actuators"] =
+              std::move(names);
+        }
+        entry["sources"] = std::move(sources);
+        bindings.push_back(std::move(entry));
+      }
+      metadata["parallel_bindings"] = std::move(bindings);
+    }
     metadata["sdk_git_sha"] = std::string(irmv::SdkGitSha());
     metadata["build_manifest"] = Json::parse(irmv::SdkBuildManifestJson());
     metadata["clock"] = Json::parse(telemetry::EncodeRecordClock(record_clock));

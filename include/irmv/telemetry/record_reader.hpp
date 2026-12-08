@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -39,6 +40,19 @@ bool ReadSimulationEvidence(
     const std::function<void(const std::string &)> &visitor,
     std::string *summary_json, std::string *error);
 
+// One binding as a version-5 run declares it in `meta.json`: the declaration
+// order is the group order and each name array keeps the binding's own axis
+// order. The expected per-axis feedback sources let a consumer label an axis
+// without inventing one the run did not state.
+struct ParallelBindingMetadata {
+  std::string name;
+  std::array<std::string, 2> actuator_names;
+  std::array<std::string, 2> logical_joint_names;
+  std::string control_space;
+  std::array<std::string, 2> actuator_sources;
+  std::array<std::string, 2> logical_joint_sources;
+};
+
 // What one run declares about itself.
 struct RunMetadata {
   RecordClockIdentity clock;
@@ -56,6 +70,9 @@ struct RunMetadata {
   // opaque to the reader - the axis frame and gravity conventions may be
   // "unknown" - so a consumer sees exactly what the run declared.
   std::string imu_json;
+  // Empty for a version-4 run. A version-5 run declares at least one binding,
+  // and the declaration order is the order of every stored sample's extension.
+  std::vector<ParallelBindingMetadata> parallel_bindings;
 };
 
 // Which joint columns a range read needs. A read of six joints of a 64-joint
