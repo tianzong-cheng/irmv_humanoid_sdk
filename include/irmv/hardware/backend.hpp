@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 #include "irmv/protocol/types.hpp"
@@ -64,13 +65,69 @@ struct BenchBeginResult {
   std::uint32_t threw{0};
 };
 
-// Display measurements for a layout with paired ankles: pairs are in their
-// task-space PR coordinates; independent joints stay in their own coordinates.
+// Display measurements for a layout with parallel bindings: bound slots are in
+// their logical-joint coordinates; independent joints stay in their own.
 struct BenchPose {
   bool available{false};
   std::uint32_t joint_count{0};
   std::array<double, protocol::kMaxJoints> measured_q{};
   std::array<bool, protocol::kMaxJoints> joint_valid{};
+};
+
+// Where one observed coordinate came from. Unavailable is the absence of a
+// measurement, never a fabricated zero.
+enum class ParallelFeedbackSource : std::uint32_t {
+  Unavailable = 0,
+  RealMeasured = 1,
+  SharedSolverDerived = 2,
+  SimulationEngineFeedback = 3,
+  SimulationEngineSolved = 4,
+};
+
+// One physical or logical coordinate of a parallel binding. Each field carries
+// its own validity because a motor position can be usable while its velocity or
+// torque estimate is not, and a logical side derived from an unusable pair has
+// no fields at all.
+struct ParallelAxisFeedback {
+  bool position_valid{false};
+  double position{0.0};
+  bool velocity_valid{false};
+  double velocity{0.0};
+  bool feedback_torque_valid{false};
+  double feedback_torque{0.0};
+  ParallelFeedbackSource source{ParallelFeedbackSource::Unavailable};
+};
+
+// Optional Real-only raw rotor diagnostics, measured before the driver applies
+// calibration. They are not symmetric axes and are absent when the port cannot
+// expose them.
+struct ParallelRotorFeedback {
+  bool available{false};
+  double position_rad{0.0};
+  double velocity_rad_s{0.0};
+  double current_a{0.0};
+  protocol::TimeUs rx_stamp_us{0};
+};
+
+inline constexpr std::size_t kMaxParallelBindings = protocol::kMaxJoints / 2;
+
+// Both sides of one binding, in binding order, from one backend read. The two
+// arrays share the read's tick identity even when one side is invalid; the
+// pair status is separate from per-axis validity.
+struct ParallelBindingFeedback {
+  std::array<ParallelAxisFeedback, 2> actuators{};
+  std::array<ParallelAxisFeedback, 2> logical_joints{};
+  bool pair_valid{false};
+  bool motor_stamps_valid{false};
+  std::array<protocol::TimeUs, 2> motor_rx_stamp_us{};
+  protocol::TimeUs motor_skew_us{0};
+  std::array<ParallelRotorFeedback, 2> rotor{};
+};
+
+// Fixed-capacity observation of every configured binding, in config order.
+struct ParallelFeedbackSnapshot {
+  std::uint32_t count{0};
+  std::array<ParallelBindingFeedback, kMaxParallelBindings> bindings{};
 };
 
 class Backend {
@@ -112,6 +169,15 @@ class Backend {
   virtual BenchStatus BenchEvidence(protocol::TimeUs now_us) const {
     static_cast<void>(now_us);
     return BenchStatus{};
+  }
+
+  // Both sides of every configured binding from the latest read, in config
+  // order. Returns nullptr when the configuration declares no bindings. The
+  // pointer is owned by the backend and stays valid until the next Read or
+  // Close; it is never a copy and never refreshed by Write.
+  virtual const ParallelFeedbackSnapshot *ParallelFeedbackLatest()
+      const noexcept {
+    return nullptr;
   }
 
   // Optional pose coordinates from the latest read, independent of Bench.

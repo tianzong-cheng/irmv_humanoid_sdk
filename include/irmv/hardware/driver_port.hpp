@@ -25,6 +25,23 @@ struct JointHeartbeat {
 // fabricates a standby mode.
 using HeartbeatEvidence = std::array<JointHeartbeat, protocol::kMaxJoints>;
 
+// One raw rotor sample of a configured actuator, before the adapter applies
+// direction, reduction ratio and encoder zero. It is a Real-only diagnostic of
+// the physical motor, not a coordinate of the control layout, and the stamp is
+// the same receive stamp as the calibrated sample of the same read.
+struct RotorFeedbackSample {
+  bool available{false};
+  double position_rad{0.0};
+  double velocity_rad_s{0.0};
+  double current_a{0.0};
+  protocol::TimeUs rx_stamp_us{0};
+};
+
+// Raw rotor diagnostics of the most recent ReadLatest, in the port's configured
+// physical order. A port without raw access leaves every entry unavailable.
+using RotorFeedbackEvidence =
+    std::array<RotorFeedbackSample, protocol::kMaxJoints>;
+
 // Per-motor disable command of the pinned driver protocol. It is a raw motor
 // command byte, not a torque frame, and the host receives no acknowledgement
 // that the drive changed state: an accepted submission is not physical proof.
@@ -35,12 +52,12 @@ inline constexpr std::uint8_t kDisableMotorCommand = 0x00;
 // is the protocol's canonical joint order; the adapter owns the conversion from
 // motor-side quantities and the sparse (bus, motor_id) addressing.
 //
-// The port stays in physical actuator space. `HardwareConfig::joints` is in the
-// active logical slot order, but for a parallel ankle both slots carry the two
-// physical AB actuators - never the pitch/roll values the policy sees. The Real
-// backend owns the AB/PR closure; the port neither solves geometry nor knows
-// which slot is a logical pitch, roll or independent axis. Maintenance and
-// enable addressing therefore also name a physical actuator.
+// The port stays in physical motor space. `HardwareConfig::joints` is in the
+// active slot order, but for a parallel binding both slots carry the two bound
+// motors - never the logical values the policy sees when `logical_joint` is
+// selected. The Real backend owns the motor/logical closure; the port neither
+// solves geometry nor knows which slot is a logical axis or an independent
+// joint. Maintenance and enable addressing therefore also name a motor.
 class DriverPort {
  public:
   virtual ~DriverPort() = default;
@@ -58,6 +75,12 @@ class DriverPort {
   // ReadLatest copied. The default reports every axis unobserved: a port that
   // cannot decode heartbeats never claims standby.
   virtual HeartbeatEvidence ReadHeartbeatEvidence() { return {}; }
+
+  // Raw rotor diagnostics from that same coherent snapshot, before the
+  // adapter's calibration. The default reports every axis unavailable; a port
+  // that cannot expose raw samples never fabricates them. Calling this before
+  // Open or after Close returns the untouched shape.
+  virtual RotorFeedbackEvidence ReadRotorEvidence() { return {}; }
 
   // Sends one canonical torque request, in the same physical actuator order.
   // Acceptance covers every bus the request touches; a partial submission is

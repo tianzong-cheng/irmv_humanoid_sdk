@@ -4,7 +4,7 @@
   "title": "IRMV robot model",
   "type": "object",
   "additionalProperties": false,
-  "$comment": "Model layer of the three-layer configuration: one revision of a robot model, shared by every unit of that model. It owns the joint topology, the physical position/velocity/torque requirements, the parallel-ankle geometry, and the fixed Real hardware composition: bus definitions (without the per-unit device binding), motor assignments, installation direction, effective reduction ratio, torque constant and optional motor-model metadata. It never contains a serial number, per-unit calibration, bus device indices, an instance's encoded device/channel binding, or user gains. A joint list may carry both logical spaces of a parallel ankle (AB and PR); the run selects one space per pair and the loader, not this schema, filters the active layout in this list's order. parallel_ankles, buses, actuators and imu are Real-only; the loader refuses them on Fake and Sim instances. The loader additionally requires unique joint, bus and actuator names, position_min < position_max, positive limits, every pair's four names to be declared exactly once, finite geometry, a branch of exactly -1 or 1, a seed that closes on the configured branch within the actuator bounds, exact actuator coverage of the physical layout, every model bus bound by the instance, and an instance IMU whenever this model declares imu.",
+  "$comment": "Model layer of the three-layer configuration: one revision of a robot model, shared by every unit of that model. `joints` contains logical joints only and `actuators` contains motors only. It owns the logical position/velocity/torque requirements, optional named parallel bindings, and the fixed Real hardware composition: bus definitions (without the per-unit device binding), motor assignments, installation direction, effective reduction ratio, torque constant and optional motor-model metadata. It never contains a serial number, per-unit calibration, bus device indices, an instance's encoded device/channel binding, or user gains. A bound motor carries its own position/velocity/torque limits in its actuator record and those limits, not a logical joint's, are the active bounds when the run selects direct_motor. parallel_bindings, buses, actuators and imu are Real-only; the loader refuses them on Fake and Sim instances. The loader additionally requires unique joint, bus, binding and actuator names, position_min < position_max, positive limits, two distinct actuators and logical joints per binding, no axis or motor shared by two bindings, no name reused between the logical and motor spaces, finite geometry, a branch of exactly -1 or 1, a seed that closes on the configured branch within the motor bounds, exact actuator coverage of the active layout, every model bus bound by the instance, and an instance IMU whenever this model declares imu.",
   "required": [
     "schema_version",
     "model_id",
@@ -23,7 +23,7 @@
       "buses",
       "actuators"
     ],
-    "parallel_ankles": [
+    "parallel_bindings": [
       "buses",
       "actuators"
     ],
@@ -78,16 +78,16 @@
       "items": {
         "$ref": "#/$defs/joint"
       },
-      "$comment": "Physical requirements for a logical joint. A parallel pair declares both the AB actuator names and the PR output names. The run's runtime limits may narrow velocity_limit and torque_limit and its joint_position_limits may narrow [position_min, position_max]; none may widen them."
+      "$comment": "Physical requirements for a logical joint. A parallel binding's logical joints are declared here; its motors are declared in actuators. The run's runtime limits may narrow velocity_limit and torque_limit and its joint_position_limits may narrow [position_min, position_max]; none may widen them. When the run selects direct_motor, the equivalent bounds of the bound motors come from their actuator records instead."
     },
-    "parallel_ankles": {
+    "parallel_bindings": {
       "type": "array",
       "minItems": 1,
       "maxItems": 32,
       "items": {
-        "$ref": "#/$defs/parallelAnkle"
+        "$ref": "#/$defs/parallelBinding"
       },
-      "$comment": "Real only and optional. Absent means every joint is driven independently; a present array must be nonempty."
+      "$comment": "Real only and optional. Absent means every joint is driven independently; a present array must be nonempty. Each binding names two motors and two logical joints and keeps its own side order."
     },
     "buses": {
       "type": "array",
@@ -107,7 +107,7 @@
       "additionalProperties": {
         "$ref": "#/$defs/actuator"
       },
-      "$comment": "Real only. Keyed by the physical actuator logical name: an independent joint's own name, or a parallel pair's AB name. Values are the fixed hardware composition of that actuator; a unit's encoder zero is in the instance, never here."
+      "$comment": "Real only. Keyed by the motor name: an independent joint's own name (one-to-one actuator) or a parallel binding's actuator name. Values are the fixed hardware composition of that motor; a bound motor additionally carries the position/velocity/torque limits that direct_motor uses. A unit's encoder zero is in the instance, never here."
     },
     "imu": {
       "type": "object",
@@ -268,21 +268,22 @@
         }
       }
     },
-    "parallelAnkle": {
+    "parallelBinding": {
       "type": "object",
       "additionalProperties": false,
       "required": [
         "name",
-        "ab",
-        "pr",
+        "actuators",
+        "logical_joints",
+        "mechanism",
         "geometry"
       ],
       "properties": {
         "name": {
           "$ref": "#/$defs/jointName",
-          "$comment": "Pair name, referenced by run.ankle_control_space and run.ankle_feedback_skew_us."
+          "$comment": "Binding name, referenced by run.parallel_control_space and run.parallel_feedback_skew_us."
         },
-        "ab": {
+        "actuators": {
           "type": "array",
           "minItems": 2,
           "maxItems": 2,
@@ -290,9 +291,9 @@
           "items": {
             "$ref": "#/$defs/jointName"
           },
-          "$comment": "The two actuator-space logical names, in rod order. Their names are also the physical actuator keys in this model's actuators object and in the instance's actuators object."
+          "$comment": "The two motor names in actuator/rod order. They are the keys of this model's actuators object and of the instance's actuators object."
         },
-        "pr": {
+        "logical_joints": {
           "type": "array",
           "minItems": 2,
           "maxItems": 2,
@@ -300,13 +301,19 @@
           "items": {
             "$ref": "#/$defs/jointName"
           },
-          "$comment": "Pitch, roll logical output names, in that order."
+          "$comment": "The two logical output names, ordered to match actuators: logical_joints[i] is solved from actuators[i]. They appear in model.joints and are the rows of the geometry's task-space limits."
+        },
+        "mechanism": {
+          "enum": [
+            "two_rod_ankle"
+          ],
+          "$comment": "Geometry token. two_rod_ankle is the only mechanism this revision supports."
         },
         "geometry": {
           "$ref": "#/$defs/geometry"
         }
       },
-      "$comment": "AB and PR must be named differently so a run can never select an ambiguous logical slot. LoadConfig requires all four names to appear in joints. The maximum receive-stamp skew is a run property (run.ankle_feedback_skew_us), not geometry."
+      "$comment": "Every actuator name must be a motor record and every logical joint a joint record; the two name spaces cannot be reused. A motor and a logical joint belong to at most one binding. Geometry is expressed in calibrated actuator output coordinates. The maximum receive-stamp skew is a run property (run.parallel_feedback_skew_us), not geometry."
     },
     "bus": {
       "type": "object",
@@ -360,6 +367,28 @@
         "reduction_ratio",
         "torque_constant"
       ],
+      "dependentRequired": {
+        "position_min": [
+          "position_max",
+          "velocity_limit",
+          "torque_limit"
+        ],
+        "position_max": [
+          "position_min",
+          "velocity_limit",
+          "torque_limit"
+        ],
+        "velocity_limit": [
+          "position_min",
+          "position_max",
+          "torque_limit"
+        ],
+        "torque_limit": [
+          "position_min",
+          "position_max",
+          "velocity_limit"
+        ]
+      },
       "properties": {
         "bus": {
           "type": "string",
@@ -392,9 +421,25 @@
           "minLength": 1,
           "maxLength": 128,
           "$comment": "Optional motor model label recorded for provenance; metadata only, never a conversion input."
+        },
+        "position_min": {
+          "type": "number",
+          "$comment": "rad; calibrated motor output angle. Required for a motor named by a parallel binding, absent for an ordinary one-to-one actuator."
+        },
+        "position_max": {
+          "type": "number",
+          "$comment": "rad; calibrated motor output angle. Required with the other bound-motor limits."
+        },
+        "velocity_limit": {
+          "$ref": "#/$defs/positiveNumber",
+          "$comment": "rad/s; required with the other bound-motor limits."
+        },
+        "torque_limit": {
+          "$ref": "#/$defs/positiveNumber",
+          "$comment": "N*m; required with the other bound-motor limits and never widened by the run."
         }
       },
-      "$comment": "Encoder offset is a per-unit calibration in instance.actuators, in rotor-side rad."
+      "$comment": "Encoder offset is a per-unit calibration in instance.actuators, in rotor-side rad. The four limit fields are all-or-none: a bound motor must carry them, an ordinary actuator must omit them."
     }
   }
 }

@@ -645,7 +645,7 @@ telemetry::RecordSample MakeRecordSample(
   // No bench frame was attempted at all, so the host send flag must not look
   // like an accepted submission.
   sample.send_accepted = result.write_attempted && result.write_result.accepted;
-  if (config.hardware && !config.hardware->parallel_ankles.empty()) {
+  if (!config.parallel_bindings.empty()) {
     const hardware::BenchPose pose = backend.BenchPoseLatest();
     const std::uint32_t count = std::min(pose.joint_count, sample.joint_count);
     if (pose.available && count != 0) {
@@ -660,17 +660,19 @@ telemetry::RecordSample MakeRecordSample(
               config.joint_names[index]));
         }
       }
-      // A paired assembly is rendered in its PR coordinates. The configured PR
-      // names belong to the same two slots the backend reported.
-      for (const auto &pair : config.hardware->parallel_ankles) {
-        if (pair.pr_joint_names[0].empty() || pair.pr_joint_names[1].empty()) {
+      // A paired assembly is rendered in its logical coordinates. The logical
+      // names belong to the same two slots the backend reported, whichever
+      // coordinate the active policy controls.
+      for (const auto &binding : config.parallel_bindings) {
+        if (binding.logical_joint_names[0].empty() ||
+            binding.logical_joint_names[1].empty()) {
           continue;
         }
         for (std::size_t side = 0; side < 2; ++side) {
-          const std::size_t slot = pair.slots[side];
+          const std::size_t slot = binding.active_slots[side];
           if (slot < count) {
             static_cast<void>(sample.bench_pose_joints[slot].Assign(
-                pair.pr_joint_names[side]));
+                binding.logical_joint_names[side]));
           }
         }
       }
@@ -1076,8 +1078,8 @@ void LogHeartbeatModeChanges(telemetry::Logger &logger,
     if (change.joint < config.joint_names.size()) {
       record.Field("joint", config.joint_names[change.joint]);
     }
-    // The logical slot is not the CAN address: on Real a PR slot belongs to a
-    // physical AB actuator, and this is the mapping that actuator used.
+    // The active slot is not the CAN address: on Real a logical-joint slot
+    // belongs to a physical motor, and this is the mapping that motor used.
     if (config.hardware && change.joint < config.hardware->joints.size()) {
       const configuration::HardwareJointConfig &mapping =
           config.hardware->joints[change.joint];

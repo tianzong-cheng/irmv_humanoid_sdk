@@ -367,9 +367,10 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
                                     "input",
                                     "telemetry",
                                     "dds",
-                                    "ankle_control_space",
+                                    "parallel_control_space",
                                     "joint_position_limits",
-                                    "ankle_feedback_skew_us"};
+                                    "parallel_feedback_skew_us",
+                                    "parallel_control_profiles"};
   for (auto it = document.begin(); it != document.end(); ++it) {
     const auto &key = it.key();
     bool allowed = false;
@@ -390,9 +391,12 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
   }
 
   auto layers = detail::ReadRobotLayers(document, path);
+  // The active profile owns the named maps and sections. Everything below,
+  // including the identity, reads the document the profile produced.
+  const Json &run = layers.run;
   config.backend = layers.backend;
-  if (const auto input = document.find("input");
-      input != document.end() && input->is_object()) {
+  if (const auto input = run.find("input");
+      input != run.end() && input->is_object()) {
     if (const auto bindings = input->find("bindings");
         bindings != input->end() && bindings->is_object()) {
       const auto bench = bindings->find("bench");
@@ -548,8 +552,9 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
 
   if (hardware) {
     hardware->joints = std::move(joint_mappings);
-    hardware->parallel_ankles = std::move(layers.parallel_ankles);
   }
+  config.parallel_bindings = std::move(layers.parallel_bindings);
+  config.logical_joint_names = std::move(layers.logical_joint_names);
 
   const auto imu_member = robot.find("imu");
   if (imu_member != robot.end()) {
@@ -575,7 +580,7 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
   }
   config.hardware = std::move(hardware);
 
-  const Json &runtime = ObjectMember(document, "runtime", "");
+  const Json &runtime = ObjectMember(run, "runtime", "");
   config.control_hz = FiniteMember(runtime, "control_hz", "runtime");
   if (config.control_hz <= 0.0 || config.control_hz > 1'000'000.0) {
     Fail("runtime.control_hz", "must be in (0, 1000000]");
@@ -736,7 +741,7 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
          "must cover the source-state timeout at control_hz");
   }
 
-  const Json &telemetry = ObjectMember(document, "telemetry", "");
+  const Json &telemetry = ObjectMember(run, "telemetry", "");
   config.telemetry.level =
       ParseLogLevel(StringMember(telemetry, "level", "telemetry"));
   config.telemetry.directory =
@@ -813,7 +818,7 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
     }
   }
 
-  const Json &dds = ObjectMember(document, "dds", "");
+  const Json &dds = ObjectMember(run, "dds", "");
   const Json &domain = Member(dds, "domain", "dds");
   config.dds.domain = static_cast<std::uint32_t>(
       IntegerInRange(domain, "dds.domain", 0U, kMaxDdsDomain));
@@ -838,11 +843,22 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
   if (config.backend == "real") {
     canonical["bench_key"] = std::string(1, config.bench_key);
   }
-  // The pair skew used to be a model field. It is run-owned now, so it must be
-  // carried into the digest explicitly rather than silently dropping out of
-  // the effective configuration identity.
-  if (config.hardware && !config.hardware->parallel_ankles.empty()) {
-    canonical["ankle_feedback_skew_us"] = document.at("ankle_feedback_skew_us");
+  // The control choice and pair timing are run-owned, so they must be carried
+  // into the digest explicitly rather than silently dropping out of the
+  // effective configuration identity. The maps are rebuilt in binding order,
+  // so a reordered file cannot change the identity of the same machine.
+  if (!config.parallel_bindings.empty()) {
+    Json selection = Json::object();
+    Json skews = Json::object();
+    for (const ParallelBindingConfig &binding : config.parallel_bindings) {
+      selection[binding.name] =
+          binding.control_space == ParallelControlSpace::DirectMotor
+              ? "direct_motor"
+              : "logical_joint";
+      skews[binding.name] = binding.max_feedback_skew_us;
+    }
+    canonical["parallel_control_space"] = std::move(selection);
+    canonical["parallel_feedback_skew_us"] = std::move(skews);
   }
   if (config.simulation)
     canonical["simulation"] =

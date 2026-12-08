@@ -1,6 +1,7 @@
 #include "robot_layers.hpp"
 
 #include <algorithm>
+#include <array>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -56,11 +57,6 @@ struct Bounds {
   double torque;
 };
 
-struct AnkleBinding {
-  std::array<std::string, 2> active;
-  ParallelAnkleConfig config;
-};
-
 using BoundMap = std::unordered_map<std::string, Bounds>;
 
 const Bounds &FindBounds(const BoundMap &bounds, const std::string &name,
@@ -70,24 +66,36 @@ const Bounds &FindBounds(const BoundMap &bounds, const std::string &name,
   return it->second;
 }
 
-std::array<std::string, 2> Names(const Json &ankle, const char *key,
+// The two names of a binding keep the binding's own order. They are validated
+// as joint names so a motor label cannot carry a shape the rest of the
+// configuration would reject elsewhere.
+std::array<std::string, 2> Names(const Json &binding, const char *key,
                                  const std::string &path) {
-  const auto &value = Member(ankle, key, path);
+  const auto &value = Member(binding, key, path);
+  const auto field = path + "." + key;
   if (!value.is_array() || value.size() != 2 || !value[0].is_string() ||
       !value[1].is_string()) {
-    Fail(path + "." + key, "must name two axes");
+    Fail(field, "must name two axes");
   }
-  return {value[0].get<std::string>(), value[1].get<std::string>()};
+  std::array<std::string, 2> names{value[0].get<std::string>(),
+                                   value[1].get<std::string>()};
+  for (const std::string &name : names) {
+    ValidateJointName(name, field);
+  }
+  if (names[0] == names[1]) {
+    Fail(field, "must name two different axes");
+  }
+  return names;
 }
 
 void ReadGeometry(Json &value, const std::string &path,
-                  ParallelAnkleConfig &config) {
+                  ParallelBindingConfig &config) {
   CheckKeys(value, path, {"rods", "roll_origin", "seed"});
   config.geometry.roll_origin = Coordinates<3>(value, "roll_origin", path);
   config.seed = Coordinates<2>(value, "seed", path);
   const auto &rods = Member(value, "rods", path);
   if (!rods.is_array() || rods.size() != 2) {
-    Fail(path + ".rods", "must contain two rods in A/B order");
+    Fail(path + ".rods", "must contain two rods in actuator order");
   }
   for (std::size_t i = 0; i < 2; ++i) {
     auto &source = value.at("rods")[i];
@@ -204,18 +212,183 @@ void CheckRealOnly(const Json &document, const char *layer, const char *key) {
   Fail(std::string(layer) + "." + key, "requires the Real backend");
 }
 
+const char *ControlSpaceName(ParallelControlSpace space) noexcept {
+  return space == ParallelControlSpace::DirectMotor ? "direct_motor"
+                                                    : "logical_joint";
+}
+
+// Profiles are structural data at this point: their sections are handed to the
+// ordinary run parser after substitution, so the only rules here are the shape
+// of the array and which sections a profile may replace.
+void CheckOverrideKeys(const Json &overrides, const std::string &path) {
+  CheckKeys(overrides, path,
+            {"joint_position_limits", "runtime", "application"});
+  if (overrides.contains("joint_position_limits") &&
+      !overrides.at("joint_position_limits").is_object()) {
+    Fail(path + ".joint_position_limits", "must be an object");
+  }
+  if (overrides.contains("runtime")) {
+    const Json &runtime = overrides.at("runtime");
+    CheckKeys(runtime, path + ".runtime", {"damping", "safety", "continuity"});
+    for (auto it = runtime.begin(); it != runtime.end(); ++it) {
+      if (!it->is_object()) {
+        Fail(path + ".runtime." + it.key(), "must be an object");
+      }
+    }
+  }
+  if (overrides.contains("application")) {
+    const Json &application = overrides.at("application");
+    CheckKeys(application, path + ".application", {"initialization", "policy"});
+    for (auto it = application.begin(); it != application.end(); ++it) {
+      if (!it->is_object()) {
+        Fail(path + ".application." + it.key(), "must be an object");
+      }
+    }
+  }
+}
+
+// A profile is a selection of the model's bindings even while it is dormant.
+// Its key set must be exact, but its overrides stay out of the effective
+// configuration hash unless the profile is selected.
+void ValidateProfileBindingNames(
+    const Json &run, const std::unordered_set<std::string> &binding_names) {
+  const auto profiles = run.find("parallel_control_profiles");
+  if (profiles == run.end()) {
+    return;
+  }
+  for (std::size_t index = 0; index < profiles->size(); ++index) {
+    const Json &selection = (*profiles)[index].at("selection");
+    const std::string path =
+        "parallel_control_profiles[" + std::to_string(index) + "].selection";
+    for (auto it = selection.begin(); it != selection.end(); ++it) {
+      if (!binding_names.count(it.key())) {
+        Fail(path + "." + it.key(),
+             "does not name a declared parallel binding");
+      }
+    }
+    if (selection.size() != binding_names.size()) {
+      Fail(path, "must name exactly the model's parallel bindings");
+    }
+  }
+}
+
 }  // namespace
 
-RobotLayers ReadRobotLayers(const Json &run,
+Json ResolveParallelControlProfiles(const Json &raw_run) {
+  Json run = raw_run;
+  const auto profiles = run.find("parallel_control_profiles");
+  if (profiles == run.end()) {
+    return run;
+  }
+  constexpr auto path = "parallel_control_profiles";
+  if (!profiles->is_array() || profiles->empty()) {
+    Fail(path, "must be a nonempty array");
+  }
+  struct Entry {
+    Json selection;
+    Json overrides;
+  };
+  std::vector<Entry> entries;
+  entries.reserve(profiles->size());
+  for (std::size_t index = 0; index < profiles->size(); ++index) {
+    const std::string entry_path =
+        std::string(path) + "[" + std::to_string(index) + "]";
+    const Json &entry = (*profiles)[index];
+    if (!entry.is_object()) Fail(entry_path, "must be an object");
+    CheckKeys(entry, entry_path, {"selection", "overrides"});
+    const Json &selection = Member(entry, "selection", entry_path);
+    if (!selection.is_object() || selection.empty()) {
+      Fail(entry_path + ".selection", "must be a nonempty object");
+    }
+    for (auto it = selection.begin(); it != selection.end(); ++it) {
+      if (!it->is_string() ||
+          (it->get_ref<const std::string &>() != "direct_motor" &&
+           it->get_ref<const std::string &>() != "logical_joint")) {
+        Fail(entry_path + ".selection." + it.key(),
+             "must be direct_motor or logical_joint");
+      }
+    }
+    const Json &overrides = Member(entry, "overrides", entry_path);
+    CheckOverrideKeys(overrides, entry_path + ".overrides");
+    for (const Entry &existing : entries) {
+      if (existing.selection == selection) {
+        Fail(entry_path + ".selection",
+             "duplicates the selection of an earlier profile");
+      }
+    }
+    entries.push_back(Entry{selection, overrides});
+  }
+
+  Json selection = Json::object();
+  const auto selected = run.find("parallel_control_space");
+  if (selected != run.end()) {
+    if (!selected->is_object()) {
+      Fail("parallel_control_space", "must be an object");
+    }
+    selection = *selected;
+  }
+  bool all_logical = true;
+  for (auto it = selection.begin(); it != selection.end(); ++it) {
+    if (!it->is_string()) {
+      Fail("parallel_control_space." + it.key(),
+           "must be direct_motor or logical_joint");
+    }
+    const auto &space = it->get_ref<const std::string &>();
+    if (space != "direct_motor" && space != "logical_joint") {
+      Fail("parallel_control_space." + it.key(),
+           "must be direct_motor or logical_joint");
+    }
+    all_logical = all_logical && space == "logical_joint";
+  }
+  // The base document already describes the all-logical layout; no profile is
+  // consulted (and none can change the effective identity).
+  if (all_logical) {
+    return run;
+  }
+  const Entry *match = nullptr;
+  for (const Entry &entry : entries) {
+    if (entry.selection == selection) {
+      match = &entry;
+      break;
+    }
+  }
+  if (match == nullptr) {
+    Fail("parallel_control_profiles",
+         "no profile declares an exact match for parallel_control_space");
+  }
+  // Replace the named maps and sections wholesale. A profile never merges
+  // per-axis with the base maps: the selected profile owns those sections.
+  const Json &overrides = match->overrides;
+  if (overrides.contains("joint_position_limits")) {
+    run["joint_position_limits"] = overrides.at("joint_position_limits");
+  }
+  if (overrides.contains("runtime")) {
+    for (auto it = overrides.at("runtime").begin();
+         it != overrides.at("runtime").end(); ++it) {
+      run["runtime"][it.key()] = it.value();
+    }
+  }
+  if (overrides.contains("application")) {
+    for (auto it = overrides.at("application").begin();
+         it != overrides.at("application").end(); ++it) {
+      run["application"][it.key()] = it.value();
+    }
+  }
+  return run;
+}
+
+RobotLayers ReadRobotLayers(const Json &raw_run,
                             const std::filesystem::path &run_path) {
   constexpr auto kInstance = "robot_instance";
   constexpr auto kModel = "robot_model";
-  if (run.contains("robot")) {
+  if (raw_run.contains("robot")) {
     Fail("robot",
          "inline robot configuration is no longer supported; use "
          "robot_instance");
   }
   RobotLayers result;
+  result.run = ResolveParallelControlProfiles(raw_run);
+  const Json &run = result.run;
   const auto instance_path =
       ResolvePath(run_path, Nonempty(run, kInstance, ""));
   const auto instance = LoadDocument(instance_path);
@@ -253,7 +426,7 @@ RobotLayers ReadRobotLayers(const Json &run,
   auto &model = result.model;
   CheckKeys(model, kModel,
             {"schema_version", "model_id", "revision", "units", "joints",
-             "parallel_ankles", "buses", "actuators", "imu", "urdf_path",
+             "parallel_bindings", "buses", "actuators", "imu", "urdf_path",
              "imu_link"});
   CheckVersion(model, kModel);
   // The version is layer metadata, not robot data; it must stay out of the
@@ -287,11 +460,12 @@ RobotLayers ReadRobotLayers(const Json &run,
     CheckRealOnly(model, kModel, "buses");
     CheckRealOnly(model, kModel, "actuators");
     CheckRealOnly(model, kModel, "imu");
+    CheckRealOnly(model, kModel, "parallel_bindings");
   }
   const auto &joint_specs = Member(model, "joints", kModel);
   if (!joint_specs.is_array() || joint_specs.empty() ||
-      joint_specs.size() > 2 * protocol::kMaxJoints) {
-    Fail("robot_model.joints", "invalid axis count");
+      joint_specs.size() > protocol::kMaxJoints) {
+    Fail("robot_model.joints", "invalid logical axis count");
   }
   BoundMap bounds;
   std::vector<std::string> order;
@@ -397,94 +571,10 @@ RobotLayers ReadRobotLayers(const Json &run,
     }
   }
 
-  const auto selections = run.contains("ankle_control_space")
-                              ? ObjectMember(run, "ankle_control_space", "")
-                              : Json::object();
-  const bool has_skews = run.contains("ankle_feedback_skew_us");
-  const auto skews = has_skews ? ObjectMember(run, "ankle_feedback_skew_us", "")
-                               : Json::object();
-  std::unordered_set<std::string> pair_names, paired, inactive;
-  std::unordered_map<std::string, std::string> physical;
-  std::vector<AnkleBinding> bindings;
-  if (model.contains("parallel_ankles")) {
-    constexpr auto field = "robot_model.parallel_ankles";
-    const auto &ankles = Member(model, "parallel_ankles", kModel);
-    if (!real || !ankles.is_array() || ankles.empty() ||
-        ankles.size() > protocol::kMaxJoints / 2) {
-      Fail(field, "requires Real and a nonempty array of ankle pairs");
-    }
-    if (!has_skews) {
-      Fail("ankle_feedback_skew_us",
-           "is required when the model declares parallel ankles");
-    }
-    for (auto &ankle : model.at("parallel_ankles")) {
-      CheckKeys(ankle, field, {"name", "ab", "pr", "geometry"});
-      const auto name = StringMember(ankle, "name", field);
-      ValidateJointName(name, "robot_model.parallel_ankles.name");
-      if (!pair_names.insert(name).second)
-        Fail(field, "duplicate pair: " + name);
-      const auto space = StringMember(selections, name, "ankle_control_space");
-      if (space != "ab" && space != "pr") {
-        Fail("ankle_control_space." + name, "must be ab or pr");
-      }
-      const auto ab = Names(ankle, "ab", field);
-      const auto pr = Names(ankle, "pr", field);
-      AnkleBinding binding;
-      auto &config = binding.config;
-      config.pitch_roll = space == "pr";
-      binding.active = config.pitch_roll ? pr : ab;
-      config.pr_joint_names = pr;
-      config.max_feedback_skew_us =
-          PositiveIntegerMember(skews, name, "ankle_feedback_skew_us");
-      for (std::size_t i = 0; i < 2; ++i) {
-        const auto &a = FindBounds(bounds, ab[i], field);
-        const auto &p = FindBounds(bounds, pr[i], field);
-        constexpr double kPi = 3.14159265358979323846;
-        if (!(a.minimum > -kPi && a.maximum < kPi)) {
-          Fail(field, "actuator bounds must stay inside (-pi, pi): " + ab[i]);
-        }
-        if (!paired.insert(ab[i]).second || !paired.insert(pr[i]).second) {
-          Fail(field, "an axis cannot be shared by ankle bindings");
-        }
-        inactive.insert(config.pitch_roll ? ab[i] : pr[i]);
-        physical.emplace(binding.active[i], ab[i]);
-        config.actuator_min[i] = a.minimum;
-        config.actuator_max[i] = a.maximum;
-        config.actuator_velocity_limit[i] = a.velocity;
-        config.actuator_torque_limit[i] = a.torque;
-        config.geometry.minimum[i] = p.minimum;
-        config.geometry.maximum[i] = p.maximum;
-      }
-      const auto geometry_path = std::string(field) + "." + name + ".geometry";
-      Member(ankle, "geometry", field);
-      ReadGeometry(ankle.at("geometry"), geometry_path, config);
-      bindings.push_back(std::move(binding));
-    }
-  }
-  if (selections.size() != pair_names.size()) {
-    Fail("ankle_control_space",
-         "must name exactly the model's parallel ankles");
-  }
-  if (skews.size() != pair_names.size()) {
-    Fail("ankle_feedback_skew_us",
-         "must name exactly the model's parallel ankles");
-  }
-
-  // Physical actuator order: unpaired joints by themselves, every ankle pair
-  // by its AB names, even when PR is the active space.
-  std::vector<std::string> physical_order;
-  {
-    std::unordered_set<std::string> seen;
-    for (const auto &name : order) {
-      if (inactive.count(name)) continue;
-      const auto mapped = physical.find(name);
-      const auto &actuator = mapped == physical.end() ? name : mapped->second;
-      if (seen.insert(actuator).second) physical_order.push_back(actuator);
-    }
-  }
-
+  // Physical motor records. A bound motor additionally carries the
+  // position/velocity/torque limits that would otherwise live on a joint
+  // record; an ordinary one-to-one actuator keeps its old shape.
   Json model_actuators = Json::object();
-  Json instance_offsets = Json::object();
   if (real) {
     model_actuators = ObjectMember(model, "actuators", kModel);
     if (model_actuators.empty()) {
@@ -496,7 +586,8 @@ RobotLayers ReadRobotLayers(const Json &run,
       const Json &record = it.value();
       CheckKeys(record, path,
                 {"bus", "motor_id", "direction", "reduction_ratio",
-                 "torque_constant", "motor_model"});
+                 "torque_constant", "motor_model", "position_min",
+                 "position_max", "velocity_limit", "torque_limit"});
       const auto bus = Nonempty(record, "bus", path);
       if (!model_bus_names.count(bus)) {
         Fail(path + ".bus", "does not name a configured bus");
@@ -517,6 +608,9 @@ RobotLayers ReadRobotLayers(const Json &run,
       if (torque_constant <= 0.0) {
         Fail(path + ".torque_constant", "must be positive");
       }
+      const bool any_limit =
+          record.contains("position_min") || record.contains("position_max") ||
+          record.contains("velocity_limit") || record.contains("torque_limit");
       Json normalized = {{"bus", bus},
                          {"motor_id", motor_id},
                          {"direction", direction > 0.0 ? 1 : -1},
@@ -524,6 +618,24 @@ RobotLayers ReadRobotLayers(const Json &run,
                          {"torque_constant", torque_constant}};
       if (record.contains("motor_model")) {
         normalized["motor_model"] = Nonempty(record, "motor_model", path);
+      }
+      if (any_limit) {
+        for (const char *key : {"position_min", "position_max",
+                                "velocity_limit", "torque_limit"}) {
+          if (!record.contains(key)) Fail(path + "." + key, "is required");
+        }
+        const Bounds spec{FiniteMember(record, "position_min", path),
+                          FiniteMember(record, "position_max", path),
+                          FiniteMember(record, "velocity_limit", path),
+                          FiniteMember(record, "torque_limit", path)};
+        if (!(spec.minimum < spec.maximum && spec.velocity > 0.0 &&
+              spec.torque > 0.0)) {
+          Fail(path, "invalid motor limits");
+        }
+        normalized["position_min"] = spec.minimum;
+        normalized["position_max"] = spec.maximum;
+        normalized["velocity_limit"] = spec.velocity;
+        normalized["torque_limit"] = spec.torque;
       }
       const std::string address = bus + ":" + std::to_string(motor_id);
       if (!addresses.insert(address).second) {
@@ -533,34 +645,190 @@ RobotLayers ReadRobotLayers(const Json &run,
       // replaces the spelling from the file.
       it.value() = std::move(normalized);
     }
-    const auto require_exact = [&](const Json &mapping,
-                                   const std::string &path) {
-      for (const auto &name : physical_order) {
-        if (!mapping.contains(name)) Fail(path + "." + name, "is required");
+    model["actuators"] = model_actuators;
+  }
+
+  // Active control space per binding. The selected profile has already
+  // replaced any sections it owns, so this map is the effective one.
+  const auto &selections = run.contains("parallel_control_space")
+                               ? ObjectMember(run, "parallel_control_space", "")
+                               : Json::object();
+  const auto &skews = run.contains("parallel_feedback_skew_us")
+                          ? ObjectMember(run, "parallel_feedback_skew_us", "")
+                          : Json::object();
+  std::unordered_map<std::string, ParallelControlSpace> control;
+  for (auto it = selections.begin(); it != selections.end(); ++it) {
+    if (!it->is_string()) {
+      Fail("parallel_control_space." + it.key(),
+           "must be direct_motor or logical_joint");
+    }
+    const auto &space = it->get_ref<const std::string &>();
+    if (space == "direct_motor") {
+      control.emplace(it.key(), ParallelControlSpace::DirectMotor);
+    } else if (space == "logical_joint") {
+      control.emplace(it.key(), ParallelControlSpace::LogicalJoint);
+    } else {
+      Fail("parallel_control_space." + it.key(),
+           "must be direct_motor or logical_joint");
+    }
+  }
+
+  std::vector<ParallelBindingConfig> parallel_bindings;
+  std::unordered_set<std::string> bound_motors;
+  std::unordered_map<std::string, std::pair<std::size_t, std::size_t>>
+      logical_owner;
+  if (model.contains("parallel_bindings")) {
+    constexpr auto field = "robot_model.parallel_bindings";
+    const auto &list = Member(model, "parallel_bindings", kModel);
+    if (!real || !list.is_array() || list.empty() ||
+        list.size() > protocol::kMaxJoints / 2) {
+      Fail(field, "requires Real and a nonempty array of bindings");
+    }
+    if (!run.contains("parallel_feedback_skew_us")) {
+      Fail("parallel_feedback_skew_us",
+           "is required when the model declares parallel bindings");
+    }
+    if (selections.size() != list.size()) {
+      Fail("parallel_control_space",
+           "must name exactly the model's parallel bindings");
+    }
+    if (skews.size() != list.size()) {
+      Fail("parallel_feedback_skew_us",
+           "must name exactly the model's parallel bindings");
+    }
+    std::unordered_set<std::string> binding_names, used_motors;
+    std::size_t binding_index = 0;
+    for (auto &binding : model.at("parallel_bindings")) {
+      CheckKeys(
+          binding, field,
+          {"name", "actuators", "logical_joints", "mechanism", "geometry"});
+      const auto name = StringMember(binding, "name", field);
+      ValidateJointName(name, "robot_model.parallel_bindings.name");
+      if (!binding_names.insert(name).second) {
+        Fail(field, "duplicate binding: " + name);
       }
-      if (mapping.size() != physical_order.size()) {
-        std::unordered_set<std::string> expected(physical_order.begin(),
-                                                 physical_order.end());
-        for (auto it = mapping.begin(); it != mapping.end(); ++it) {
-          if (!expected.count(it.key())) {
-            Fail(path + "." + it.key(), "does not name a physical actuator");
-          }
+      const auto binding_path = std::string(field) + "." + name;
+      const auto mechanism = StringMember(binding, "mechanism", field);
+      if (mechanism != "two_rod_ankle") {
+        Fail(binding_path + ".mechanism", "must equal two_rod_ankle");
+      }
+      const auto actuators = Names(binding, "actuators", field);
+      const auto logical_joints = Names(binding, "logical_joints", field);
+      const auto space = control.find(name);
+      if (space == control.end()) {
+        Fail("parallel_control_space." + name, "is required");
+      }
+      ParallelBindingConfig config;
+      config.name = name;
+      config.actuator_names = actuators;
+      config.logical_joint_names = logical_joints;
+      config.control_space = space->second;
+      config.max_feedback_skew_us =
+          PositiveIntegerMember(skews, name, "parallel_feedback_skew_us");
+      for (std::size_t i = 0; i < 2; ++i) {
+        const std::string &motor = actuators[i];
+        const std::string &logical = logical_joints[i];
+        const auto actuator_it = model_actuators.find(motor);
+        if (actuator_it == model_actuators.end()) {
+          Fail(binding_path + ".actuators",
+               "names an actuator the model does not declare: " + motor);
+        }
+        if (bounds.count(motor) != 0) {
+          Fail(binding_path + ".actuators",
+               "names a logical joint, not a motor: " + motor);
+        }
+        if (model_actuators.contains(logical)) {
+          Fail(binding_path + ".logical_joints",
+               "names a motor, not a logical joint: " + logical);
+        }
+        const Bounds &logical_spec =
+            FindBounds(bounds, logical, binding_path + ".logical_joints");
+        if (!logical_owner.emplace(logical, std::make_pair(binding_index, i))
+                 .second) {
+          Fail(binding_path + ".logical_joints",
+               "an axis cannot be shared by parallel bindings: " + logical);
+        }
+        if (!used_motors.insert(motor).second) {
+          Fail(binding_path + ".actuators",
+               "a motor cannot be shared by parallel bindings: " + motor);
+        }
+        bound_motors.insert(motor);
+        const Json &record = actuator_it.value();
+        if (!record.contains("position_min")) {
+          Fail("robot_model.actuators." + motor,
+               "must declare position, velocity and torque limits for a bound "
+               "motor");
+        }
+        const double minimum = FiniteMember(record, "position_min",
+                                            "robot_model.actuators." + motor);
+        const double maximum = FiniteMember(record, "position_max",
+                                            "robot_model.actuators." + motor);
+        constexpr double kPi = 3.14159265358979323846;
+        if (!(minimum > -kPi && maximum < kPi)) {
+          Fail("robot_model.actuators." + motor,
+               "actuator bounds must stay inside (-pi, pi)");
+        }
+        config.actuator_min[i] = minimum;
+        config.actuator_max[i] = maximum;
+        config.actuator_velocity_limit[i] = FiniteMember(
+            record, "velocity_limit", "robot_model.actuators." + motor);
+        config.actuator_torque_limit[i] = FiniteMember(
+            record, "torque_limit", "robot_model.actuators." + motor);
+        config.geometry.minimum[i] = logical_spec.minimum;
+        config.geometry.maximum[i] = logical_spec.maximum;
+      }
+      const auto geometry_path = binding_path + ".geometry";
+      Member(binding, "geometry", field);
+      ReadGeometry(binding.at("geometry"), geometry_path, config);
+      parallel_bindings.push_back(std::move(config));
+      ++binding_index;
+    }
+    for (auto it = selections.begin(); it != selections.end(); ++it) {
+      if (!binding_names.count(it.key())) {
+        Fail("parallel_control_space." + it.key(),
+             "does not name a declared parallel binding");
+      }
+    }
+    for (auto it = skews.begin(); it != skews.end(); ++it) {
+      if (!binding_names.count(it.key())) {
+        Fail("parallel_feedback_skew_us." + it.key(),
+             "does not name a declared parallel binding");
+      }
+    }
+    ValidateProfileBindingNames(run, binding_names);
+  } else {
+    if (!selections.empty()) {
+      Fail("parallel_control_space",
+           "must be empty when the model declares no parallel bindings");
+    }
+    if (run.contains("parallel_feedback_skew_us")) {
+      // The skew is a Real-only timing setting even when it is an empty map.
+      if (!real) {
+        Fail("parallel_feedback_skew_us", "requires the Real backend");
+      }
+      if (!skews.empty()) {
+        Fail("parallel_feedback_skew_us",
+             "must be empty when the model declares no parallel bindings");
+      }
+    }
+    ValidateProfileBindingNames(run, std::unordered_set<std::string>{});
+  }
+
+  // A limit block on a motor not named by a binding would be ignored by the
+  // layout, which takes ordinary actuator bounds from the logical joint.
+  if (real) {
+    for (auto it = model_actuators.begin(); it != model_actuators.end(); ++it) {
+      if (bound_motors.count(it.key())) {
+        continue;
+      }
+      for (const char *key :
+           {"position_min", "position_max", "velocity_limit", "torque_limit"}) {
+        if (it.value().contains(key)) {
+          Fail("robot_model.actuators." + it.key() + "." + key,
+               "is only allowed for a motor named by a parallel binding");
         }
       }
-    };
-    require_exact(model_actuators, "robot_model.actuators");
-    model["actuators"] = model_actuators;
-    if (!instance.contains("actuators")) {
-      Fail("robot_instance.actuators", "is required for the Real backend");
     }
-    instance_offsets = ObjectMember(instance, "actuators", kInstance);
-    for (auto it = instance_offsets.begin(); it != instance_offsets.end();
-         ++it) {
-      const auto path = "robot_instance.actuators." + it.key();
-      CheckKeys(it.value(), path, {"encoder_offset"});
-      static_cast<void>(FiniteMember(it.value(), "encoder_offset", path));
-    }
-    require_exact(instance_offsets, "robot_instance.actuators");
   }
 
   Json resolved_imu;
@@ -590,21 +858,38 @@ RobotLayers ReadRobotLayers(const Json &run,
     Fail("robot_model.imu", "is required when robot_instance.imu is specified");
   }
 
-  const auto restrictions = run.contains("joint_position_limits")
-                                ? ObjectMember(run, "joint_position_limits", "")
-                                : Json::object();
+  const auto &restrictions =
+      run.contains("joint_position_limits")
+          ? ObjectMember(run, "joint_position_limits", "")
+          : Json::object();
   Json joints = Json::array();
   std::unordered_map<std::string, std::size_t> slots;
   for (const auto &name : order) {
-    if (inactive.count(name)) continue;
     const auto index = joints.size();
     if (index == protocol::kMaxJoints)
       Fail("robot_model.joints", "too many active axes");
-    slots.emplace(name, index);
-    auto spec = bounds.at(name);
-    if (restrictions.contains(name)) {
-      const auto field = "joint_position_limits." + name;
-      const auto &limit = restrictions.at(name);
+    std::string active = name;
+    std::string motor = name;
+    Bounds spec = bounds.at(name);
+    if (const auto owner = logical_owner.find(name);
+        owner != logical_owner.end()) {
+      const ParallelBindingConfig &binding =
+          parallel_bindings[owner->second.first];
+      const std::size_t side = owner->second.second;
+      motor = binding.actuator_names[side];
+      if (binding.control_space == ParallelControlSpace::DirectMotor) {
+        active = motor;
+        spec = {binding.actuator_min[side], binding.actuator_max[side],
+                binding.actuator_velocity_limit[side],
+                binding.actuator_torque_limit[side]};
+      }
+    }
+    if (!slots.emplace(active, index).second)
+      Fail("robot_model.parallel_bindings",
+           "active name is claimed by more than one axis: " + active);
+    if (restrictions.contains(active)) {
+      const auto field = "joint_position_limits." + active;
+      const auto &limit = restrictions.at(active);
       CheckKeys(limit, field, {"min", "max"});
       const auto minimum = FiniteMember(limit, "min", field);
       const auto maximum = FiniteMember(limit, "max", field);
@@ -615,19 +900,29 @@ RobotLayers ReadRobotLayers(const Json &run,
       spec.minimum = minimum;
       spec.maximum = maximum;
     }
-    Json joint = {{"name", name},
+    Json joint = {{"name", active},
                   {"position_min", spec.minimum},
                   {"position_max", spec.maximum}};
     result.velocity_limit[index] = spec.velocity;
     result.torque_limit[index] = spec.torque;
     if (real) {
-      const auto mapped = physical.find(name);
-      const auto &actuator = mapped == physical.end() ? name : mapped->second;
-      joint.update(model_actuators.at(actuator));
-      joint["encoder_offset"] =
-          FiniteMember(instance_offsets.at(actuator), "encoder_offset",
-                       "robot_instance.actuators." + actuator);
-      result.actuator_names.push_back(actuator);
+      const Json &record = model_actuators.at(motor);
+      joint["bus"] = record.at("bus");
+      joint["motor_id"] = record.at("motor_id");
+      joint["direction"] = record.at("direction");
+      joint["reduction_ratio"] = record.at("reduction_ratio");
+      joint["torque_constant"] = record.at("torque_constant");
+      if (record.contains("motor_model")) {
+        joint["motor_model"] = record.at("motor_model");
+      }
+      const auto &offsets = ObjectMember(instance, "actuators", kInstance);
+      const auto offset = offsets.find(motor);
+      if (offset == offsets.end()) {
+        Fail("robot_instance.actuators." + motor, "is required");
+      }
+      joint["encoder_offset"] = FiniteMember(
+          *offset, "encoder_offset", "robot_instance.actuators." + motor);
+      result.actuator_names.push_back(motor);
     }
     joints.push_back(std::move(joint));
   }
@@ -635,11 +930,58 @@ RobotLayers ReadRobotLayers(const Json &run,
     if (!slots.count(it.key()))
       Fail("joint_position_limits." + it.key(), "unknown active axis");
   }
-  for (auto &binding : bindings) {
-    for (std::size_t i = 0; i < 2; ++i)
-      binding.config.slots[i] = slots.at(binding.active[i]);
-    result.parallel_ankles.push_back(std::move(binding.config));
+
+  // Pair slots are binding order, not the model's logical order and not the
+  // order the two names happen to occupy in the active layout.
+  for (ParallelBindingConfig &binding : parallel_bindings) {
+    for (std::size_t side = 0; side < 2; ++side) {
+      const std::string &active =
+          binding.control_space == ParallelControlSpace::DirectMotor
+              ? binding.actuator_names[side]
+              : binding.logical_joint_names[side];
+      binding.active_slots[side] = slots.at(active);
+    }
   }
+
+  // Every declared motor must be covered exactly once by the active layout,
+  // and the instance must calibrate exactly those motors.
+  if (real) {
+    std::vector<std::string> physical_order;
+    physical_order.reserve(result.actuator_names.size());
+    for (const std::string &name : result.actuator_names) {
+      physical_order.push_back(name);
+    }
+    const auto require_exact = [&](const Json &mapping,
+                                   const std::string &path) {
+      for (const auto &name : physical_order) {
+        if (!mapping.contains(name)) Fail(path + "." + name, "is required");
+      }
+      if (mapping.size() != physical_order.size()) {
+        std::unordered_set<std::string> expected(physical_order.begin(),
+                                                 physical_order.end());
+        for (auto it = mapping.begin(); it != mapping.end(); ++it) {
+          if (!expected.count(it.key())) {
+            Fail(path + "." + it.key(), "does not name a physical actuator");
+          }
+        }
+      }
+    };
+    require_exact(model_actuators, "robot_model.actuators");
+    if (!instance.contains("actuators")) {
+      Fail("robot_instance.actuators", "is required for the Real backend");
+    }
+    const auto &instance_offsets =
+        ObjectMember(instance, "actuators", kInstance);
+    for (auto it = instance_offsets.begin(); it != instance_offsets.end();
+         ++it) {
+      const auto path = "robot_instance.actuators." + it.key();
+      CheckKeys(it.value(), path, {"encoder_offset"});
+      static_cast<void>(FiniteMember(it.value(), "encoder_offset", path));
+    }
+    require_exact(instance_offsets, "robot_instance.actuators");
+  }
+
+  result.logical_joint_names = order;
   result.robot = {{"units", units}, {"joints", std::move(joints)}};
   if (real) {
     result.robot["buses"] = std::move(resolved_buses);
@@ -647,6 +989,8 @@ RobotLayers ReadRobotLayers(const Json &run,
   } else if (sim) {
     result.simulation = ReadSimulationLayers(instance, instance_path);
   }
+  result.parallel_bindings = std::move(parallel_bindings);
   return result;
 }
+
 }  // namespace irmv::configuration::detail

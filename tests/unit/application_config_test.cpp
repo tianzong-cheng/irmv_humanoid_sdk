@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 #include <string>
 #include <string_view>
+#include <tuple>
 
 #include "irmv/configuration/config.hpp"
 #include "support/check.hpp"
@@ -264,6 +265,81 @@ ConfigOverrides OverrideDomain(std::uint32_t domain) {
   ConfigOverrides overrides;
   overrides.dds_domain = domain;
   return overrides;
+}
+
+nlohmann::json JointMap(const std::vector<std::string>& names, double value) {
+  nlohmann::json mapping = nlohmann::json::object();
+  for (const std::string& name : names) mapping[name] = value;
+  return mapping;
+}
+
+nlohmann::json ApplicationBody(const std::vector<std::string>& names,
+                               const std::string& policy_path) {
+  nlohmann::json gains = nlohmann::json::object();
+  nlohmann::json target = nlohmann::json::object();
+  for (const std::string& name : names) {
+    gains[name] = {{"kp", 10.0}, {"kd", 1.0}};
+    target[name] = 0.0;
+  }
+  return {
+      {"initialization",
+       {{"target_position", target},
+        {"gains", gains},
+        {"trajectory",
+         {{"duration_us", 500000},
+          {"position_tolerance", 0.02},
+          {"velocity_tolerance", 0.05},
+          {"stable_window_us", 100000},
+          {"deadline_us", 2000000}}}}},
+      {"supervision",
+       {{"target_period_us", 20000},
+        {"heartbeat_period_us", 50000},
+        {"request_retry_us", 50000},
+        {"request_deadline_us", 1000000},
+        {"state_timeout_us", 150000}}},
+      {"policy",
+       {{"model_path", policy_path.empty() ? nlohmann::json(nullptr)
+                                           : nlohmann::json(policy_path)},
+        {"inference_timeout_us", 100000}}},
+      {"external_producer",
+       {{"prepare_timeout_us", 1000000}, {"registration_timeout_us", 1000000}}},
+  };
+}
+
+nlohmann::json RuntimeBody(const std::vector<std::string>& names, double gain) {
+  return {{"control_hz", 500},
+          {"damping", {{"kd", JointMap(names, gain)}}},
+          {"safety",
+           {{"joint_velocity_limits", JointMap(names, 10.0)},
+            {"torque_limits", JointMap(names, 20.0)},
+            {"target_velocity_limits", JointMap(names, 10.0)},
+            {"command_limits",
+             {{"kp", JointMap(names, 100.0)},
+              {"kd", JointMap(names, 10.0)},
+              {"tau_ff", JointMap(names, 5.0)}}},
+            {"timeouts",
+             {{"command_us", 100000},
+              {"source_state_us", 150000},
+              {"feedback_us", 20000},
+              {"imu_us", 20000},
+              {"supervisor_us", 300000}}}}},
+          {"boot",
+           {{"frequency_grace_us", 1000000},
+            {"healthy_window_us", 100000},
+            {"deadline_us", 2000000},
+            {"minimum_frequency_hz", 400.0}}},
+          {"recovery",
+           {{"healthy_window_us", 100000}, {"minimum_frequency_hz", 400.0}}},
+          {"imu_required", false},
+          {"continuity",
+           {{"position_delta", JointMap(names, 0.1)},
+            {"velocity_delta", JointMap(names, 0.5)},
+            {"torque_delta", JointMap(names, 5.0)}}},
+          {"state_window_capacity", 1024}};
+}
+
+std::vector<std::string> Names(std::initializer_list<const char*> values) {
+  return std::vector<std::string>(values.begin(), values.end());
 }
 
 }  // namespace
@@ -922,6 +998,190 @@ int main() {
       rejected = error.field_path() == "runtime.imu_required";
     }
     CHECK(rejected);
+  }
+
+  // A mixed active layout (one binding direct motor, one binding logical)
+  // selects its own profile before either the runtime or the application
+  // parses. The profile replaces the joint-keyed sections wholesale and points
+  // at its own policy asset; the unused profile's path never enters the
+  // application identity.
+  {
+    nlohmann::json model = {
+        {"schema_version", 1},
+        {"model_id", "mixed-demo"},
+        {"revision", "1"},
+        {"units",
+         {{"position", "rad"}, {"velocity", "rad_s"}, {"torque", "Nm"}}},
+        {"joints", nlohmann::json::array({{{"name", "alpha"},
+                                           {"position_min", -1.0},
+                                           {"position_max", 1.0},
+                                           {"velocity_limit", 10.0},
+                                           {"torque_limit", 20.0}},
+                                          {{"name", "beta"},
+                                           {"position_min", -0.4},
+                                           {"position_max", 0.4},
+                                           {"velocity_limit", 10.0},
+                                           {"torque_limit", 20.0}},
+                                          {{"name", "gamma"},
+                                           {"position_min", -1.0},
+                                           {"position_max", 1.0},
+                                           {"velocity_limit", 10.0},
+                                           {"torque_limit", 20.0}},
+                                          {{"name", "delta"},
+                                           {"position_min", -0.3},
+                                           {"position_max", 0.3},
+                                           {"velocity_limit", 10.0},
+                                           {"torque_limit", 20.0}}})},
+        {"buses", nlohmann::json::array({{{"name", "can0"},
+                                          {"device_type", 41},
+                                          {"arbitration_bps", 1000000},
+                                          {"data_bps", 5000000},
+                                          {"iso_mode", true},
+                                          {"resistance_enabled", false}},
+                                         {{"name", "can1"},
+                                          {"device_type", 41},
+                                          {"arbitration_bps", 1000000},
+                                          {"data_bps", 5000000},
+                                          {"iso_mode", false},
+                                          {"resistance_enabled", false}}})},
+        {"actuators", nlohmann::json::object()},
+    };
+    for (const auto& [name, bus, motor_id] :
+         {std::tuple<const char*, const char*, std::uint32_t>{"m1", "can1", 7},
+          {"m2", "can0", 1},
+          {"m3", "can1", 8},
+          {"m4", "can0", 2}}) {
+      model["actuators"][name] = {
+          {"bus", bus},           {"motor_id", motor_id},
+          {"direction", 1},       {"reduction_ratio", 1},
+          {"torque_constant", 1}, {"position_min", -0.6},
+          {"position_max", 0.6},  {"velocity_limit", 10.0},
+          {"torque_limit", 20.0}};
+    }
+    nlohmann::json rods = nlohmann::json::array();
+    for (const double y : {-0.02, 0.02}) {
+      rods.push_back({{"pivot", {0.03, y, 0.15}},
+                      {"crank_cos", {0.01, 0, 0}},
+                      {"crank_sin", {0, 0, 0.01}},
+                      {"foot_attachment", {0.04, y, 0}},
+                      {"length", 0.15},
+                      {"branch", 1}});
+    }
+    model["parallel_bindings"] = nlohmann::json::array(
+        {{{"name", "b1"},
+          {"actuators", {"m1", "m2"}},
+          {"logical_joints", {"beta", "alpha"}},
+          {"mechanism", "two_rod_ankle"},
+          {"geometry",
+           {{"rods", rods}, {"roll_origin", {0, 0, 0}}, {"seed", {0, 0}}}}},
+         {{"name", "b2"},
+          {"actuators", {"m3", "m4"}},
+          {"logical_joints", {"delta", "gamma"}},
+          {"mechanism", "two_rod_ankle"},
+          {"geometry",
+           {{"rods", rods}, {"roll_origin", {0, 0, 0}}, {"seed", {0, 0}}}}}});
+    const nlohmann::json instance = {
+        {"schema_version", 1},
+        {"robot_model", "model.json"},
+        {"backend", "real"},
+        {"buses",
+         {{"can0", {{"device_index", 0}, {"channel", 0}}},
+          {"can1", {{"device_index", 1}, {"channel", 1}}}}},
+        {"actuators",
+         {{"m1", {{"encoder_offset", 0.0}}},
+          {"m2", {{"encoder_offset", 0.1}}},
+          {"m3", {{"encoder_offset", 0.2}}},
+          {"m4", {{"encoder_offset", 0.3}}}}}};
+
+    const auto all_logical = Names({"alpha", "beta", "gamma", "delta"});
+    const auto mixed = Names({"m2", "m1", "gamma", "delta"});
+    nlohmann::json base_run = {
+        {"schema_version", 1},
+        {"robot_instance", "instance.json"},
+        {"runtime", RuntimeBody(all_logical, 2.0)},
+        {"application", ApplicationBody(all_logical, "")},
+        {"input",
+         {{"intent_timeout_us", 500000},
+          {"repeat_guard_us", 250000},
+          {"bindings",
+           {{"emergency_stop", " "},
+            {"damping", "d"},
+            {"initialize", "i"},
+            {"zero_torque", "z"},
+            {"reset", "r"},
+            {"exit", "x"}}}}},
+        {"telemetry",
+         {{"level", "INFO"},
+          {"directory", "logs"},
+          {"rotate_bytes", 1048576},
+          {"retained_files", 3},
+          {"queue_capacity", 1024}}},
+        {"dds", {{"domain", 1}, {"interface", "lo"}}},
+        {"parallel_control_space",
+         {{"b1", "logical_joint"}, {"b2", "logical_joint"}}},
+        {"parallel_feedback_skew_us", {{"b1", 1000}, {"b2", 1000}}}};
+    const TemporaryConfig base_file(base_run, instance, model);
+    const ApplicationConfig base = LoadApplicationConfig(base_file.path());
+    CHECK(base.joint_names() == all_logical);
+
+    nlohmann::json profiles = nlohmann::json::array();
+    profiles.push_back(
+        {{"selection", {{"b1", "direct_motor"}, {"b2", "logical_joint"}}},
+         {"overrides",
+          {{"runtime",
+            {{"damping", {{"kd", JointMap(mixed, 7.0)}}},
+             {"safety",
+              {{"joint_velocity_limits", JointMap(mixed, 10.0)},
+               {"torque_limits", JointMap(mixed, 20.0)},
+               {"target_velocity_limits", JointMap(mixed, 10.0)},
+               {"command_limits",
+                {{"kp", JointMap(mixed, 100.0)},
+                 {"kd", JointMap(mixed, 10.0)},
+                 {"tau_ff", JointMap(mixed, 5.0)}}},
+               {"timeouts",
+                {{"command_us", 100000},
+                 {"source_state_us", 150000},
+                 {"feedback_us", 20000},
+                 {"imu_us", 20000},
+                 {"supervisor_us", 300000}}}}},
+             {"continuity",
+              {{"position_delta", JointMap(mixed, 0.1)},
+               {"velocity_delta", JointMap(mixed, 0.5)},
+               {"torque_delta", JointMap(mixed, 5.0)}}}}},
+           {"application",
+            {{"initialization", ApplicationBody(mixed, "")["initialization"]},
+             {"policy",
+              ApplicationBody(mixed, "policy_direct.onnx")["policy"]}}}}}});
+    profiles.push_back(
+        {{"selection", {{"b1", "direct_motor"}, {"b2", "direct_motor"}}},
+         {"overrides",
+          {{"application",
+            {{"policy",
+              ApplicationBody(mixed, "policy_unused.onnx")["policy"]}}}}}});
+    nlohmann::json run = base_run;
+    run["parallel_control_space"] = {{"b1", "direct_motor"},
+                                     {"b2", "logical_joint"}};
+    run["parallel_control_profiles"] = profiles;
+    const TemporaryConfig profiled_file(run, instance, model);
+    const ApplicationConfig profiled =
+        LoadApplicationConfig(profiled_file.path());
+    CHECK(profiled.joint_names() == mixed);
+    CHECK(profiled.runtime.damping_kd[0] == 7.0);
+    CHECK(profiled.policy.model_path ==
+          (profiled_file.directory() / "policy_direct.onnx"));
+    CHECK(profiled.application_config_id != base.application_config_id);
+    // The unused profile's asset is not part of the effective identity: the
+    // runtime digest ignores an unused selection entirely, and the effective
+    // application still points at the matching profile's file.
+    nlohmann::json changed = run;
+    changed["parallel_control_profiles"][1]["overrides"]["application"]
+           ["policy"]["model_path"] = "policy_other_unused.onnx";
+    const TemporaryConfig changed_file(changed, instance, model);
+    const ApplicationConfig changed_config =
+        LoadApplicationConfig(changed_file.path());
+    CHECK(LoadConfig(changed_file.path()).config_id ==
+          LoadConfig(profiled_file.path()).config_id);
+    CHECK(changed_config.policy.model_path.filename() == "policy_direct.onnx");
   }
   return 0;
 }

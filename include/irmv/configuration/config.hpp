@@ -64,10 +64,33 @@ struct ImuConfig {
   std::uint32_t baudrate{0};
 };
 
-struct ParallelAnkleConfig {
-  std::array<std::size_t, 2> slots{};
-  bool pitch_roll{false};
-  std::array<std::string, 2> pr_joint_names{};
+struct HardwareConfig {
+  std::vector<BusConfig> buses;
+  std::vector<HardwareJointConfig> joints;
+  std::optional<ImuConfig> imu;
+};
+
+// One parallel binding's active control coordinates. `DirectMotor` exposes
+// the calibrated motors to the policy; `LogicalJoint` exposes the solved
+// logical joints. The choice is fixed at startup and applies to feedback,
+// targets, gains, limits and command interpretation of the group.
+enum class ParallelControlSpace {
+  DirectMotor,
+  LogicalJoint,
+};
+
+// A named coupling of two motors and two logical joints, resolved once at
+// startup. The two name arrays keep the binding's own order, not the order the
+// names happen to occupy in the model or in the active layout; geometry rows
+// follow the actuator order and columns follow the logical-joint order.
+struct ParallelBindingConfig {
+  std::string name;
+  std::array<std::string, 2> actuator_names;
+  std::array<std::string, 2> logical_joint_names;
+  // Indices into RuntimeConfig::joint_names, in binding order, of the active
+  // coordinates the policy sees.
+  std::array<std::size_t, 2> active_slots{};
+  ParallelControlSpace control_space{ParallelControlSpace::LogicalJoint};
   kinematics::TwoRodAnkleGeometry geometry;
   kinematics::AxisPair seed{};
   kinematics::AxisPair actuator_min{};
@@ -75,13 +98,6 @@ struct ParallelAnkleConfig {
   kinematics::AxisPair actuator_velocity_limit{};
   kinematics::AxisPair actuator_torque_limit{};
   protocol::TimeUs max_feedback_skew_us{0};
-};
-
-struct HardwareConfig {
-  std::vector<BusConfig> buses;
-  std::vector<HardwareJointConfig> joints;
-  std::optional<ImuConfig> imu;
-  std::vector<ParallelAnkleConfig> parallel_ankles;
 };
 
 struct TimeoutConfig {
@@ -212,6 +228,10 @@ struct RuntimeConfig {
   char bench_key{'b'};
 
   std::vector<std::string> joint_names;
+  // The model's logical joints in their own declaration order. This is the
+  // display/bench layout and stays independent of `joint_names`, which follows
+  // the selected direct-motor or logical-joint coordinate.
+  std::vector<std::string> logical_joint_names;
   JointArray position_min{};
   JointArray position_max{};
 
@@ -243,6 +263,9 @@ struct RuntimeConfig {
   DdsConfig dds;
   std::optional<HardwareConfig> hardware;
   std::optional<SimulationConfig> simulation;
+  // Resolved parallel bindings in model declaration order. Empty for an
+  // ordinary one-to-one deployment.
+  std::vector<ParallelBindingConfig> parallel_bindings;
   std::string config_id;
   std::string layout_id;
 

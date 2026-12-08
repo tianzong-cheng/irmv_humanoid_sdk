@@ -648,7 +648,7 @@ int main() {
   // A coupled mechanism is refused even with the attestation.
   {
     auto config = IsolatedConfig();
-    config.hardware->parallel_ankles.push_back({});
+    config.parallel_bindings.push_back({});
     Fixture fixture;
     Prime(fixture);
     CHECK(CallWithConfig(fixture, config, LoadArgs()) == 2);

@@ -7,6 +7,7 @@
 
 #include "irmv/configuration/sha256.hpp"
 #include "parse_helpers.hpp"
+#include "robot_layers.hpp"
 
 namespace irmv::configuration {
 namespace {
@@ -497,8 +498,12 @@ ApplicationConfig LoadApplicationConfig(const std::filesystem::path &path,
   // from LoadConfig's own canonical form.
   config.runtime = LoadConfig(path, overrides);
   const Json document = detail::LoadDocument(path);
+  // The runtime loader applied the same resolution before parsing its
+  // sections; the application must read the document that profile produced,
+  // not the raw base maps.
+  const Json effective = detail::ResolveParallelControlProfiles(document);
   const std::string application_path = "application";
-  const Json &application = ObjectMember(document, "application", "");
+  const Json &application = ObjectMember(effective, "application", "");
   ReadInitialization(
       ObjectMember(application, "initialization", application_path),
       application_path + ".initialization", config.runtime,
@@ -510,7 +515,7 @@ ApplicationConfig LoadApplicationConfig(const std::filesystem::path &path,
              config.policy);
   ReadExternalProducer(application, application_path, config.supervision,
                        config.external_producer);
-  ReadInput(ObjectMember(document, "input", ""), "input",
+  ReadInput(ObjectMember(effective, "input", ""), "input",
             config.runtime.bench_key, config.input);
   if (config.runtime.simulation) {
     // The loop wakes each control tick; periodic work must land on that grid.

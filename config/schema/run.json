@@ -4,7 +4,7 @@
   "title": "IRMV run configuration",
   "type": "object",
   "additionalProperties": false,
-  "$comment": "Run layer of the three-layer configuration. robot_instance names the robot-instance document, which in turn names the robot-model document; relative paths resolve against the directory of the declaring file. This layer never declares the backend or a simulation section: the instance owns both. LoadConfig derives the backend and deployment kind from the instance, resolves all three layers once, and rejects the legacy single-file robot object. Cross-file rules that a single JSON Schema cannot express are enforced by LoadConfig: the active logical layout comes from the model and ankle_control_space, joint_position_limits narrow but never widen the model position bounds, runtime joint_velocity_limits and torque_limits narrow the model limits, every active logical name is complete and unique, ankle_control_space names exactly the model's parallel ankles, ankle_feedback_skew_us names exactly those pairs with positive values, and only Real may select a parallel pair.",
+  "$comment": "Run layer of the three-layer configuration. robot_instance names the robot-instance document, which in turn names the robot-model document; relative paths resolve against the directory of the declaring file. This layer never declares the backend or a simulation section: the instance owns both. LoadConfig derives the backend and deployment kind from the instance, resolves all three layers once, and rejects the legacy single-file robot object. Cross-file rules that a single JSON Schema cannot express are enforced by LoadConfig: the active layout comes from the model joints and parallel_control_space, joint_position_limits narrow but never widen the active position bounds, runtime joint_velocity_limits and torque_limits narrow the active limits, every active name is complete and unique, parallel_control_space names exactly the model's parallel bindings, parallel_feedback_skew_us names exactly those bindings with positive values, and only Real may declare parallel bindings. If parallel_control_profiles are declared, a selection that is not all logical_joint must match exactly one profile's selection and that profile's sections replace the base sections wholesale before any other parsing.",
   "required": [
     "schema_version",
     "robot_instance",
@@ -51,7 +51,7 @@
       },
       "$comment": "Optional runtime narrowing of the active logical joints' position bounds. Names are the active logical slot names; LoadConfig requires min < max, requires each range to be contained in the model bound of that joint, and rejects a name that is not active in the resolved layout."
     },
-    "ankle_control_space": {
+    "parallel_control_space": {
       "type": "object",
       "maxProperties": 32,
       "propertyNames": {
@@ -59,13 +59,13 @@
       },
       "additionalProperties": {
         "enum": [
-          "ab",
-          "pr"
+          "direct_motor",
+          "logical_joint"
         ]
       },
-      "$comment": "Pair name (from the model's parallel_ankles) to the run's control coordinate: ab is the calibrated actuator output space, pr is pitch/roll. Optional and empty only when the model has no parallel ankle pair; a pair without an entry is an error, never an implicit default. LoadConfig refuses a pair name the model does not declare, refuses any entry when the instance backend is not real, and requires both logical axes of the chosen space to resolve to distinct names."
+      "$comment": "Binding name (from the model's parallel_bindings) to the run's active control coordinate: direct_motor exposes the calibrated motors, logical_joint exposes the solved logical joints. Optional and empty only when the model has no parallel binding; a binding without an entry is an error, never an implicit default. LoadConfig refuses a name the model does not declare, refuses a nonempty map when the backend is not Real, and requires the resulting active names to be distinct."
     },
-    "ankle_feedback_skew_us": {
+    "parallel_feedback_skew_us": {
       "type": "object",
       "maxProperties": 32,
       "propertyNames": {
@@ -74,7 +74,74 @@
       "additionalProperties": {
         "$ref": "#/$defs/positiveTimeUs"
       },
-      "$comment": "Pair name (from the model's parallel_ankles) to the maximum receive-stamp skew in microseconds between the two actuator samples that may form one valid pair. Required when the model declares parallel ankles, with exactly one entry per pair; omitted or empty when the model has none. This is a run timing property, not geometry or encoder calibration."
+      "$comment": "Binding name (from the model's parallel_bindings) to the maximum receive-stamp skew in microseconds between the two motor samples that may form one valid pair. Required for a Real deployment that declares bindings, with exactly one entry per binding; omitted or empty otherwise. This is a run timing property, not geometry or encoder calibration, and is illegal for Sim and Fake."
+    },
+    "parallel_control_profiles": {
+      "type": "array",
+      "minItems": 1,
+      "$comment": "Optional mode-specific overrides. Each entry declares one exact selection map and the named sections it replaces wholesale while that selection is active. A selection that is not all logical_joint must match exactly one entry; the all-logical base layout uses the run's own sections and consults no profile. Unused entries are never parsed into the effective configuration or its identity.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "selection",
+          "overrides"
+        ],
+        "properties": {
+          "selection": {
+            "type": "object",
+            "minProperties": 1,
+            "maxProperties": 32,
+            "propertyNames": {
+              "$ref": "#/$defs/jointName"
+            },
+            "additionalProperties": {
+              "enum": [
+                "direct_motor",
+                "logical_joint"
+              ]
+            },
+            "$comment": "A complete binding-name to control-space map. Two profiles may not declare the same map."
+          },
+          "overrides": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "joint_position_limits": {
+                "$ref": "#/properties/joint_position_limits"
+              },
+              "runtime": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "damping": {
+                    "$ref": "#/properties/runtime/properties/damping"
+                  },
+                  "safety": {
+                    "$ref": "#/properties/runtime/properties/safety"
+                  },
+                  "continuity": {
+                    "$ref": "#/properties/runtime/properties/continuity"
+                  }
+                }
+              },
+              "application": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "initialization": {
+                    "$ref": "#/properties/application/properties/initialization"
+                  },
+                  "policy": {
+                    "$ref": "#/properties/application/properties/policy"
+                  }
+                }
+              }
+            },
+            "$comment": "Only these sections may be replaced, and each replacement is wholesale: the profile owns every key of the section while its selection is active. policy_overrides, supervision, input and the selection itself cannot be overridden."
+          }
+        }
+      }
     },
     "runtime": {
       "type": "object",
