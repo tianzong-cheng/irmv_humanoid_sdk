@@ -725,9 +725,10 @@ std::size_t Recorder::Impl::DrainInto() {
       continue;
     }
     if (parallel_binding_count != 0 &&
-        sample.parallel.count != parallel_binding_count) {
-      // The extension's width is the run's declaration. A sample of another
-      // binding count would make later rows of the chunk ambiguous.
+        sample.parallel.count > parallel_binding_count) {
+      // The extension's width is the run's declaration. A wider sample would
+      // make later rows of the chunk ambiguous. A short snapshot is the same
+      // run before its first paired feedback; WriteChunk zero-fills it.
       continue;
     }
     if (parallel_binding_count == 0 && sample.parallel.count != 0) {

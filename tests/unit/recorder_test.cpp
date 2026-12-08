@@ -435,13 +435,15 @@ RecordSample MakeParallelSample(Sequence state_seq) {
 }
 
 bool StartParallelRecorder(Recorder *recorder,
-                           const std::filesystem::path &directory) {
+                           const std::filesystem::path &directory,
+                           irmv::telemetry::LiveTelemetryOptions live = {}) {
   RecorderConfig config;
   config.enabled = true;
   config.sample_hz = 100;
   config.directory = directory;
   std::string error;
-  const bool started = recorder->Start(config, ParallelMetadata(), &error);
+  const bool started =
+      recorder->Start(config, ParallelMetadata(), &error, std::move(live));
   if (!started) {
     std::cerr << "parallel recorder start failed: " << error << '\n';
   }
@@ -1364,6 +1366,70 @@ int ParallelExtensionDamaged() {
   return 0;
 }
 
+// A version-5 run may begin before the engine supplied its first paired
+// feedback: a zero-binding snapshot is the same run's empty row, not a sample
+// of another width. History and the live tail both keep it, and the writer
+// fills the declared extension width until a populated row arrives.
+int ParallelShortSnapshotBeforeFeedback() {
+  const std::filesystem::path directory = MakeDirectory();
+  struct Capture {
+    std::mutex mutex;
+    std::vector<std::string> messages;
+  } capture;
+  const auto hook = [](void *context, std::string_view bytes) {
+    auto &messages = *static_cast<Capture *>(context);
+    const std::lock_guard<std::mutex> lock(messages.mutex);
+    messages.messages.emplace_back(bytes);
+    return 0;
+  };
+  irmv::telemetry::SetLiveTelemetrySendHookForTest(hook, &capture);
+
+  Recorder recorder;
+  irmv::telemetry::LiveTelemetryOptions live;
+  live.socket_path = "/tmp/irmv-parallel-short-live-test.sock";
+  CHECK(StartParallelRecorder(&recorder, directory, live));
+  RecordSample empty = MakeParallelSample(1);
+  empty.parallel = {};
+  RecordSample populated = MakeParallelSample(2);
+  CHECK(recorder.TryRecord(empty));
+  CHECK(recorder.TryRecord(populated));
+  CHECK(recorder.Stop());
+  irmv::telemetry::SetLiveTelemetrySendHookForTest(nullptr, nullptr);
+
+  RecordReader reader;
+  std::string error;
+  CHECK(RecordReader::Open(recorder.run_directory(), &reader, &error));
+  RecordRange range;
+  CHECK(reader.ReadRange(0, ~0ULL, &range));
+  CHECK(range.ok);
+  CHECK(range.samples.size() == 2);
+  CHECK(range.samples[0].state_seq == empty.state_seq);
+  CHECK(range.samples[0].parallel.count == 0);
+  CHECK(range.samples[1] == populated);
+  // The short row still occupies the run's declared extension width.
+  const std::filesystem::path chunk =
+      recorder.run_directory() / reader.chunks().front().file;
+  CHECK(std::filesystem::file_size(chunk) ==
+        kChunkHeaderBytes + ChunkPayloadBytes(2, 2, 1));
+
+  std::vector<nlohmann::json> live_samples;
+  {
+    const std::lock_guard<std::mutex> lock(capture.mutex);
+    for (const std::string &message : capture.messages) {
+      const nlohmann::json envelope = nlohmann::json::parse(message);
+      if (envelope["kind"] == "sample") {
+        live_samples.push_back(envelope["payload"]);
+      }
+    }
+  }
+  CHECK(live_samples.size() == 2);
+  CHECK(live_samples[0]["state_seq"] == std::to_string(empty.state_seq));
+  CHECK(live_samples[0].find("parallel_feedback") == live_samples[0].end());
+  CHECK(live_samples[1]["parallel_feedback"].size() == 1);
+  std::filesystem::remove_all(directory);
+  return 0;
+}
+
 // Every group at the supported maximum, together with the bench-pose arrays a
 // paired Real run always carries, still fits the live envelope. Raw rotor
 // diagnostics are persisted in the v5 run but are not part of the per-sample
@@ -1463,6 +1529,7 @@ int main() {
   failures += WideTimestampsAndJointValidity();
   failures += ParallelChunkRoundTrip();
   failures += ParallelExtensionDamaged();
+  failures += ParallelShortSnapshotBeforeFeedback();
   failures += ParallelLiveEnvelope();
   failures += BlockedWriterDoesNotBlockStop();
   failures += ProducerAfterDecrementDoesNotTouchSharedState();
