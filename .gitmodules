@@ -6,5 +6,5 @@
 	url = git@codeup.aliyun.com:609a653640d06141cf86953a/yis_imu_driver.git
 [submodule "deps/irmv-humanoid-v3-description"]
 	path = deps/irmv-humanoid-v3-description
-	url = https://github.com/tianzong-cheng/irmv-humanoid-v3-description.git
+	url = git@github.com:tianzong-cheng/irmv-humanoid-v3-description.git
 	branch = lower-body-only
