@@ -150,6 +150,10 @@ def _selected_profile(layers):
         return None
     if all(value == "logical_joint" for value in selection.values()):
         return None
+    # A run without the optional profiles array is valid: the C++ loader
+    # returns the base document unchanged before it looks for a match.
+    if "parallel_control_profiles" not in layers.run:
+        return None
     profiles = layers.run.get("parallel_control_profiles")
     if isinstance(profiles, list):
         for profile in profiles:

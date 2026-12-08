@@ -1118,6 +1118,79 @@ class AssetTest(unittest.TestCase):
                     converter=unexpected_conversion,
                 )
 
+    def test_prepared_launch_without_profiles_uses_base_policy(self):
+        import json
+
+        from simulation.model_launch import prepare_snapshot
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "robot.urdf").write_text(
+                '<robot name="shared"><link name="base"/></robot>'
+            )
+            policy = root / "base_policy.onnx"
+            policy.write_bytes(b"base policy")
+            model = dict(
+                schema_version=1,
+                model_id="m",
+                revision="1",
+                units=dict(position="rad", velocity="rad_s", torque="Nm"),
+                joints=[
+                    dict(
+                        name="j0",
+                        position_min=-1,
+                        position_max=1,
+                        velocity_limit=1,
+                        torque_limit=1,
+                    )
+                ],
+                urdf_path="robot.urdf",
+                imu_link="base",
+            )
+            simulation = dict(
+                schema_version=1,
+                engine="mujoco_warp",
+                physics_dt_us=1000,
+                model_path="prepared.xml",
+            )
+            run = dict(
+                schema_version=1,
+                robot_instance="instance.json",
+                parallel_control_space=dict(ankle="direct_motor"),
+                application=dict(policy=dict(model_path=policy.name)),
+            )
+            instance = dict(
+                schema_version=1,
+                robot_model="model.json",
+                backend="sim",
+                simulation="simulation.json",
+            )
+            for name, document in (
+                ("model.json", model),
+                ("simulation.json", simulation),
+                ("instance.json", instance),
+                ("run.json", run),
+            ):
+                (root / name).write_text(json.dumps(document))
+
+            def unexpected_conversion(*args, **kwargs):
+                raise AssertionError("an already prepared asset was converted")
+
+            # A direct-motor selection without the optional profiles key is a
+            # valid run and keeps the base policy, exactly as the C++ loader
+            # does before it consults any profile.
+            snapshot = prepare_snapshot(
+                root / "run.json",
+                metadata_python="/unused",
+                converter=unexpected_conversion,
+            )
+            private_run = json.loads(snapshot.config.read_text())
+            self.assertNotIn("parallel_control_profiles", private_run)
+            self.assertEqual(
+                private_run["application"]["policy"]["model_path"],
+                str(policy.resolve()),
+            )
+
     def test_offline_resolver_loads_external_simulation_only(self):
         import json
 
