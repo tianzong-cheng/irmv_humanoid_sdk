@@ -642,8 +642,10 @@ def _evaluate(m, report):
         raise ValueError("asset closure mismatch")
     if normalized["asset_digest"] != asset["prepared_closure"]["digest"]:
         raise ValueError("config asset mismatch")
-    if sha256(paths["policy"]) != asset["policy_sha256"]:
-        raise ValueError("policy binding mismatch")
+    from .assets import admit_engine_mapping, admit_policy_sha256
+
+    admit_policy_sha256(asset, sha256(paths["policy"]))
+    admit_engine_mapping(asset, normalized["engine_config"])
     if any(
         evidence.get(k) != v
         for k, v in dict(
@@ -733,9 +735,27 @@ def _evaluate(m, report):
         raise ValueError("training source digest mismatch")
     metrics = report["metrics"]
     context = {}
-    metrics["configured_torque_limits_Nm"] = [
-        cfg["runtime"]["safety"]["torque_limits"][name] for name in layers.joint_names()
-    ]
+    # The normalizer is the C++ authority for the effective selected profile.
+    # Use its active layout when present; the fallback keeps legacy artifacts
+    # readable and never re-resolves a profile in Python.
+    layout = normalized.get("sdk_layout", {})
+    reported_names = layout.get("active_joint_names")
+    reported_limits = layout.get("active_torque_limits")
+    if (
+        isinstance(reported_names, list)
+        and isinstance(reported_limits, list)
+        and len(reported_names) == len(reported_limits)
+        and all(isinstance(name, str) for name in reported_names)
+        and all(isinstance(limit, (int, float)) for limit in reported_limits)
+    ):
+        active_names = tuple(reported_names)
+        active_limits = list(reported_limits)
+    else:
+        active_names = layers.active_joint_names()
+        active_limits = [
+            cfg["runtime"]["safety"]["torque_limits"][name] for name in active_names
+        ]
+    metrics["configured_torque_limits_Nm"] = active_limits
     metrics["saturation_limit_provenance"] = m["configured_limit_provenance"]
     try:
         audit_evidence(
@@ -766,11 +786,13 @@ def _evaluate(m, report):
         and summary["provenance"].get("engine_factory") != "simulation.main.warp_engine"
     ):
         report["reasons"].append("actual GPU engine factory evidence absent")
-    audit_sdk_exports(paths, cfg, b, m, report, context, layers.joint_names())
+    # SDK exports are in the active policy layout; engine evidence stays keyed
+    # by the native logical joint order.
+    audit_sdk_exports(paths, cfg, b, m, report, context, active_names, active_limits)
     finite(report)
 
 
-def audit_sdk_exports(paths, cfg, b, m, report, context, names):
+def audit_sdk_exports(paths, cfg, b, m, report, context, names, limits):
     """Numeric prefixes survive failure; full tracking needs a joined intent grid."""
     metrics = report["metrics"]
     release = metrics["released_control_step"]
@@ -778,7 +800,8 @@ def audit_sdk_exports(paths, cfg, b, m, report, context, names):
         return  # No released interval exists to measure.
     start = 1 + release * b.control_dt_us
     end = start + m["duration_us"]
-    limits = [cfg["runtime"]["safety"]["torque_limits"][n] for n in names]
+    if len(limits) != len(names):
+        raise ValueError("effective active layout and torque limits disagree")
     rate = cfg["telemetry"]["recorder"]["sample_hz"]
     sample_dt = (1000000 + rate // 2) // rate
     if sample_dt < b.control_dt_us or sample_dt % b.control_dt_us:

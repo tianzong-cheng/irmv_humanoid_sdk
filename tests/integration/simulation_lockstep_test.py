@@ -1,6 +1,7 @@
 """Actual built SDK processes, real DDS, test-only deterministic engine. Serial domain223."""
 
 import json
+import math
 import signal
 import subprocess
 import sys
@@ -17,7 +18,7 @@ assert (
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tests/support/simulation"))
 from fake_engine import FakeEngine  # noqa: E402
-from launch_fixture import prepare, update_simulation  # noqa: E402
+from launch_fixture import policy_contract, prepare, update_simulation  # noqa: E402
 from simulation.main import Runner, load_bootstrap  # noqa: E402
 
 
@@ -139,6 +140,8 @@ def run(build, delay=0, worker_delay=False, stop_pending=False, rejected_handoff
                         cwd=ROOT,
                     )
                 )
+                if name == "application":
+                    runner.application = processes[-1]
                 if name == "application":
                     runner.application = processes[-1]
             deadline = time.monotonic() + 40
@@ -274,6 +277,325 @@ def run(build, delay=0, worker_delay=False, stop_pending=False, rejected_handoff
                 log.close()
 
 
+def _rename_parallel_axes(value):
+    """Rename the fixture's logical names to its direct-motor policy names."""
+    names = {"test_left": "motor_left", "test_right": "motor_right"}
+    if isinstance(value, dict):
+        return {names.get(k, k): _rename_parallel_axes(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_rename_parallel_axes(v) for v in value]
+    if isinstance(value, str):
+        return names.get(value, value)
+    return value
+
+
+def _reverse_parallel_axes(value):
+    """Revert the fixture's direct-motor names to its native logical names."""
+    names = {"motor_left": "test_left", "motor_right": "test_right"}
+    if isinstance(value, dict):
+        return {names.get(k, k): _reverse_parallel_axes(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_reverse_parallel_axes(v) for v in value]
+    if isinstance(value, str):
+        return names.get(value, value)
+    return value
+
+
+def _prepare_parallel(root, build, directory):
+    """A prepared logical engine whose policy layout exposes the two motors."""
+    config = prepare(root, build, directory)
+    cfg = json.loads(config.read_text())
+    instance_path = directory / cfg["robot_instance"]
+    instance = json.loads(instance_path.read_text())
+    model_path = directory / instance["robot_model"]
+    model = json.loads(model_path.read_text())
+    simulation_path = directory / instance["simulation"]
+    simulation = json.loads(simulation_path.read_text())
+    model["buses"] = [
+        {
+            "name": "can0",
+            "device_type": 41,
+            "arbitration_bps": 1000000,
+            "data_bps": 5000000,
+            "iso_mode": True,
+            "resistance_enabled": False,
+        }
+    ]
+    model["actuators"] = {}
+    for index, name in enumerate(("motor_left", "motor_right"), start=1):
+        model["actuators"][name] = {
+            "bus": "can0",
+            "motor_id": index,
+            "direction": 1,
+            "reduction_ratio": 1,
+            "torque_constant": 1,
+            "position_min": -0.6,
+            "position_max": 0.6,
+            "velocity_limit": 10,
+            "torque_limit": 20,
+        }
+    model["actuators"] = {
+        name: model["actuators"][name] for name in ("motor_left", "motor_right")
+    }
+    model["parallel_bindings"] = [
+        {
+            "name": "ankle",
+            "actuators": ["motor_left", "motor_right"],
+            "logical_joints": ["test_left", "test_right"],
+            "mechanism": "two_rod_ankle",
+            "geometry": {
+                "rods": [
+                    {
+                        "pivot": [0.03, y, 0.15],
+                        "crank_cos": [0.01, 0, 0],
+                        "crank_sin": [0, 0, 0.01],
+                        "foot_attachment": [0.04, y, 0],
+                        "length": 0.15,
+                        "branch": 1,
+                    }
+                    for y in (-0.02, 0.02)
+                ],
+                "roll_origin": [0, 0, 0],
+                "seed": [0, 0],
+            },
+        }
+    ]
+    model_path.write_text(json.dumps(model))
+    cfg = _rename_parallel_axes(cfg)
+    cfg["parallel_control_space"] = {"ankle": "direct_motor"}
+    # A nonzero initialization target makes the runtime submit a real motor
+    # torque, so the lockstep compares the converted logical value rather than
+    # an all-zero hold.
+    cfg["application"]["initialization"]["target_position"] = {
+        "motor_left": 0.1,
+        "motor_right": -0.1,
+    }
+    # The real MJCF converter names each engine actuator after its logical
+    # joint; physical motor names never appear in this mapping.
+    simulation["joint_mapping"] = {
+        "test_left": {"joint": "test_left", "actuator": "test_left"},
+        "test_right": {"joint": "test_right", "actuator": "test_right"},
+    }
+    simulation["parallel_channels"] = {
+        "ankle": {"feedback": ["logical_joint"], "torque": "logical_joint"}
+    }
+    simulation["socket_directory"] = str(directory)
+    simulation_path.write_text(json.dumps(simulation))
+    contract = _rename_parallel_axes(policy_contract(root))
+    contract_path = directory / "deployment_motor.json"
+    contract_path.write_text(json.dumps(contract))
+    policy_directory = directory / "models_motor"
+    subprocess.run(
+        [
+            sys.executable,
+            str(root / "tools/make_test_model.py"),
+            str(policy_directory),
+            str(contract_path),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    cfg["application"]["policy"]["model_path"] = str(policy_directory / "valid.onnx")
+    config.write_text(json.dumps(cfg))
+    return config
+
+
+def run_parallel(build):
+    """One prepared logical engine with a direct-motor SDK policy layout.
+
+    The engine feedback and initial stance stay logical; the runtime receives
+    derived motor coordinates and the backend converts its torque command back
+    to one native logical torque per binding.
+    """
+    with tempfile.TemporaryDirectory(prefix="irmv-t3-parallel-") as directory:
+        d = Path(directory)
+        config = _prepare_parallel(ROOT, build, d)
+        normalizer = build / "simulation_normalize"
+        assert normalizer.is_file(), "parallel lockstep needs the normalizer"
+        bootstrap = json.loads(
+            subprocess.check_output([str(normalizer), str(config)], text=True)
+        )
+        bootstrap.pop("socket_directory")
+        bootstrap.pop("asset_digest")
+        bootstrap.pop("policy_path")
+        engine_config = bootstrap["engine_config"]
+        assert engine_config["joint_names"] == ["test_left", "test_right"], (
+            engine_config
+        )
+        assert engine_config["actuator_names"] == [
+            "test_left",
+            "test_right",
+        ], engine_config
+        sdk_layout = bootstrap["sdk_layout"]
+        assert sdk_layout["active_joint_names"] == [
+            "motor_left",
+            "motor_right",
+        ], bootstrap
+        assert engine_config["initial_joint_position"] == [0.0, 0.0]
+        # The same prepared logical engine must normalize under the logical
+        # policy selection too; only the active names change.
+        logical = _rename_parallel_axes(
+            json.loads(config.read_text()),
+        )
+        logical = _reverse_parallel_axes(logical)
+        logical["parallel_control_space"] = {"ankle": "logical_joint"}
+        logical_path = d / "run_logical.json"
+        logical_path.write_text(json.dumps(logical))
+        logical_normalized = json.loads(
+            subprocess.check_output([str(normalizer), str(logical_path)], text=True)
+        )
+        logical_engine = logical_normalized["engine_config"]
+        assert logical_engine["joint_names"] == engine_config["joint_names"]
+        assert logical_engine["actuator_names"] == engine_config["actuator_names"]
+        logical_layout = logical_normalized["sdk_layout"]
+        assert logical_layout["active_joint_names"] == [
+            "test_left",
+            "test_right",
+        ], logical_normalized
+        assert (
+            logical_layout["active_torque_limits"] == sdk_layout["active_torque_limits"]
+        ), (logical_normalized, bootstrap)
+        # The deterministic test engine takes its initial coordinates from
+        # `q`; the prepared engine itself reads the logical initial stance.
+        engine_config["q"] = list(engine_config["initial_joint_position"])
+        bootstrap["run_id"] = "12" * 16
+        bootstrap["runtime_id"] = "34" * 16
+        bootstrap["phase_timeout_us"] = 3000000
+        (d / "bootstrap.json").write_text(json.dumps(bootstrap))
+        (d / "bootstrap.json").chmod(0o600)
+
+        class RecordingEngine(FakeEngine):
+            applied = []
+
+            def apply_torque(self, torque):
+                RecordingEngine.applied.append(tuple(torque))
+                return super().apply_torque(torque)
+
+        RecordingEngine.applied.clear()
+
+        class ObservedParallelRunner(Runner):
+            torques = []
+            application = None
+
+            def _advance(self, event):
+                if event.frame is not None and event.frame.kind == 3:
+                    self.torques.append(tuple(event.frame.payload["tau"]))
+                return super()._advance(event)
+
+            def _actions(self, actions):
+                for action in actions:
+                    if (
+                        action.kind == "send"
+                        and action.peer == 3
+                        and action.frame.kind == 15
+                        and self.application is not None
+                    ):
+                        key = {60: b"d", 110: b"i"}.get(action.frame.control_step)
+                        if key:
+                            self.application.stdin.write(key)
+                            self.application.stdin.flush()
+                return super()._actions(actions)
+
+        ObservedParallelRunner.torques = []
+        runner = ObservedParallelRunner(
+            load_bootstrap(d / "bootstrap.json"), d / "bridge.sock", RecordingEngine
+        )
+        thread = threading.Thread(target=runner.run)
+        thread.start()
+        processes = []
+        logs = []
+        try:
+            for name in ("robot_runtime", "application"):
+                log = open(d / (name + ".log"), "w+")
+                logs.append(log)
+                processes.append(
+                    subprocess.Popen(
+                        [str(build / name), "--config", str(config)],
+                        stdin=subprocess.PIPE,
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                        cwd=ROOT,
+                    )
+                )
+                if name == "application":
+                    runner.application = processes[-1]
+            deadline = time.monotonic() + 40
+            while runner.coordinator.step < 180 and time.monotonic() < deadline:
+                if runner.coordinator.failure or any(
+                    p.poll() is not None for p in processes
+                ):
+                    break
+                time.sleep(0.005)
+            for log in logs:
+                log.flush()
+                log.seek(0)
+            output = "\n".join(log.read() for log in logs)
+            assert not runner.coordinator.failure, (
+                runner.coordinator.failure,
+                runner.coordinator.state,
+                output,
+            )
+            assert runner.coordinator.step >= 180, (
+                runner.coordinator.step,
+                runner.coordinator.state,
+                output,
+            )
+            assert all(p.poll() is None for p in processes), output
+            assert RecordingEngine.applied, "engine never received a torque"
+            assert all(
+                len(torque) == 2 and all(math.isfinite(value) for value in torque)
+                for torque in RecordingEngine.applied
+            )
+            nonzero = [
+                torque
+                for torque in ObservedParallelRunner.torques
+                if any(value != 0.0 for value in torque)
+            ]
+            assert nonzero, (
+                "no nonzero motor torque reached the logical engine",
+                ObservedParallelRunner.torques[-10:],
+                output,
+            )
+            # The engine applies exactly the logical torque the socket delivered
+            # for the same step, after the backend's single conversion.
+            common = min(
+                len(ObservedParallelRunner.torques), len(RecordingEngine.applied)
+            )
+            assert common >= 100, (
+                common,
+                len(RecordingEngine.applied),
+                len(ObservedParallelRunner.torques),
+            )
+            for index in range(common):
+                assert (
+                    RecordingEngine.applied[index]
+                    == ObservedParallelRunner.torques[index]
+                ), (
+                    index,
+                    RecordingEngine.applied[index],
+                    ObservedParallelRunner.torques[index],
+                )
+            print(
+                "PASS prepared logical engine with direct-motor policy layout"
+                f" advanced {runner.coordinator.step} steps with"
+                f" {len(nonzero)} nonzero logical torque frames"
+            )
+            return RecordingEngine.applied
+        finally:
+            runner.request_stop()
+            thread.join(3)
+            for p in processes:
+                if p.poll() is None:
+                    p.send_signal(signal.SIGTERM)
+                try:
+                    p.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
+            for log in logs:
+                log.close()
+
+
 if __name__ == "__main__":
     build = Path(sys.argv[1]).resolve()
     baseline = run(build)
@@ -287,3 +609,4 @@ if __name__ == "__main__":
     assert baseline[:common] == delayed[:common], (baseline, delayed)
     run(build, stop_pending=True)
     run(build, rejected_handoff=True)
+    run_parallel(build)

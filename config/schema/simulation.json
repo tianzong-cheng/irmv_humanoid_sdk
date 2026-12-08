@@ -122,7 +122,43 @@
           }
         }
       },
-      "$comment": "SDK active logical name -> engine joint and actuator. LoadConfig requires exact SDK completeness and unique engine joint/actuator names."
+      "$comment": "Native logical name -> engine joint and actuator. LoadConfig requires exact model-logical completeness in model order and unique engine joint/actuator names; it never keys this map by the active direct-motor policy names."
+    },
+    "parallel_channels": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "$ref": "#/$defs/jointName"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "feedback",
+          "torque"
+        ],
+        "properties": {
+          "feedback": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "logical_joint",
+                "actuator"
+              ]
+            }
+          },
+          "torque": {
+            "enum": [
+              "logical_joint",
+              "actuator"
+            ]
+          }
+        }
+      },
+      "$comment": "Adapter-declared native channels per model parallel binding. The shipped socket adapter declares logical feedback and logical torque only; an in-process adapter may declare the motor side or both sides only when it actually supplies them. LoadConfig requires exactly one entry per binding, derives slots from joint_mapping, and refuses a mapping whose actuator disagrees with the binding."
     },
     "physics": {
       "$ref": "#/$defs/physics"

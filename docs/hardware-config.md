@@ -156,8 +156,11 @@ must equal the model's binding count:
 
 Every binding must have an entry when the model declares bindings; a binding
 without an entry is an error, never an implicit default. The map is omitted or
-empty only when the model has no bindings. Only a **Real** backend may declare
-bindings: Fake and Sim instances must use a model without `parallel_bindings`.
+empty only when the model has no bindings. Fake instances must use a model
+without `parallel_bindings`. Simulation shares the model's bindings and motor
+records without the instance's Real device or encoder-offset calibration; its
+prepared engine and initial stance remain natively logical. See
+[simulation](simulation.md) for the declared native channels.
 
 The active runtime layout follows the model's logical joint order: each
 binding's two logical positions in that order are replaced by the names of the

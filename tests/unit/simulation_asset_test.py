@@ -461,6 +461,547 @@ class AssetTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no vertices"):
             collision_support_z("mesh", (0, 0, 0), identity, (0, 0, 0), ())
 
+    def test_engine_layout_stays_logical_with_motor_policy_selection(self):
+        import json
+
+        from prepare_simulation_asset import _profile_policy_paths
+        from simulation.layers import resolve
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            geometry = dict(
+                rods=[
+                    dict(
+                        pivot=[0.03, y, 0.15],
+                        crank_cos=[0.01, 0, 0],
+                        crank_sin=[0, 0, 0.01],
+                        foot_attachment=[0.04, y, 0],
+                        length=0.15,
+                        branch=1,
+                    )
+                    for y in (-0.02, 0.02)
+                ],
+                roll_origin=[0, 0, 0],
+                seed=[0, 0],
+            )
+            binding = dict(
+                name="ankle",
+                actuators=["m0", "m1"],
+                logical_joints=["j0", "j1"],
+                mechanism="two_rod_ankle",
+                geometry=geometry,
+            )
+            model = dict(
+                schema_version=1,
+                model_id="shared",
+                revision="1",
+                units=dict(position="rad", velocity="rad_s", torque="Nm"),
+                joints=[
+                    dict(
+                        name=name,
+                        position_min=-0.4,
+                        position_max=0.4,
+                        velocity_limit=10,
+                        torque_limit=20,
+                    )
+                    for name in ("j0", "j1")
+                ],
+                parallel_bindings=[binding],
+            )
+            primary = root / "logical.onnx"
+            alternate = root / "motor.onnx"
+            primary.write_bytes(b"logical policy")
+            alternate.write_bytes(b"motor policy")
+            run = dict(
+                schema_version=1,
+                robot_instance="instance.json",
+                parallel_control_space=dict(ankle="direct_motor"),
+                parallel_control_profiles=[
+                    dict(
+                        selection=dict(ankle="direct_motor"),
+                        overrides=dict(
+                            application=dict(policy=dict(model_path=alternate.name))
+                        ),
+                    )
+                ],
+            )
+            instance = dict(
+                schema_version=1,
+                robot_model="model.json",
+                backend="sim",
+                simulation="simulation.json",
+            )
+            simulation = dict(
+                schema_version=1,
+                engine="mujoco_warp",
+                physics_dt_us=1000,
+                model_path="robot.xml",
+                parallel_channels=dict(
+                    ankle=dict(feedback=["logical_joint"], torque="logical_joint")
+                ),
+            )
+            for name, document in (
+                ("model.json", model),
+                ("run.json", run),
+                ("instance.json", instance),
+                ("simulation.json", simulation),
+            ):
+                (root / name).write_text(json.dumps(document))
+            layers = resolve(root / "run.json")
+            # The engine and its admitted stance remain natively logical even
+            # though the SDK policy layout exposes the two motors.
+            self.assertEqual(layers.joint_names(), ("j0", "j1"))
+            self.assertEqual(layers.active_joint_names(), ("m0", "m1"))
+            self.assertEqual(layers.model["parallel_bindings"], [binding])
+            self.assertEqual(
+                _profile_policy_paths(layers.run, layers.run_path),
+                [alternate.resolve()],
+            )
+            from prepare_simulation_asset import _shared_engine_mapping
+
+            self.assertEqual(
+                _shared_engine_mapping(layers.model_path, ("j0", "j1")),
+                [
+                    dict(joint="j0", actuator="j0"),
+                    dict(joint="j1", actuator="j1"),
+                ],
+            )
+            self.assertIsNone(_shared_engine_mapping(None, ("j0", "j1")))
+
+    def test_shared_preparation_uses_model_engine_order_for_reversed_policy(self):
+        import json
+
+        from prepare_simulation_asset import (
+            _defaults_in_engine_order,
+            _engine_joint_order,
+            _shared_engine_mapping,
+        )
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            model = root / "model.json"
+            model.write_text(
+                json.dumps(
+                    dict(
+                        joints=[dict(name="j0"), dict(name="j1")],
+                        parallel_bindings=[dict(name="ankle")],
+                    )
+                )
+            )
+            policy_names = ["j1", "j0"]
+            engine_names = _engine_joint_order(model, policy_names)
+            self.assertEqual(engine_names, ["j0", "j1"])
+            self.assertEqual(
+                _defaults_in_engine_order(policy_names, [0.3, 0.1], engine_names),
+                [0.1, 0.3],
+            )
+            self.assertEqual(
+                _shared_engine_mapping(model, engine_names),
+                [
+                    dict(joint="j0", actuator="j0"),
+                    dict(joint="j1", actuator="j1"),
+                ],
+            )
+            legacy = root / "legacy.json"
+            legacy.write_text(json.dumps(dict(joints=[dict(name="j0")])))
+            self.assertEqual(_engine_joint_order(legacy, ["j0"]), ["j0"])
+
+    def test_four_layer_prepare_realigns_policy_arrays_by_joint_name(self):
+        import json
+        from unittest.mock import patch
+
+        from prepare_simulation_asset import prepare
+
+        physics = dict(
+            self_collision=False,
+            foot_armature=0.01,
+            leg_armature=0.01,
+            joint_damping=0,
+            joint_frictionloss=0,
+            contact_friction=[1, 0.005, 0.0001],
+            ground_clearance_m=0.002,
+        )
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            urdf = root / "robot.urdf"
+            urdf.write_text("<robot name='mock'/>")
+            policy = root / "policy.onnx"
+            policy.write_bytes(b"policy")
+            profile = root / "simulation.json"
+            profile.write_text(
+                json.dumps(
+                    dict(
+                        schema_version=1,
+                        engine="mujoco_warp",
+                        physics_dt_us=1000,
+                        physics=physics,
+                    )
+                )
+            )
+            run = json.loads((ROOT / "config/fake/run.json").read_text())
+            run["application"]["initialization"].pop("target_position")
+            run["application"]["initialization"].pop("gains")
+            run_path = root / "run.json"
+            run_path.write_text(json.dumps(run))
+            import hashlib
+
+            contract = dict(
+                source=dict(
+                    asset_revision=hashlib.sha256(urdf.read_bytes()).hexdigest()
+                ),
+                action=dict(
+                    joints=["test_right", "test_left"],
+                    default_q=[0.2, 0.1],
+                    kp=[20.0, 10.0],
+                    kd=[2.0, 1.0],
+                ),
+            )
+            output = root / "prepared"
+
+            def fake_asset(*args, **kwargs):
+                output.mkdir(parents=True)
+                (output / "robot.xml").write_text("<mujoco/>")
+                return dict(
+                    path=output / "robot.xml",
+                    model_id="mock",
+                    names=["test_left", "test_right"],
+                    urdf_limits={
+                        "test_left": (-1.0, 1.0),
+                        "test_right": (-1.0, 1.0),
+                    },
+                    physical_limits=[(10.0, 100.0), (20.0, 200.0)],
+                    base_body="base",
+                    imu_site="imu",
+                    imu_body="base",
+                    weld_name="support",
+                    initial_base_position=[0, 0, 1],
+                    initial_base_quaternion=[1, 0, 0, 0],
+                    initial_joint_position={"test_left": 0.1, "test_right": 0.2},
+                    joint_mapping={
+                        "test_left": dict(joint="test_left", actuator="test_left"),
+                        "test_right": dict(joint="test_right", actuator="test_right"),
+                    },
+                    asset_sha256="a" * 64,
+                    engine_sha256="e" * 64,
+                    manifest=dict(physical_profile=dict(physics, physics_dt_us=1000)),
+                )
+
+            with (
+                patch(
+                    "prepare_simulation_asset.subprocess.check_output",
+                    return_value=json.dumps(contract).encode(),
+                ),
+                patch(
+                    "prepare_simulation_asset._prepare_asset", side_effect=fake_asset
+                ),
+            ):
+                result = prepare(
+                    urdf,
+                    policy,
+                    output,
+                    run_path,
+                    profile,
+                    "/unused",
+                )
+            prepared_run = json.loads(Path(result).read_text())
+            prepared_model = json.loads((output / "model.json").read_text())
+            initialization = prepared_run["application"]["initialization"]
+            self.assertEqual(
+                initialization["target_position"],
+                {"test_left": 0.1, "test_right": 0.2},
+            )
+            self.assertEqual(
+                initialization["gains"]["test_left"], dict(kp=10.0, kd=1.0)
+            )
+            self.assertEqual(
+                initialization["gains"]["test_right"], dict(kp=20.0, kd=2.0)
+            )
+            joints = {joint["name"]: joint for joint in prepared_model["joints"]}
+            self.assertEqual(joints["test_left"]["velocity_limit"], 10.0)
+            self.assertEqual(joints["test_left"]["torque_limit"], 100.0)
+            self.assertEqual(joints["test_right"]["velocity_limit"], 20.0)
+            self.assertEqual(joints["test_right"]["torque_limit"], 200.0)
+
+    def test_manifest_admits_only_exact_provisioned_policy_digests(self):
+        import json
+        from unittest.mock import patch
+
+        from simulation.assets import (
+            admit_policy_sha256,
+            closure,
+            sha256,
+            verify_binding,
+        )
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            model = root / "robot.xml"
+            primary = root / "logical.onnx"
+            alternate = root / "motor.onnx"
+            unknown = root / "unknown.onnx"
+            model.write_text("<mujoco/>")
+            primary.write_bytes(b"logical policy")
+            alternate.write_bytes(b"motor policy")
+            unknown.write_bytes(b"unbound policy")
+            manifest = dict(
+                prepared_closure=closure(model),
+                policy_sha256=sha256(primary),
+                policy_sha256_alternates=[sha256(alternate)],
+                engine_mapping=[
+                    dict(joint="j0", actuator="j0"),
+                    dict(joint="j1", actuator="j1"),
+                ],
+            )
+            model.with_suffix(".manifest.json").write_text(json.dumps(manifest))
+            normalized = dict(
+                engine_digest="e" * 64,
+                engine_config=dict(
+                    model_path=str(model),
+                    joint_names=["j0", "j1"],
+                    actuator_names=["j0", "j1"],
+                ),
+                asset_digest=manifest["prepared_closure"]["digest"],
+                policy_path=str(primary),
+            )
+            with patch(
+                "simulation.assets.engine_identity", return_value=("e" * 64, {})
+            ):
+                verify_binding(normalized)
+                normalized["policy_path"] = str(alternate)
+                verify_binding(normalized)
+                normalized["policy_path"] = str(unknown)
+                with self.assertRaisesRegex(ValueError, "policy digest"):
+                    verify_binding(normalized)
+                normalized["policy_path"] = str(alternate)
+                swapped = dict(normalized["engine_config"])
+                swapped["joint_names"] = ["j1", "j0"]
+                normalized["engine_config"] = swapped
+                with self.assertRaisesRegex(ValueError, "engine mapping"):
+                    verify_binding(normalized)
+                normalized["engine_config"] = dict(
+                    normalized["engine_config"],
+                    joint_names=["j0", "j1"],
+                )
+                # The old single-hash manifest remains valid and never admits
+                # an alternate it did not bind.
+                del manifest["policy_sha256_alternates"]
+                del manifest["engine_mapping"]
+                model.with_suffix(".manifest.json").write_text(json.dumps(manifest))
+                normalized["policy_path"] = str(primary)
+                verify_binding(normalized)
+                normalized["policy_path"] = str(alternate)
+                with self.assertRaisesRegex(ValueError, "policy digest"):
+                    verify_binding(normalized)
+            self.assertEqual(admit_policy_sha256(manifest, sha256(primary)), None)
+
+    def test_launch_snapshot_preserves_shared_parallel_model_and_channels(self):
+        import json
+
+        from simulation.model_launch import prepare_snapshot
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            urdf = root / "robot.urdf"
+            urdf.write_text('<robot name="shared"><link name="base"/></robot>')
+            policy = root / "policy.onnx"
+            policy.write_bytes(b"policy")
+            geometry = dict(
+                rods=[
+                    dict(
+                        pivot=[0.03, y, 0.15],
+                        crank_cos=[0.01, 0, 0],
+                        crank_sin=[0, 0, 0.01],
+                        foot_attachment=[0.04, y, 0],
+                        length=0.15,
+                        branch=1,
+                    )
+                    for y in (-0.02, 0.02)
+                ],
+                roll_origin=[0, 0, 0],
+                seed=[0, 0],
+            )
+            binding = dict(
+                name="ankle",
+                actuators=["m0", "m1"],
+                logical_joints=["j0", "j1"],
+                mechanism="two_rod_ankle",
+                geometry=geometry,
+            )
+            model = dict(
+                schema_version=1,
+                model_id="shared",
+                revision="1",
+                units=dict(position="rad", velocity="rad_s", torque="Nm"),
+                joints=[
+                    dict(
+                        name=name,
+                        position_min=-0.4,
+                        position_max=0.4,
+                        velocity_limit=10,
+                        torque_limit=20,
+                    )
+                    for name in ("j0", "j1")
+                ],
+                parallel_bindings=[binding],
+                urdf_path="robot.urdf",
+                imu_link="base",
+            )
+            physics = dict(
+                leg_armature=0.1,
+                foot_armature=0.1,
+                joint_damping=0,
+                joint_frictionloss=0,
+                contact_friction=[1, 0.005, 0.0001],
+                ground_clearance_m=0,
+                self_collision=False,
+            )
+            simulation = dict(
+                schema_version=1,
+                engine="mujoco_warp",
+                physics_dt_us=1000,
+                physics=physics,
+            )
+            profile_policy = root / "motor_policy.onnx"
+            profile_policy.write_bytes(b"motor profile policy")
+            run = dict(
+                schema_version=1,
+                robot_instance="instance.json",
+                parallel_control_space=dict(ankle="direct_motor"),
+                application=dict(policy=dict(model_path=policy.name)),
+                parallel_control_profiles=[
+                    dict(
+                        selection=dict(ankle="logical_joint"),
+                        overrides=dict(
+                            application=dict(
+                                policy=dict(model_path=profile_policy.name)
+                            )
+                        ),
+                    )
+                ],
+            )
+            instance = dict(
+                schema_version=1,
+                robot_model="model.json",
+                backend="sim",
+                simulation="simulation.json",
+            )
+            for name, document in (
+                ("model.json", model),
+                ("simulation.json", simulation),
+                ("instance.json", instance),
+                ("run.json", run),
+            ):
+                (root / name).write_text(json.dumps(document))
+
+            def convert(
+                source_urdf,
+                source_policy,
+                output,
+                simulation_path,
+                metadata_python,
+                *,
+                reference_model=None,
+                imu_link=None,
+            ):
+                return dict(
+                    source=dict(
+                        engine="mujoco_warp",
+                        physics_dt_us=1000,
+                        physics=dict(
+                            leg_armature=0.1,
+                            foot_armature=0.1,
+                            joint_damping=0,
+                            joint_frictionloss=0,
+                            contact_friction=[1, 0.005, 0.0001],
+                            ground_clearance_m=0,
+                            self_collision=False,
+                        ),
+                    ),
+                    engine_sha256="e" * 64,
+                    asset_sha256="a" * 64,
+                    base_body="base",
+                    imu_site="imu",
+                    imu_body=imu_link,
+                    weld_name="support",
+                    initial_base_position=[0, 0, 1],
+                    initial_base_quaternion=[1, 0, 0, 0],
+                    initial_joint_position={"j0": 0.0, "j1": 0.1},
+                    joint_mapping={
+                        "j0": dict(joint="j0", actuator="m0"),
+                        "j1": dict(joint="j1", actuator="m1"),
+                    },
+                )
+
+            snapshot = prepare_snapshot(
+                root / "run.json", metadata_python="/unused", converter=convert
+            )
+            private_model = json.loads((snapshot.directory / "model.json").read_text())
+            private_simulation = json.loads(
+                (snapshot.directory / "simulation.json").read_text()
+            )
+            # Sharing preserves the operator's model/geometry instead of
+            # regenerating a stripped one-shot model.
+            self.assertEqual(private_model["parallel_bindings"], [binding])
+            self.assertEqual(list(private_simulation["joint_mapping"]), ["j0", "j1"])
+            self.assertEqual(
+                private_simulation["parallel_channels"],
+                {
+                    "ankle": {
+                        "feedback": ["logical_joint"],
+                        "torque": "logical_joint",
+                    }
+                },
+            )
+            self.assertEqual(
+                private_simulation["initial_joint_position"], {"j0": 0.0, "j1": 0.1}
+            )
+            private_run = json.loads(snapshot.config.read_text())
+            self.assertEqual(
+                private_run["parallel_control_profiles"][0]["overrides"]["application"][
+                    "policy"
+                ]["model_path"],
+                str(profile_policy.resolve()),
+            )
+
+            # An already-prepared simulation keeps its explicit declaration;
+            # the launcher must not replace it with inferred logical channels.
+            explicit = dict(
+                simulation,
+                model_path="prepared.xml",
+                parallel_channels={
+                    "ankle": {
+                        "feedback": ["logical_joint"],
+                        "torque": "logical_joint",
+                    }
+                },
+            )
+            (root / "simulation.json").write_text(json.dumps(explicit))
+            staged = prepare_snapshot(
+                root / "run.json", metadata_python="/unused", converter=convert
+            )
+            staged_simulation = json.loads(
+                (staged.directory / "simulation.json").read_text()
+            )
+            self.assertEqual(
+                staged_simulation["parallel_channels"], explicit["parallel_channels"]
+            )
+            # A prepared motor/dual declaration is rejected before staging,
+            # rather than hidden by inferred capabilities.
+            unsupported = dict(
+                explicit,
+                parallel_channels={
+                    "ankle": {
+                        "feedback": ["logical_joint", "actuator"],
+                        "torque": "actuator",
+                    }
+                },
+            )
+            (root / "simulation.json").write_text(json.dumps(unsupported))
+            with self.assertRaisesRegex(ValueError, "logical feedback"):
+                prepare_snapshot(
+                    root / "run.json", metadata_python="/unused", converter=convert
+                )
+
     def test_offline_resolver_loads_external_simulation_only(self):
         import json
 

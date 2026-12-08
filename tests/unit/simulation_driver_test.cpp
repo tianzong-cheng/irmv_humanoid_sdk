@@ -35,13 +35,23 @@ int main(int argc, char** argv) {
   config.simulation->socket_directory = directory;
   config.simulation->engine_sha256 = std::string(64, 'e');
   config.simulation->physics_dt_us = 1000;
-  nlohmann::json artifact = {{"run_id", std::string(32, '1')},
-                             {"runtime_id", std::string(32, '2')},
-                             {"config_digest", std::string(64, 'a')},
-                             {"application_digest", std::string(64, 'b')},
-                             {"engine_digest", std::string(64, 'e')},
-                             {"physics_dt_us", 1000},
-                             {"control_dt_us", 2000}};
+  config.joint_names = {"a", "b"};
+  config.logical_joint_names = {"a", "b"};
+  config.torque_limits = {20.0, 20.0};
+  config.simulation->joint_mapping = {{"ja", "aa"}, {"jb", "ab"}};
+  nlohmann::json artifact = {
+      {"run_id", std::string(32, '1')},
+      {"runtime_id", std::string(32, '2')},
+      {"config_digest", std::string(64, 'a')},
+      {"application_digest", std::string(64, 'b')},
+      {"engine_digest", std::string(64, 'e')},
+      {"physics_dt_us", 1000},
+      {"control_dt_us", 2000},
+      {"engine_config",
+       {{"joint_names", {"ja", "jb"}}, {"actuator_names", {"aa", "ab"}}}},
+      {"sdk_layout",
+       {{"active_joint_names", {"a", "b"}},
+        {"active_torque_limits", {20.0, 20.0}}}}};
   auto write = [&] {
     std::ofstream out(directory / "bootstrap.json");
     out << artifact;
@@ -57,6 +67,57 @@ int main(int argc, char** argv) {
     }
     return false;
   };
+  write();
+  CHECK(!refuses());
+  artifact["engine_config"]["joint_names"] = {"jb", "ja"};
+  write();
+  CHECK(refuses());
+  artifact["engine_config"]["joint_names"] = {"ja", "jb"};
+  artifact["engine_config"]["actuator_names"] = {"ab", "aa"};
+  write();
+  CHECK(refuses());
+  artifact["engine_config"]["actuator_names"] = {"aa", "ab"};
+  artifact["sdk_layout"]["active_joint_names"] = {"b", "a"};
+  write();
+  CHECK(refuses());
+  artifact["sdk_layout"]["active_joint_names"] = {"a", "b"};
+  artifact["sdk_layout"]["active_torque_limits"] = {20.0, 19.0};
+  write();
+  CHECK(refuses());
+  artifact["sdk_layout"]["active_torque_limits"] = {20.0, 20.0};
+  write();
+  CHECK(!refuses());
+  // A parallel group requires the complete normalizer attestation; an ordinary
+  // legacy fixture may omit it.
+  config.parallel_bindings.push_back(
+      irmv::configuration::ParallelBindingConfig{});
+  const auto engine_config = artifact["engine_config"];
+  const auto sdk_layout = artifact["sdk_layout"];
+  artifact.erase("engine_config");
+  write();
+  CHECK(refuses());
+  artifact["engine_config"] = engine_config;
+  artifact.erase("sdk_layout");
+  write();
+  CHECK(refuses());
+  artifact["sdk_layout"] = sdk_layout;
+  write();
+  CHECK(!refuses());
+  config.parallel_bindings.clear();
+  artifact.erase("engine_config");
+  artifact.erase("sdk_layout");
+  write();
+  CHECK(!refuses());
+  artifact["engine_config"] = engine_config;
+  artifact["sdk_layout"] = sdk_layout;
+  write();
+  CHECK(!refuses());
+  irmv::configuration::SimulationBindingLayout actuator_layout;
+  actuator_layout.actuator_feedback_slots = std::array<std::size_t, 2>{0, 1};
+  config.simulation->parallel_channels.push_back(actuator_layout);
+  write();
+  CHECK(refuses());
+  config.simulation->parallel_channels.clear();
   write();
   CHECK(!refuses());
   artifact["config_digest"] = std::string(64, 'c');

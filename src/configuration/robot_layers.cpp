@@ -180,13 +180,13 @@ Json ReadSimulationLayers(const Json &instance,
   const auto simulation_path = ResolvePath(instance_path, reference);
   auto simulation = LoadDocument(simulation_path);
   CheckVersion(simulation, "simulation");
-  CheckKeys(
-      simulation, "simulation",
-      {"schema_version", "socket_directory", "engine", "engine_sha256",
-       "physics_dt_us", "host_startup_timeout_us", "host_phase_timeout_us",
-       "model_path", "asset_sha256", "base_body", "imu_site", "weld_name",
-       "initial_base_position", "initial_base_quaternion",
-       "initial_joint_position", "joint_mapping", "physics"});
+  CheckKeys(simulation, "simulation",
+            {"schema_version", "socket_directory", "engine", "engine_sha256",
+             "physics_dt_us", "host_startup_timeout_us",
+             "host_phase_timeout_us", "model_path", "asset_sha256", "base_body",
+             "imu_site", "weld_name", "initial_base_position",
+             "initial_base_quaternion", "initial_joint_position",
+             "joint_mapping", "parallel_channels", "physics"});
   if (simulation.contains("physics")) {
     const Json &physics = simulation.at("physics");
     if (!physics.is_object()) {
@@ -456,11 +456,17 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
     if (!model.contains("actuators")) {
       Fail("robot_model.actuators", "is required for the Real backend");
     }
-  } else {
+  } else if (!sim) {
+    // Fake has no engine-side model facts. Sim shares the model definition
+    // with Real so one prepared asset can serve both: motor records and
+    // parallel bindings stay declarative, while instance calibration and
+    // device bindings remain Real-only.
     CheckRealOnly(model, kModel, "buses");
     CheckRealOnly(model, kModel, "actuators");
     CheckRealOnly(model, kModel, "imu");
     CheckRealOnly(model, kModel, "parallel_bindings");
+  } else {
+    CheckRealOnly(model, kModel, "imu");
   }
   const auto &joint_specs = Member(model, "joints", kModel);
   if (!joint_specs.is_array() || joint_specs.empty() ||
@@ -569,13 +575,50 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
              "does not name a configured model bus");
       }
     }
+  } else if (sim && model.contains("buses")) {
+    auto &buses = model.at("buses");
+    if (!buses.is_array() || buses.empty()) {
+      Fail("robot_model.buses", "must be a non-empty array");
+    }
+    for (std::size_t index = 0; index < buses.size(); ++index) {
+      const auto field = "robot_model.buses[" + std::to_string(index) + "]";
+      Json &bus = buses[index];
+      CheckKeys(bus, field,
+                {"name", "device_type", "arbitration_bps", "data_bps",
+                 "iso_mode", "resistance_enabled"});
+      const auto name = StringMember(bus, "name", field);
+      if (name.empty() || name.size() > protocol::kMaxNameBytes) {
+        Fail(field + ".name", "must contain 1 to 64 bytes");
+      }
+      if (!model_bus_names.insert(name).second) {
+        Fail(field + ".name", "must be unique");
+      }
+      const auto device_type = PositiveInteger(
+          Member(bus, "device_type", field), field + ".device_type",
+          std::numeric_limits<std::uint32_t>::max());
+      const auto arbitration_bps = PositiveInteger(
+          Member(bus, "arbitration_bps", field), field + ".arbitration_bps",
+          std::numeric_limits<std::uint32_t>::max());
+      const auto data_bps =
+          PositiveInteger(Member(bus, "data_bps", field), field + ".data_bps",
+                          std::numeric_limits<std::uint32_t>::max());
+      const bool iso_mode = BoolMember(bus, "iso_mode", field);
+      const bool resistance_enabled =
+          BoolMember(bus, "resistance_enabled", field);
+      bus = {{"name", name},
+             {"device_type", device_type},
+             {"arbitration_bps", arbitration_bps},
+             {"data_bps", data_bps},
+             {"iso_mode", iso_mode},
+             {"resistance_enabled", resistance_enabled}};
+    }
   }
 
   // Physical motor records. A bound motor additionally carries the
   // position/velocity/torque limits that would otherwise live on a joint
   // record; an ordinary one-to-one actuator keeps its old shape.
   Json model_actuators = Json::object();
-  if (real) {
+  if (real || (sim && model.contains("actuators"))) {
     model_actuators = ObjectMember(model, "actuators", kModel);
     if (model_actuators.empty()) {
       Fail("robot_model.actuators", "must not be empty");
@@ -680,21 +723,27 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
   if (model.contains("parallel_bindings")) {
     constexpr auto field = "robot_model.parallel_bindings";
     const auto &list = Member(model, "parallel_bindings", kModel);
-    if (!real || !list.is_array() || list.empty() ||
+    if (!(real || sim) || !list.is_array() || list.empty() ||
         list.size() > protocol::kMaxJoints / 2) {
-      Fail(field, "requires Real and a nonempty array of bindings");
+      Fail(field, "requires Real or Sim and a nonempty array of bindings");
     }
-    if (!run.contains("parallel_feedback_skew_us")) {
+    if (real && !run.contains("parallel_feedback_skew_us")) {
       Fail("parallel_feedback_skew_us",
            "is required when the model declares parallel bindings");
+    }
+    if (sim && run.contains("parallel_feedback_skew_us")) {
+      Fail("parallel_feedback_skew_us", "requires the Real backend");
     }
     if (selections.size() != list.size()) {
       Fail("parallel_control_space",
            "must name exactly the model's parallel bindings");
     }
-    if (skews.size() != list.size()) {
+    if (real && skews.size() != list.size()) {
       Fail("parallel_feedback_skew_us",
            "must name exactly the model's parallel bindings");
+    }
+    if (sim && !skews.empty()) {
+      Fail("parallel_feedback_skew_us", "requires the Real backend");
     }
     std::unordered_set<std::string> binding_names, used_motors;
     std::size_t binding_index = 0;
@@ -724,7 +773,8 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
       config.logical_joint_names = logical_joints;
       config.control_space = space->second;
       config.max_feedback_skew_us =
-          PositiveIntegerMember(skews, name, "parallel_feedback_skew_us");
+          real ? PositiveIntegerMember(skews, name, "parallel_feedback_skew_us")
+               : 0;
       for (std::size_t i = 0; i < 2; ++i) {
         const std::string &motor = actuators[i];
         const std::string &logical = logical_joints[i];
@@ -774,6 +824,7 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
             record, "velocity_limit", "robot_model.actuators." + motor);
         config.actuator_torque_limit[i] = FiniteMember(
             record, "torque_limit", "robot_model.actuators." + motor);
+        config.logical_torque_limit[i] = logical_spec.torque;
         config.geometry.minimum[i] = logical_spec.minimum;
         config.geometry.maximum[i] = logical_spec.maximum;
       }
@@ -816,7 +867,7 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
 
   // A limit block on a motor not named by a binding would be ignored by the
   // layout, which takes ordinary actuator bounds from the logical joint.
-  if (real) {
+  if (real || sim) {
     for (auto it = model_actuators.begin(); it != model_actuators.end(); ++it) {
       if (bound_motors.count(it.key())) {
         continue;

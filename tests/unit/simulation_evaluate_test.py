@@ -725,6 +725,24 @@ class FullEvaluationTest(unittest.TestCase):
         self.assertFalse(report["trained_policy_accepted"])
         self.assertEqual(report["metrics"]["measured_rollout_steps"], 60)
 
+    def test_effective_profile_layout_comes_from_normalizer(self):
+        import json
+        from unittest.mock import patch
+
+        # The normalizer is the effective-profile authority. SDK metrics use
+        # its active names and limits, not the unmodified base run document.
+        self.normalized["sdk_layout"] = dict(
+            active_joint_names=["effective_joint"],
+            active_torque_limits=[123.0],
+        )
+        with patch(
+            "simulation.evaluate.subprocess.check_output",
+            return_value=json.dumps(self.normalized),
+        ):
+            report = evaluate(self.manifest)
+        self.assertEqual(report["status"], "pass", report)
+        self.assertEqual(report["metrics"]["configured_torque_limits_Nm"], [123.0])
+
     def test_missing_intent_prefix_suffix_or_interior_fails_complete_export(self):
         original = copy.deepcopy(self.application)
         for removed in (range(0, 10), range(50, 60), range(25, 35)):

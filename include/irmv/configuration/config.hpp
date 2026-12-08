@@ -97,6 +97,9 @@ struct ParallelBindingConfig {
   kinematics::AxisPair actuator_max{};
   kinematics::AxisPair actuator_velocity_limit{};
   kinematics::AxisPair actuator_torque_limit{};
+  // Model logical-joint torque limits in binding order. A converted
+  // motor-space command is scaled to these after the Jacobian transform.
+  kinematics::AxisPair logical_torque_limit{};
   protocol::TimeUs max_feedback_skew_us{0};
 };
 
@@ -202,6 +205,18 @@ struct SimulationJointMapping {
   std::string actuator;
 };
 
+// One binding's native engine channels, resolved against the explicit engine
+// mapping at startup. Slots index the fixed-capacity native samples the
+// adapter installs; an absent optional side is a channel the adapter does not
+// supply and must not be fabricated. Torque is declared in one native
+// coordinate so a command is converted at most once at this boundary.
+struct SimulationBindingLayout {
+  std::optional<std::array<std::size_t, 2>> actuator_feedback_slots;
+  std::optional<std::array<std::size_t, 2>> logical_feedback_slots;
+  ParallelControlSpace torque_space{ParallelControlSpace::LogicalJoint};
+  std::array<std::size_t, 2> torque_slots{};
+};
+
 struct SimulationConfig {
   std::filesystem::path socket_directory;
   std::string engine;
@@ -217,8 +232,12 @@ struct SimulationConfig {
   std::array<double, 3> initial_base_position{};
   std::array<double, 4> initial_base_quaternion{};  // wxyz, unit quaternion
   JointArray initial_joint_position{};
-  // Aligned explicitly by SDK joint name, never by JSON member order.
+  // Aligned explicitly with the model's logical order, never by JSON member
+  // order. Engine feedback and initial poses remain natively logical even when
+  // the active policy layout exposes motors.
   std::vector<SimulationJointMapping> joint_mapping;
+  // Aligned with RuntimeConfig::parallel_bindings in model declaration order.
+  std::vector<SimulationBindingLayout> parallel_channels;
 };
 
 struct RuntimeConfig {

@@ -63,7 +63,7 @@
           "logical_joint"
         ]
       },
-      "$comment": "Binding name (from the model's parallel_bindings) to the run's active control coordinate: direct_motor exposes the calibrated motors, logical_joint exposes the solved logical joints. Optional and empty only when the model has no parallel binding; a binding without an entry is an error, never an implicit default. LoadConfig refuses a name the model does not declare, refuses a nonempty map when the backend is not Real, and requires the resulting active names to be distinct."
+      "$comment": "Binding name (from the model's parallel_bindings) to the run's active control coordinate: direct_motor exposes the calibrated motors, logical_joint exposes the solved logical joints. Optional and empty only when the model has no parallel binding; a binding without an entry is an error, never an implicit default. LoadConfig refuses a name the model does not declare, refuses a nonempty map when the backend is not Real or Sim, and requires the resulting active names to be distinct."
     },
     "parallel_feedback_skew_us": {
       "type": "object",

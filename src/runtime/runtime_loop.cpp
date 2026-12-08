@@ -2062,8 +2062,13 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
       identity.entropy_fallback = false;
       simulation_clock = std::make_unique<simulation::SimulationClock>(
           simulation_config->run_id, config.control_period_us);
+      // The socket adapter carries one native logical sample per framework
+      // axis. Parallel policy selection changes names, not this engine shape.
+      const std::size_t native_joints = config.logical_joint_names.empty()
+                                            ? config.joint_count()
+                                            : config.logical_joint_names.size();
       simulation_exchange = std::make_unique<simulation::SimulationExchange>(
-          config.joint_count());
+          static_cast<std::uint32_t>(native_joints));
     } catch (const std::exception &error) {
       StderrFormat("robot_runtime: simulation startup: %s\n", error.what());
       return kExitStartupError;

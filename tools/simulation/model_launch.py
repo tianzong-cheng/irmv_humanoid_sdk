@@ -19,7 +19,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from prepare_simulation_asset import prepare_asset
+from prepare_simulation_asset import _profile_policy_paths, prepare_asset
 
 from .layers import resolve
 
@@ -130,6 +130,37 @@ def _resolve_policy(layers):
     return policy
 
 
+def _rebase_profile_policy_paths(run, run_path):
+    """Make every provisioned profile policy path mean the original run file.
+
+    The private snapshot stores its run document in a new directory. C++ resolves
+    an unchanged relative profile path against that new directory, so rebase
+    each exact profile policy path before writing the snapshot.
+    """
+    profiles = run.get("parallel_control_profiles")
+    if not isinstance(profiles, list):
+        return
+    for profile in profiles:
+        if not isinstance(profile, dict):
+            continue
+        overrides = profile.get("overrides")
+        if not isinstance(overrides, dict):
+            continue
+        application = overrides.get("application")
+        if not isinstance(application, dict):
+            continue
+        policy = application.get("policy")
+        if not isinstance(policy, dict):
+            continue
+        value = policy.get("model_path")
+        if not isinstance(value, str) or not value:
+            continue
+        path = Path(value)
+        if not path.is_absolute():
+            path = run_path.parent / path
+        policy["model_path"] = str(path.resolve())
+
+
 @dataclass(frozen=True)
 class LaunchSnapshot:
     directory: Path
@@ -138,6 +169,30 @@ class LaunchSnapshot:
     urdf: Path
     imu_link: str
     asset: dict | None
+
+
+def require_socket_parallel_channels(simulation):
+    """The shipped socket adapter supplies logical feedback and torque only.
+
+    An explicit prepared simulation may not be rewritten to look compatible.
+    Reject an unsupported declaration before staging or normalization; a
+    future in-process adapter remains outside this launch path.
+    """
+    channels = simulation.get("parallel_channels")
+    if channels is None:
+        return
+    if not isinstance(channels, dict):
+        raise ValueError("simulation parallel_channels must be an object")
+    for name, entry in channels.items():
+        if not isinstance(entry, dict):
+            raise ValueError("simulation parallel_channels entry must be an object")
+        if entry.get("feedback") != ["logical_joint"] or entry.get("torque") != (
+            "logical_joint"
+        ):
+            raise ValueError(
+                f"simulation socket adapter supplies logical feedback and torque "
+                f"only: {name}"
+            )
 
 
 def prepare_snapshot(config, metadata_python=None, converter=prepare_asset):
@@ -152,6 +207,11 @@ def prepare_snapshot(config, metadata_python=None, converter=prepare_asset):
         return None
     if layers.backend != "sim":
         raise ValueError("a model-declared URDF is only converted for the Sim backend")
+    if "model_path" in layers.simulation:
+        # Validate an explicit prepared declaration before creating any staged
+        # run. It must never be silently replaced by inferred channels.
+        require_socket_parallel_channels(layers.simulation)
+    converted = "model_path" not in layers.simulation
     directory = Path(tempfile.mkdtemp(prefix="irmv-sim-", dir="/tmp"))
     urdf, imu_link = description
     policy = _resolve_policy(layers)
@@ -164,6 +224,14 @@ def prepare_snapshot(config, metadata_python=None, converter=prepare_asset):
     else:
         if metadata_python is None:
             metadata_python = metadata_interpreter()
+        options = {}
+        if converter is prepare_asset:
+            # Bind exact policy bytes of every provisioned selection that uses
+            # this shared asset, not only the payload that happened to prepare
+            # it. Non-default converters keep their existing call contract.
+            options["policy_sources"] = _profile_policy_paths(
+                layers.run, layers.run_path
+            )
         bundle = converter(
             urdf,
             policy,
@@ -172,6 +240,7 @@ def prepare_snapshot(config, metadata_python=None, converter=prepare_asset):
             metadata_python,
             reference_model=layers.model_path,
             imu_link=imu_link,
+            **options,
         )
         source = bundle["source"]
         simulation = dict(
@@ -195,11 +264,24 @@ def prepare_snapshot(config, metadata_python=None, converter=prepare_asset):
             if key in layers.simulation:
                 simulation[key] = layers.simulation[key]
     model = _document(layers.model_path)
+    bindings = model.get("parallel_bindings")
+    if converted and isinstance(bindings, list) and bindings:
+        # Only a converter-created asset gets inferred socket capabilities. An
+        # already-prepared document keeps exactly what its author declared.
+        simulation["parallel_channels"] = {
+            binding["name"]: {
+                "feedback": ["logical_joint"],
+                "torque": "logical_joint",
+            }
+            for binding in bindings
+        }
+    require_socket_parallel_channels(simulation)
     model["urdf_path"] = str(urdf)
     instance = _document(layers.instance_path)
     instance["robot_model"] = "model.json"
     instance["simulation"] = "simulation.json"
     run = _document(layers.run_path)
+    _rebase_profile_policy_paths(run, layers.run_path)
     run["robot_instance"] = "instance.json"
     application = run.get("application")
     policy_config = application.get("policy") if isinstance(application, dict) else None

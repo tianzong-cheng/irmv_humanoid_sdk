@@ -35,13 +35,22 @@ int main(int argc, char** argv) {
     const auto& c = a.runtime;
     if (!c.simulation) throw std::runtime_error("simulation config required");
     const auto& s = *c.simulation;
+    // The engine mapping and initial stance are natively logical. The active
+    // policy layout is reported separately so SDK evidence is never evaluated
+    // against engine names, or the reverse.
+    const auto& logical_names =
+        c.logical_joint_names.empty() ? c.joint_names : c.logical_joint_names;
     nlohmann::json joints = nlohmann::json::array();
     nlohmann::json actuators = nlohmann::json::array();
     nlohmann::json q = nlohmann::json::array();
-    for (std::size_t i = 0; i < c.joint_count(); ++i) {
+    nlohmann::json active_torque_limits = nlohmann::json::array();
+    for (std::size_t i = 0; i < logical_names.size(); ++i) {
       joints.push_back(s.joint_mapping[i].joint);
       actuators.push_back(s.joint_mapping[i].actuator);
       q.push_back(s.initial_joint_position[i]);
+    }
+    for (std::size_t i = 0; i < c.joint_count(); ++i) {
+      active_torque_limits.push_back(c.torque_limits[i]);
     }
     nlohmann::json out = {
         {"config_digest", c.config_id},
@@ -54,6 +63,9 @@ int main(int argc, char** argv) {
         {"socket_directory", s.socket_directory.string()},
         {"asset_digest", s.asset_sha256},
         {"policy_path", a.policy.model_path.string()},
+        {"sdk_layout",
+         {{"active_joint_names", c.joint_names},
+          {"active_torque_limits", active_torque_limits}}},
         {"engine_config",
          {{"model_path", s.model_path.string()},
           {"joint_names", joints},
