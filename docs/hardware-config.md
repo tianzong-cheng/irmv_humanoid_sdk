@@ -114,10 +114,12 @@ Rules:
   Names are unique, `position_min < position_max`, and `velocity_limit` /
   `torque_limit` are positive physical requirements.
 - `actuators` declares **motors only**. An independent one-to-one joint uses
-  the same name as its joint; a bound motor is named by `parallel_bindings`.
+  its `actuator` field to name a differently named motor, or omits it when
+  the motor has the same name. A parallel joint omits `actuator`; its motors
+  are named in `parallel_bindings`.
   A bound motor additionally carries all four of `position_min`,
   `position_max`, `velocity_limit` and `torque_limit`; an ordinary actuator
-  omits them. No name may be reused between the joint and motor spaces.
+  omits them. Within a parallel binding, motor and logical names are distinct.
 - `parallel_bindings` is optional and may contain up to 32 bindings. Each
   binding declares two distinct motor names and two distinct logical joint
   names in its own side order, plus `mechanism: "two_rod_ankle"`. A motor or a

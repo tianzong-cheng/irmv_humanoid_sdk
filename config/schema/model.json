@@ -166,6 +166,10 @@
         "name": {
           "$ref": "#/$defs/jointName"
         },
+        "actuator": {
+          "$ref": "#/$defs/jointName",
+          "$comment": "Optional explicit motor name for an independent joint. A Real joint without this field uses its own name. A joint in a parallel binding must omit this field."
+        },
         "position_min": {
           "type": "number",
           "$comment": "rad; inclusive physical lower bound."

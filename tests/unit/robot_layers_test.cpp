@@ -592,6 +592,22 @@ int main() {
   write("run.json", plain_run);
   CHECK(LoadConfig(root / "run.json").joint_names ==
         std::vector<std::string>({"test_left"}));
+  Json named_model = plain_ok;
+  named_model["joints"][0]["actuator"] = "test_motor";
+  named_model["actuators"]["test_motor"] = plain_ok["actuators"]["test_left"];
+  named_model["actuators"].erase("test_left");
+  Json named_instance = plain_instance;
+  named_instance["actuators"] = {{"test_motor", {{"encoder_offset", 0.25}}}};
+  write("model.json", named_model);
+  write("instance.json", named_instance);
+  const auto named = LoadConfig(root / "run.json");
+  CHECK(named.joint_names == std::vector<std::string>({"test_left"}));
+  CHECK(named.hardware->joints[0].name == "test_motor");
+  CHECK(named.hardware->joints[0].encoder_offset == 0.25);
+  named_model["joints"][0]["actuator"] = "missing_motor";
+  write("model.json", named_model);
+  CHECK(rejects());
+  write("instance.json", plain_instance);
   write("model.json", plain_model);
   CHECK(rejects());
 

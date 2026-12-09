@@ -479,7 +479,7 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
     constexpr auto field = "robot_model.joints";
     CheckKeys(joint, field,
               {"name", "position_min", "position_max", "velocity_limit",
-               "torque_limit"});
+               "torque_limit", "actuator"});
     const auto name = StringMember(joint, "name", field);
     ValidateJointName(name, "robot_model.joints.name");
     const Bounds spec{FiniteMember(joint, "position_min", field),
@@ -493,11 +493,17 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
     if (!bounds.emplace(name, spec).second)
       Fail(field, "duplicate axis: " + name);
     order.push_back(name);
+    std::optional<std::string> actuator;
+    if (joint.contains("actuator")) {
+      actuator = StringMember(joint, "actuator", field);
+      ValidateJointName(*actuator, "robot_model.joints.actuator");
+    }
     joint = {{"name", name},
              {"position_min", spec.minimum},
              {"position_max", spec.maximum},
              {"velocity_limit", spec.velocity},
              {"torque_limit", spec.torque}};
+    if (actuator) joint["actuator"] = std::move(*actuator);
   }
 
   // The model owns the fixed bus properties; the instance binds each named bus
@@ -915,6 +921,7 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
           : Json::object();
   Json joints = Json::array();
   std::unordered_map<std::string, std::size_t> slots;
+  std::unordered_set<std::string> independent_motors;
   for (const auto &name : order) {
     const auto index = joints.size();
     if (index == protocol::kMaxJoints)
@@ -922,8 +929,14 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
     std::string active = name;
     std::string motor = name;
     Bounds spec = bounds.at(name);
+    const auto &joint_spec = model.at("joints")[index];
+    const bool explicit_motor = joint_spec.contains("actuator");
     if (const auto owner = logical_owner.find(name);
         owner != logical_owner.end()) {
+      if (explicit_motor) {
+        Fail("robot_model.joints." + name + ".actuator",
+             "cannot be set on a joint named by a parallel binding");
+      }
       const ParallelBindingConfig &binding =
           parallel_bindings[owner->second.first];
       const std::size_t side = owner->second.second;
@@ -933,6 +946,17 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
         spec = {binding.actuator_min[side], binding.actuator_max[side],
                 binding.actuator_velocity_limit[side],
                 binding.actuator_torque_limit[side]};
+      }
+    } else if (real || explicit_motor ||
+               (sim && model_actuators.contains(name))) {
+      if (explicit_motor) motor = joint_spec.at("actuator").get<std::string>();
+      const auto field = "robot_model.joints." + name + ".actuator";
+      if (!model_actuators.contains(motor)) {
+        Fail(field, "does not name a declared actuator: " + motor);
+      }
+      if (bound_motors.count(motor) ||
+          !independent_motors.insert(motor).second) {
+        Fail(field, "actuator is already bound: " + motor);
       }
     }
     if (!slots.emplace(active, index).second)
