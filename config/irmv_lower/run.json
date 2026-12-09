@@ -6,8 +6,8 @@
     "right_ankle": "logical_joint"
   },
   "parallel_feedback_skew_us": {
-    "left_ankle": 2000,
-    "right_ankle": 2000
+    "left_ankle": 5000,
+    "right_ankle": 5000
   },
   "runtime": {
     "control_hz": 500,
