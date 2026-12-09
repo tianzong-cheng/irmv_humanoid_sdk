@@ -836,7 +836,7 @@ int RepeatedStopKeyDoesNotReask() {
   if (stop == nullptr) {
     return 1;
   }
-  CHECK(stop->operation == Operation::Damping);
+  CHECK(stop->operation == Operation::ZeroTorque);
   CHECK(stop->request_id > id);
 
   // The repeated keys did not restart the deadline either: a stop that is never
@@ -858,7 +858,7 @@ int RepeatedStopKeyDoesNotReask() {
     if (after == nullptr) {
       return 1;
     }
-    CHECK(after->operation == Operation::Damping);
+    CHECK(after->operation == Operation::ZeroTorque);
     CHECK(after->request_id > id);
   }
   return 0;
@@ -925,7 +925,7 @@ int RequestTimeoutFaults() {
   if (stop == nullptr) {
     return 1;
   }
-  CHECK(stop->operation == Operation::Damping);
+  CHECK(stop->operation == Operation::ZeroTorque);
   CHECK(stop->request_id > pending_request_id);
   CHECK(!step.send_command);
   return 0;
@@ -1194,7 +1194,7 @@ int EmergencyStopLatches() {
   if (stop == nullptr) {
     return 1;
   }
-  CHECK(stop->operation == Operation::Damping);
+  CHECK(stop->operation == Operation::ZeroTorque);
   // It displaces the pending request instead of queueing behind it.
   CHECK(stop->request_id > tracking.request_id);
   CHECK(stop->runtime_id == kRuntimeId);
@@ -1205,12 +1205,12 @@ int EmergencyStopLatches() {
   CHECK(step.state == BehaviorState::Fault);
   CHECK(step.fault_cause == FaultCause::OperatorEmergencyStop);
 
-  // A damping that arrives (and is confirmed) does not unlock the latch, and
-  // the lower layer's real output is what is displayed.
-  h.lower.state = ExecutionState::Damping;
-  h.lower.output = OutputAction::Damping;
-  // The runtime applies the Damping stop we asked for, so its own state names
-  // that reason.
+  // A zero-torque stop that arrives (and is confirmed) does not unlock the
+  // latch, and the lower layer's real output is what is displayed.
+  h.lower.state = ExecutionState::ZeroTorque;
+  h.lower.output = OutputAction::ZeroTorque;
+  // The runtime applies the ZeroTorque stop we asked for, so its own state
+  // names that reason.
   h.lower.stop_reason = StopReason::Requested;
   CHECK(h.Answer());
   step = h.Step();
@@ -1219,8 +1219,8 @@ int EmergencyStopLatches() {
   // (`cause=`) and the lower layer's own reason for its stop (`stop=`).
   CHECK(step.fault_cause == FaultCause::OperatorEmergencyStop);
   CHECK(step.runtime_stop_reason == StopReason::Requested);
-  CHECK(step.runtime_state == ExecutionState::Damping);
-  CHECK(step.runtime_output == OutputAction::Damping);
+  CHECK(step.runtime_state == ExecutionState::ZeroTorque);
+  CHECK(step.runtime_output == OutputAction::ZeroTorque);
   CHECK(!step.send_command);
 
   // The runtime is not in Fault, so the explicit Reset asks for ZeroTorque and
@@ -1365,7 +1365,7 @@ int UnexpectedTracking() {
   if (request == nullptr) {
     return 1;
   }
-  CHECK(request->operation == Operation::Damping);
+  CHECK(request->operation == Operation::ZeroTorque);
   CHECK(request->session_id == h.granted_session());
   return 0;
 }
@@ -1563,7 +1563,7 @@ int InitializationDeadlineFaults() {
   if (request == nullptr) {
     return 1;
   }
-  CHECK(request->operation == Operation::Damping);
+  CHECK(request->operation == Operation::ZeroTorque);
   return 0;
 }
 
@@ -1906,7 +1906,7 @@ int LocomotionRequest() {
   CHECK(faulted.state == BehaviorState::Fault);
   CHECK(faulted.fault_cause == FaultCause::LocalPolicyFailed);
   CHECK(!faulted.locomotion_armed);
-  CHECK(failing.last_request_of(Operation::Damping) != nullptr);
+  CHECK(failing.last_request_of(Operation::ZeroTorque) != nullptr);
   CHECK(failing.fsm().locomotion_epoch() == 0);
 
   // A first frame that is older than the local source's deadline is not

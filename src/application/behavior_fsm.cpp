@@ -291,17 +291,13 @@ void BehaviorFsm::LatchFault(FaultCause cause, protocol::TimeUs now_us,
     // it would only make this FSM ask for it again on the next iteration.
     return;
   }
-  if (StopPending()) {
-    // A stop of ours is already on the wire - Damping, ZeroTorque, or the Reset
-    // the operator asked for under a latched fault. The runtime answers it by
-    // request id and re-asking on every iteration would be a storm nothing
-    // needs; for a Reset it would also displace the request the operator made
-    // with a Damping the runtime could only refuse.
+  if (pending_ == Pending::ZeroTorque || pending_ == Pending::Reset) {
+    // Keep a zero-torque stop or operator Reset already in flight.
     return;
   }
   client_.AbandonRequest();
   pending_ = Pending::None;
-  BeginDampingStop(now_us);
+  BeginZeroTorqueStop(now_us);
 }
 
 bool BehaviorFsm::BeginDampingStop(protocol::TimeUs now_us) {
@@ -451,9 +447,9 @@ void BehaviorFsm::EmergencyStop(protocol::TimeUs now_us,
       view.state.execution_state == protocol::ExecutionState::Fault;
   if (!lower_faulted) {
     // A runtime whose own fault output rule is already in charge keeps it: a
-    // Damping request would only be refused, because a latched fault is left
+    // ZeroTorque request would only be refused, because a latched fault is left
     // through Reset alone.
-    BeginDampingStop(now_us);
+    BeginZeroTorqueStop(now_us);
   }
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "application_fault",
-  "description": "The fake backend refuses the torque write, the runtime latches WriteFailed and the application reports behavior=Fault with the lower runtime=Fault - it never sends a target and never claims a stop. Once the write path has healed and the runtime's recovery window has opened, a single Reset clears the latch through a confirmed fresh ZeroTorque into Standby, which is the contract the key documents. The software emergency stop then latches the upper Fault while the healthy lower layer keeps its own Damping output, and a second Reset is the only way back. The runtime stops cleanly from ZeroTorque, and the application, left without a lower layer, exits bounded with stop=unknown.",
+  "description": "The fake backend refuses the torque write, the runtime latches WriteFailed and the application reports behavior=Fault with the lower runtime=Fault - it never sends a target and never claims a stop. Once the write path has healed and the runtime's recovery window has opened, a single Reset clears the latch through a confirmed fresh ZeroTorque into Standby, which is the contract the key documents. The software emergency stop then latches the upper Fault while the healthy lower layer confirms ZeroTorque, and a second Reset is the only way back. The runtime stops cleanly from ZeroTorque, and the application, left without a lower layer, exits bounded with stop=unknown.",
   "domain": 217,
   "runtime": {
     "config": "config/fake/run.json",
@@ -54,7 +54,7 @@
     },
     {
       "action": "wait_application_log",
-      "pattern": "behavior=Fault runtime=Damping output=Damping",
+      "pattern": "behavior=Fault runtime=ZeroTorque output=ZeroTorque.*pending=-.*cause=OperatorEmergencyStop stop=Requested",
       "timeout_s": 10
     },
     {
@@ -87,7 +87,7 @@
         "sequence": [
           "behavior=Fault runtime=Fault",
           "behavior=Standby runtime=ZeroTorque",
-          "behavior=Fault runtime=Damping output=Damping",
+          "behavior=Fault runtime=ZeroTorque output=ZeroTorque",
           "behavior=Standby runtime=ZeroTorque",
           "application: exit stop=unknown lower=Unknown"
         ],
@@ -106,8 +106,8 @@
           "fault=\"WriteFailed\"",
           "RecoveryReady",
           "ResetApplied",
-          "StopApplied {event=8 from=\"ZeroTorque\" to=\"Damping\"",
-          "StopApplied {event=8 from=\"Damping\" to=\"ZeroTorque\""
+          "StopApplied {event=8 from=\"ZeroTorque\" to=\"ZeroTorque\"",
+          "StopApplied {event=8 from=\"ZeroTorque\" to=\"ZeroTorque\""
         ],
         "forbid": [
           "CommandTimeout",

@@ -383,11 +383,10 @@ class ExecutionFsm {
   // Latches a fault from a non-faulting state. An already latched fault is
   // never overwritten: the attempt is still reported as an event.
   void LatchFault(TickScope &scope, protocol::FaultReason reason,
-                  EventCode code, bool damping_eligible,
-                  const protocol::FaultReport &report);
+                  EventCode code, const protocol::FaultReport &report);
 
   // Re-evaluates fault output eligibility and the recovery window.
-  void UpdateFaultEligibility(TickScope &scope);
+  void UpdateFaultRecovery(TickScope &scope);
 
   // One tick counts as healthy for the recovery window when the measured state
   // is fully usable and the torque write path accepted the last attempt.
@@ -403,15 +402,13 @@ class ExecutionFsm {
   // Handles a refused torque write: records and latches the failure condition,
   // or permanently degrades the output of an already latched fault to zero
   // torque. `condition` names the write stage that refused.
-  void DegradeForWriteFailure(TickScope &scope,
-                              protocol::FaultCondition condition,
-                              std::uint32_t error_code);
+  void RecordWriteFailure(TickScope &scope, protocol::FaultCondition condition,
+                          std::uint32_t error_code);
 
   // Highest damping eligibility a latched fault may hold: the measured state
   // must still be fully usable. This is deliberately independent of the fault
   // flag of a safety report, because it also decides whether a fault latched
   // while the measured state was healthy keeps commanding damping torque.
-  static bool DampingEligible(const SafetyReport &report);
 
   static protocol::FaultReport MakeFaultReport(
       protocol::FaultReason reason, protocol::FaultCondition condition,
@@ -486,8 +483,6 @@ class ExecutionFsm {
   protocol::Sequence fault_id_{0};
   protocol::FaultReason fault_reason_{protocol::FaultReason::None};
   protocol::FaultReport fault_report_{};
-  bool fault_damping_eligible_{false};
-  bool fault_output_degraded_{false};
   bool recovery_window_started_{false};
   protocol::TimeUs recovery_window_start_us_{0};
   bool recovery_ready_{false};

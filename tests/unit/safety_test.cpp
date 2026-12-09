@@ -742,7 +742,7 @@ int main() {
   CHECK(report->details.details[0].limit == 2.0);
   CHECK(report->details.details[0].sample_stamp_us == kFreshUs);
   CHECK(report->details.details[0].detected_stamp_us == kNowUs);
-  CHECK(report->details.details[0].output_action == OutputAction::Damping);
+  CHECK(report->details.details[0].output_action == OutputAction::ZeroTorque);
   CHECK(report->details.details[0].condition ==
         FaultCondition::JointPositionExceeded);
   CHECK(report->observations.count == 1);
@@ -753,7 +753,7 @@ int main() {
   CHECK(position->limit == 2.0);
   CHECK(position->sample_stamp_us == kFreshUs);
   CHECK(position->detected_stamp_us == 0);
-  CHECK(report->damping_eligible);
+  CHECK(!report->damping_eligible);
 
   feedback = HealthyFeedback(config);
   feedback.joints[0].q = config.position_min[0] - 0.5;
@@ -801,8 +801,8 @@ int main() {
   CHECK(report->details.details[0].limit == 10.0);
   CHECK(report->details.details[0].condition ==
         FaultCondition::JointVelocityExceeded);
-  CHECK(report->damping_eligible);
-  CHECK(report->details.details[0].output_action == OutputAction::Damping);
+  CHECK(!report->damping_eligible);
+  CHECK(report->details.details[0].output_action == OutputAction::ZeroTorque);
   CHECK(report->observations.count == 1);
   const FaultDetail *velocity = FindObservation(
       report->observations, FaultCondition::JointVelocityExceeded, 0);
@@ -871,8 +871,8 @@ int main() {
   CHECK(report->details.details[0].joint_index == kNoJointIndex);
   CHECK(report->details.details[0].condition ==
         FaultCondition::ImuFeedbackInvalid);
-  CHECK(report->damping_eligible);
-  CHECK(report->details.details[0].output_action == OutputAction::Damping);
+  CHECK(!report->damping_eligible);
+  CHECK(report->details.details[0].output_action == OutputAction::ZeroTorque);
   CHECK(report->observations.count == 1);
   CHECK(FindObservation(report->observations,
                         FaultCondition::ImuFeedbackInvalid,
@@ -998,12 +998,12 @@ int main() {
   Check(*report, config, feedback, kNowUs, false);
   CHECK(report->fault);
   CHECK(report->reason == FaultReason::JointVelocityExceeded);
-  CHECK(report->damping_eligible);
+  CHECK(!report->damping_eligible);
   CHECK(report->details.count == 2);
   CHECK(report->details.details[0].joint_index == 0);
   CHECK(report->details.details[1].joint_index == 1);
-  CHECK(report->details.details[0].output_action == OutputAction::Damping);
-  CHECK(report->details.details[1].output_action == OutputAction::Damping);
+  CHECK(report->details.details[0].output_action == OutputAction::ZeroTorque);
+  CHECK(report->details.details[1].output_action == OutputAction::ZeroTorque);
 
   // ---- CheckFeedback: detail capacity ----
   const RuntimeConfig max_joint_config = ManyJointConfig(kMaxJoints);
@@ -1015,7 +1015,7 @@ int main() {
   CHECK(report->fault);
   CHECK(report->velocity_exceeded);
   CHECK(report->reason == FaultReason::JointVelocityExceeded);
-  CHECK(report->damping_eligible);
+  CHECK(!report->damping_eligible);
   CHECK(report->details.count == kMaxJoints);
   CHECK(CountDetails(report->details, FaultReason::JointVelocityExceeded) ==
         kMaxJoints);

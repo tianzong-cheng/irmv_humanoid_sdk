@@ -461,15 +461,14 @@ startup, and never falls back to another source.
 
 ## Faults
 
-A fault latches. The runtime commands the degraded output of the fault
-(`OUTPUT_ZERO_TORQUE`, or damping while it is still eligible) and stays in
-`FAULT` until a `RESET` for **this** fault
+A fault latches. The runtime commands `OUTPUT_ZERO_TORQUE` from the first
+fault tick and stays in `FAULT` until a `RESET` for **this** fault
 (`runtime_id`/`session_id`/`fault_id` match) is accepted after a continuous
 **100 ms healthy window**; the accepted reset returns the machine to
 `ZERO_TORQUE`. A fault is never cleared by a stop, a timeout or the exit of the
-process. `damping_eligible` records whether damping may still be used as a
-degraded output; once a fault disqualifies damping, the runtime falls back to
-zero torque permanently.
+process. A latched fault never permits damping. When an application-side
+fault can request a stop of a healthy runtime, it requests `ZERO_TORQUE`
+without clearing the application's fault latch.
 
 ## Control loop and telemetry
 

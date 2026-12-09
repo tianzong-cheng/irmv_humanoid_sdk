@@ -613,9 +613,8 @@ int CheckFaultBeatsRequestInSameTick() {
   CHECK(f.state().producer_id == irmv::protocol::kNoId);
   CHECK(f.state().epoch == watermark);
   // The output follows the fault rules, never the tracking request.
-  CHECK(f.state().output_action == kActionDamping);
-  CHECK(f.last_tick().output.torque[0] == kDampingTorque0);
-  CHECK(f.last_tick().output.torque[1] == kDampingTorque1);
+  CHECK(f.state().output_action == kActionZeroTorque);
+  CHECK(IsZeroTorque(f.last_tick().output));
   return 0;
 }
 
@@ -992,9 +991,9 @@ int CheckForeignPacketsChangeNothing() {
   return 0;
 }
 
-// ---- (l) fault output degradation latch ----------------------------------
+// ---- (l) latched zero-torque fault output ----------------------------------
 
-int CheckFaultOutputDegradation() {
+int CheckFaultOutputStartsAtZeroTorque() {
   RuntimeFixture f;
   f.BootToZeroTorque();
   f.Acquire();
@@ -1002,32 +1001,27 @@ int CheckFaultOutputDegradation() {
   f.mutable_feedback().joints[0].dq = 11.0;
   f.Advance(f.ControlPeriodUs());
 
-  // A velocity violation alone leaves the measured state usable, so the fault
-  // keeps damping.
+  // A velocity violation stops output even when the feedback is usable.
   CHECK(f.state().execution_state == kFault);
-  CHECK(f.state().output_action == kActionDamping);
-  CHECK(f.state().damping_eligible);
-  CHECK(f.last_tick().output.torque[0] == -20.0);
-  CHECK(f.last_tick().output.torque[1] == kDampingTorque1);
-  // The new observation names the action this fault actually commands, not
-  // the default zero torque.
+  CHECK(f.state().output_action == kActionZeroTorque);
+  CHECK(!f.state().damping_eligible);
+  CHECK(IsZeroTorque(f.last_tick().output));
+  // The recorded observation names the commanded action.
   CHECK(f.last_tick().new_faults != nullptr);
   const FaultDetail *velocity =
       FindNewFault(f.last_tick(), FaultCondition::JointVelocityExceeded, 0);
   CHECK(velocity != nullptr);
-  CHECK(velocity->output_action == kActionDamping);
+  CHECK(velocity->output_action == kActionZeroTorque);
 
-  // A driver error removes the damping context of this fault for good.
+  // A later driver error cannot change the fault output.
   f.SetDriverError();
   f.Advance(f.ControlPeriodUs());
   CHECK(f.state().execution_state == kFault);
   CHECK(f.state().output_action == kActionZeroTorque);
   CHECK(!f.state().damping_eligible);
   CHECK(IsZeroTorque(f.last_tick().output));
-  CHECK(FindEvent(f.last_tick(), EventCode::FaultOutputDegraded) != nullptr);
-  CHECK(CountEvents(f.last_tick(), EventCode::FaultOutputDegraded) == 1);
 
-  // The degradation is a latch: even a fully recovered measured state keeps
+  // Even fully recovered feedback keeps
   // commanding zero torque until the fault is reset.
   f.ClearDriverError();
   f.mutable_feedback().joints[0].dq = irmv::test::kFixtureDq[0];
@@ -1038,24 +1032,18 @@ int CheckFaultOutputDegradation() {
   CHECK(f.state().output_action == kActionZeroTorque);
   CHECK(!f.state().damping_eligible);
   CHECK(IsZeroTorque(f.last_tick().output));
-  CHECK(CountEvents(f.last_tick(), EventCode::FaultOutputDegraded) == 0);
   return 0;
 }
 
 // The safety check runs before the output is decided, so a later tick's
 // observation must be restamped with the action the fault actually commands.
-// After an earlier driver error permanently degraded the latched fault, a
-// position violation whose own report is damping-eligible is still output as
-// zero torque and must be recorded that way; the non-degraded case keeps
-// damping (proved by CheckFaultOutputDegradation).
-int CheckDegradedOutputActionOnLaterObservation() {
+int CheckZeroTorqueOnLaterObservation() {
   RuntimeFixture f;
   f.BootToZeroTorque();
   f.Acquire();
   CHECK(f.Request(Operation::Damping).applied());
 
-  // The driver error latches a fault that may not damp, degrading its output
-  // for the rest of the fault.
+  // The driver error latches a zero-torque fault.
   f.SetDriverError();
   f.Advance(f.ControlPeriodUs());
   CHECK(f.state().execution_state == kFault);
@@ -1069,9 +1057,8 @@ int CheckDegradedOutputActionOnLaterObservation() {
     CHECK(driver->output_action == kActionZeroTorque);
   }
 
-  // The driver recovers, but the degraded output latch does not. A fresh
-  // position violation is damping-eligible by its own report, yet the tick's
-  // actual output remains zero torque.
+  // The driver recovers, but a subsequent position violation still records
+  // the fault's zero-torque output.
   f.ClearDriverError();
   f.mutable_feedback().joints[0].q = 2.5;
   f.Advance(f.ControlPeriodUs());
@@ -1085,8 +1072,8 @@ int CheckDegradedOutputActionOnLaterObservation() {
   if (position != nullptr) {
     CHECK(position->output_action == kActionZeroTorque);
   }
-  // Every observation of the tick carries the same actual action: no detail
-  // recorded the provisional damping rule.
+  // Every observation of the tick carries the same actual action: all are zero
+  // torque.
   if (f.last_tick().new_faults != nullptr) {
     for (std::uint32_t index = 0; index < f.last_tick().new_faults->count;
          ++index) {
@@ -1097,7 +1084,7 @@ int CheckDegradedOutputActionOnLaterObservation() {
   return 0;
 }
 
-int CheckWriteFailureDegradesLatchedFault() {
+int CheckWriteFailureKeepsLatchedFaultAtZero() {
   RuntimeFixture f;
   f.BootToZeroTorque();
   f.Acquire();
@@ -1105,11 +1092,10 @@ int CheckWriteFailureDegradesLatchedFault() {
   f.mutable_feedback().joints[0].dq = 11.0;
   f.Advance(f.ControlPeriodUs());
   CHECK(f.state().execution_state == kFault);
-  CHECK(f.state().output_action == kActionDamping);
-  CHECK(f.state().damping_eligible);
+  CHECK(f.state().output_action == kActionZeroTorque);
+  CHECK(!f.state().damping_eligible);
 
-  // The send path fails while a damping-eligible fault is latched: the fault
-  // degrades permanently and only the zero torque fallback is attempted.
+  // A write failure leaves the latch and the zero torque fallback intact.
   f.backend.SetWriteAccepted(false);
   f.Advance(f.ControlPeriodUs());
   CHECK(f.state().execution_state == kFault);
@@ -1117,7 +1103,6 @@ int CheckWriteFailureDegradesLatchedFault() {
   CHECK(f.state().output_action == kActionZeroTorque);
   CHECK(!f.last_tick().write_result.accepted);
   CHECK(IsZeroTorque(f.last_tick().output));
-  CHECK(FindEvent(f.last_tick(), EventCode::FaultOutputDegraded) != nullptr);
 
   // Even with a working send path and a recovered measured state the fault
   // keeps commanding zero torque.
@@ -1129,7 +1114,6 @@ int CheckWriteFailureDegradesLatchedFault() {
   CHECK(f.last_tick().write_result.accepted);
   CHECK(!f.state().damping_eligible);
   CHECK(IsZeroTorque(f.last_tick().output));
-  CHECK(CountEvents(f.last_tick(), EventCode::FaultOutputDegraded) == 0);
   return 0;
 }
 
@@ -1336,9 +1320,8 @@ int CheckOwnedInvalidCommandLatches() {
   CHECK(latched->fault_reason == irmv::protocol::FaultReason::CommandInvalid);
   CHECK(f.state().producer_id == irmv::protocol::kNoId);
   CHECK(f.state().epoch == epoch);
-  // The measured state is healthy, so this fault keeps damping.
-  CHECK(f.state().output_action == kActionDamping);
-  CHECK(f.last_tick().output.torque[0] == kDampingTorque0);
+  CHECK(f.state().output_action == kActionZeroTorque);
+  CHECK(IsZeroTorque(f.last_tick().output));
   return 0;
 }
 
@@ -1404,12 +1387,12 @@ int CheckCommandSlewBatchCannotBypass() {
   CHECK(latched != nullptr);
   CHECK(latched->fault_reason == FaultReason::CommandInvalid);
   // The violating target is never held or commanded: the fault revokes the
-  // motion context and the healthy feedback keeps damping output.
+  // motion context and commands zero torque.
   CHECK(!f.fsm().has_target());
   CHECK(f.state().producer_id == irmv::protocol::kNoId);
   CHECK(f.state().epoch == epoch);
-  CHECK(f.state().output_action == kActionDamping);
-  CHECK(f.last_tick().output.torque[0] == kDampingTorque0);
+  CHECK(f.state().output_action == kActionZeroTorque);
+  CHECK(IsZeroTorque(f.last_tick().output));
   return 0;
 }
 
@@ -2618,9 +2601,7 @@ int CheckBootObservedThenLostFaults() {
     CHECK(f.state().faults.count >= 1);
     CHECK(f.state().faults.details[0].reason ==
           irmv::protocol::FaultReason::ImuInvalid);
-    // The measured joints are still usable, so this fault keeps the damping
-    // output; only the joints' own invalidity degrades it to zero torque.
-    CHECK(f.state().output_action == kActionDamping);
+    CHECK(f.state().output_action == kActionZeroTorque);
   }
 
   {  // Never observed: the same absent sample waits, and an observation that
@@ -3381,9 +3362,9 @@ int main() {
   CHECK(CheckSourceStateTimeout() == 0);
   CHECK(CheckContinuityGuards() == 0);
   CHECK(CheckForeignPacketsChangeNothing() == 0);
-  CHECK(CheckFaultOutputDegradation() == 0);
-  CHECK(CheckDegradedOutputActionOnLaterObservation() == 0);
-  CHECK(CheckWriteFailureDegradesLatchedFault() == 0);
+  CHECK(CheckFaultOutputStartsAtZeroTorque() == 0);
+  CHECK(CheckZeroTorqueOnLaterObservation() == 0);
+  CHECK(CheckWriteFailureKeepsLatchedFaultAtZero() == 0);
   CHECK(CheckRecoveryWindowAndReset() == 0);
   CHECK(CheckEpochWatermarkExhaustion() == 0);
   CHECK(CheckStateRulesAndPublication() == 0);

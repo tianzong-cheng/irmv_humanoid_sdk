@@ -443,16 +443,10 @@ void CheckFeedback(const configuration::RuntimeConfig &config,
   // commanding zero torque until the grace window or boot deadline expires.
   report.healthy = !fault && !report.awaiting_feedback;
   report.reason = reason;
-  report.damping_eligible =
-      fault && !report.awaiting_feedback && !report.feedback_invalid &&
-      !report.stale_feedback && !report.frequency_low && !report.driver_error;
-
-  const protocol::OutputAction action =
-      report.damping_eligible ? protocol::OutputAction::Damping
-                              : protocol::OutputAction::ZeroTorque;
   for (std::uint32_t index = 0; index < report.details.count; ++index) {
     report.details.details[index].detected_stamp_us = now_us;
-    report.details.details[index].output_action = action;
+    report.details.details[index].output_action =
+        protocol::OutputAction::ZeroTorque;
   }
 }
 

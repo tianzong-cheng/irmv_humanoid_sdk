@@ -68,17 +68,14 @@ TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
   // The complete diagnostic of this tick, not the bounded published view: a
   // first faulty tick records every established condition. The safety check
   // stamps neither the detection time nor the output action, so both are
-  // filled here with the same damping rule the published details use; the
+  // filled here; the
   // sample time stays the feedback stamp. The action is only provisional: the
   // output decision below runs after this check, and the batch is restamped
   // with the final action once that decision is made.
-  const protocol::OutputAction observed_action =
-      DampingEligible(report) ? protocol::OutputAction::Damping
-                              : protocol::OutputAction::ZeroTorque;
   for (std::uint32_t index = 0; index < report.observations.count; ++index) {
     protocol::FaultDetail detail = report.observations.details[index];
     detail.detected_stamp_us = now_us;
-    detail.output_action = observed_action;
+    detail.output_action = protocol::OutputAction::ZeroTorque;
     ObserveFault(scope, detail);
   }
   // A safety report that could not enumerate every established condition is a
@@ -97,13 +94,12 @@ TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
   //    output stay terminal while the observations still reach the logs.
   if (report.fault && !bench_latched_ &&
       state_ != protocol::ExecutionState::Fault) {
-    LatchFault(scope, report.reason, EventCode::FaultLatched,
-               DampingEligible(report), report.details);
+    LatchFault(scope, report.reason, EventCode::FaultLatched, report.details);
   }
 
-  // 4. Fault bookkeeping: output degradation latch and recovery window.
+  // 4. Fault bookkeeping: recovery window.
   if (state_ == protocol::ExecutionState::Fault) {
-    UpdateFaultEligibility(scope);
+    UpdateFaultRecovery(scope);
   }
 
   // 5. and 6. Stop requests first, then ordinary requests.
@@ -156,8 +152,8 @@ TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
   out.write_result = write;
   last_write_accepted_ = write.accepted;
   if (!write.accepted) {
-    DegradeForWriteFailure(scope, protocol::FaultCondition::PrimaryWriteFailed,
-                           write.error_code);
+    RecordWriteFailure(scope, protocol::FaultCondition::PrimaryWriteFailed,
+                       write.error_code);
     const hardware::TorqueOutput fallback = ZeroTorqueOutput();
     output_action_ = protocol::OutputAction::ZeroTorque;
     out.output = fallback;
@@ -235,8 +231,7 @@ void ExecutionFsm::ProcessCommands(TickScope &scope, const TickInput &input) {
                           scope.now_us, 0, "authorized joint command rejected");
       ObserveFault(scope, report.details[0]);
       LatchFault(scope, protocol::FaultReason::CommandInvalid,
-                 EventCode::FaultLatched, DampingEligible(*scope.report),
-                 report);
+                 EventCode::FaultLatched, report);
     }
   }
 }
@@ -378,9 +373,7 @@ void ExecutionFsm::PublishState(TickScope &scope) {
   // The published health is the report's own verdict: a machine that is still
   // waiting for its first feedback frame is neither faulty nor healthy.
   state.healthy = scope.report->healthy;
-  state.damping_eligible = state_ == protocol::ExecutionState::Fault
-                               ? fault_damping_eligible_
-                               : scope.report->damping_eligible;
+  state.damping_eligible = false;
   static_cast<void>(state.config_id.Assign(config_.config_id));
   static_cast<void>(state.layout_id.Assign(config_.layout_id));
   state.feedback = *scope.feedback;
@@ -620,8 +613,6 @@ void ExecutionFsm::HandleReset(
   fault_id_ = 0;
   fault_reason_ = protocol::FaultReason::None;
   fault_report_ = protocol::FaultReport{};
-  fault_damping_eligible_ = false;
-  fault_output_degraded_ = false;
   recovery_window_started_ = false;
   recovery_window_start_us_ = 0;
   recovery_ready_ = false;
@@ -1118,7 +1109,7 @@ bool ExecutionFsm::AdvanceWatermark(TickScope &scope) {
         "authorization epoch watermark exhausted");
     ObserveFault(scope, report.details[0]);
     LatchFault(scope, protocol::FaultReason::ProtocolExhausted,
-               EventCode::ProtocolExhausted, false, report);
+               EventCode::ProtocolExhausted, report);
     return false;
   }
   ++epoch_;

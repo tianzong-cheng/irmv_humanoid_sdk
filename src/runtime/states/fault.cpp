@@ -5,14 +5,7 @@
 
 namespace irmv::runtime {
 
-// Fault: latched until a matching Reset succeeds. The state reports the fault
-// while the output may still be damping; damping eligibility, once lost, never
-// comes back within the same fault.
-
-bool ExecutionFsm::DampingEligible(const SafetyReport &report) {
-  return !report.feedback_invalid && !report.stale_feedback &&
-         !report.frequency_low && !report.driver_error;
-}
+// Fault stays latched and commands zero torque until Reset succeeds.
 
 void ExecutionFsm::EnterFault(TickScope &scope) {
   static_cast<void>(scope);
@@ -28,14 +21,7 @@ void ExecutionFsm::LeaveFault(TickScope &scope) {
   recovery_ready_ = false;
 }
 
-hardware::TorqueOutput ExecutionFsm::StepFault(TickScope &scope) {
-  if (fault_damping_eligible_) {
-    const ControlOutput control = ComputeDamping(config_, *scope.feedback);
-    if (control.valid) {
-      output_action_ = protocol::OutputAction::Damping;
-      return control.output;
-    }
-  }
+hardware::TorqueOutput ExecutionFsm::StepFault(TickScope &) {
   output_action_ = protocol::OutputAction::ZeroTorque;
   return ZeroTorqueOutput();
 }
@@ -59,7 +45,7 @@ protocol::RejectReason ExecutionFsm::FaultAllows(
 }
 
 void ExecutionFsm::LatchFault(TickScope &scope, protocol::FaultReason reason,
-                              EventCode code, bool damping_eligible,
+                              EventCode code,
                               const protocol::FaultReport &report) {
   if (bench_latched_) {
     // The bench latch is terminal: a fault, a lease expiry or a watermark
@@ -88,8 +74,6 @@ void ExecutionFsm::LatchFault(TickScope &scope, protocol::FaultReason reason,
   fault_id_ = ++fault_counter_;
   fault_reason_ = reason;
   fault_report_ = report;
-  fault_damping_eligible_ = damping_eligible;
-  fault_output_degraded_ = !damping_eligible;
   stop_reason_ = protocol::StopReason::None;
   const protocol::ExecutionState previous = state_;
   ClearMotion(scope);
@@ -105,21 +89,7 @@ void ExecutionFsm::LatchFault(TickScope &scope, protocol::FaultReason reason,
   }
 }
 
-void ExecutionFsm::UpdateFaultEligibility(TickScope &scope) {
-  const SafetyReport &report = *scope.report;
-  // 1. Permanent degradation: a fault that was damping-eligible loses damping
-  //    output for the rest of the fault as soon as the measured state stops
-  //    being usable, or as soon as the send path failed.
-  const bool degraded_now =
-      !last_write_accepted_ || (report.fault && !DampingEligible(report));
-  if (fault_damping_eligible_ && degraded_now) {
-    fault_damping_eligible_ = false;
-    fault_output_degraded_ = true;
-    EmitEvent(scope, EventCode::FaultOutputDegraded,
-              protocol::ExecutionState::Fault, protocol::ExecutionState::Fault);
-  }
-
-  // 2. Recovery window over consecutive healthy ticks.
+void ExecutionFsm::UpdateFaultRecovery(TickScope &scope) {
   if (!RecoveryTickHealthy(scope)) {
     recovery_window_started_ = false;
     recovery_window_start_us_ = 0;
@@ -174,23 +144,16 @@ bool ExecutionFsm::RecoveryTickHealthy(TickScope &scope) const {
   return true;
 }
 
-void ExecutionFsm::DegradeForWriteFailure(TickScope &scope,
-                                          protocol::FaultCondition condition,
-                                          std::uint32_t error_code) {
+void ExecutionFsm::RecordWriteFailure(TickScope &scope,
+                                      protocol::FaultCondition condition,
+                                      std::uint32_t error_code) {
   const protocol::FaultReport report =
       MakeFaultReport(protocol::FaultReason::WriteFailed, condition,
                       scope.now_us, error_code, "primary torque write refused");
   ObserveFault(scope, report.details[0]);
   if (state_ != protocol::ExecutionState::Fault) {
     LatchFault(scope, protocol::FaultReason::WriteFailed,
-               EventCode::FaultLatched, false, report);
-    return;
-  }
-  if (fault_damping_eligible_) {
-    fault_damping_eligible_ = false;
-    fault_output_degraded_ = true;
-    EmitEvent(scope, EventCode::FaultOutputDegraded,
-              protocol::ExecutionState::Fault, protocol::ExecutionState::Fault);
+               EventCode::FaultLatched, report);
   }
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "application_repeat_and_reset",
-  "description": "The initialization is run twice from Damping against static in-tolerance feedback, so a repeated initialization starts a new trajectory and reaches Ready again instead of being refused; the software emergency stop on a healthy link then latches the upper Fault while the lower layer keeps its own Damping output, and the explicit Reset is the only way back, through a confirmed fresh ZeroTorque into Standby. The ordered exit from Standby is confirmed by a lower state, and the runtime left damping without a supervisor refuses to leave on SIGTERM.",
+  "description": "The initialization is run twice from Damping against static in-tolerance feedback, so a repeated initialization starts a new trajectory and reaches Ready again instead of being refused; the software emergency stop on a healthy link then latches the upper Fault while the lower layer confirms ZeroTorque, and the explicit Reset is the only way back, through a confirmed fresh ZeroTorque into Standby. The ordered exit from Standby is confirmed by a lower state, and the runtime left damping without a supervisor refuses to leave on SIGTERM.",
   "domain": 215,
   "runtime": {
     "config": "config/fake/run.json",
@@ -78,7 +78,7 @@
     },
     {
       "action": "wait_application_log",
-      "pattern": "behavior=Fault runtime=Damping output=Damping.*cause=OperatorEmergencyStop",
+      "pattern": "behavior=Fault runtime=ZeroTorque output=ZeroTorque.*cause=OperatorEmergencyStop",
       "timeout_s": 10
     },
     {
@@ -124,7 +124,7 @@
           "behavior=Damping runtime=Damping",
           "behavior=Initializing runtime=Tracking",
           "behavior=Ready runtime=Tracking",
-          "behavior=Fault runtime=Damping output=Damping",
+          "behavior=Fault runtime=ZeroTorque output=ZeroTorque",
           "behavior=Standby runtime=ZeroTorque",
           "application: exit stop=confirmed state=Damping"
         ],
@@ -146,8 +146,8 @@
           "AuthorizationGranted {event=6 from=\"Damping\" to=\"Tracking\"",
           "StopApplied {event=8 from=\"Tracking\" to=\"Damping\"",
           "AuthorizationGranted {event=6 from=\"Damping\" to=\"Tracking\"",
-          "StopApplied {event=8 from=\"Tracking\" to=\"Damping\"",
-          "StopApplied {event=8 from=\"Damping\" to=\"ZeroTorque\"",
+          "StopApplied {event=8 from=\"Tracking\" to=\"ZeroTorque\"",
+          "StopApplied {event=8 from=\"ZeroTorque\" to=\"ZeroTorque\"",
           "StopApplied {event=8 from=\"ZeroTorque\" to=\"Damping\"",
           "SessionExpired"
         ],

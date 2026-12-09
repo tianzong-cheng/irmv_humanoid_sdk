@@ -75,7 +75,7 @@ hardware::TorqueOutput ExecutionFsm::StepBoot(TickScope &scope) {
         scope.now_us, 0, "boot deadline exceeded");
     ObserveFault(scope, report.details[0]);
     LatchFault(scope, protocol::FaultReason::BootFailed, EventCode::BootFailed,
-               false, report);
+               report);
     return ZeroTorqueOutput();
   }
   if (BootReady(scope)) {

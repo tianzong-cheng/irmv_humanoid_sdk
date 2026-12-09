@@ -25,7 +25,7 @@ hardware::TorqueOutput ExecutionFsm::StepTracking(TickScope &scope) {
                         0, "no accepted tracking target");
     ObserveFault(scope, report.details[0]);
     LatchFault(scope, protocol::FaultReason::CommandInvalid,
-               EventCode::FaultLatched, false, report);
+               EventCode::FaultLatched, report);
     return ZeroTorqueOutput();
   }
   const ControlOutput control =
@@ -39,7 +39,7 @@ hardware::TorqueOutput ExecutionFsm::StepTracking(TickScope &scope) {
                         0, "accepted tracking target not executable");
     ObserveFault(scope, report.details[0]);
     LatchFault(scope, protocol::FaultReason::CommandInvalid,
-               EventCode::FaultLatched, DampingEligible(*scope.report), report);
+               EventCode::FaultLatched, report);
     return ZeroTorqueOutput();
   }
   output_action_ = protocol::OutputAction::Tracking;

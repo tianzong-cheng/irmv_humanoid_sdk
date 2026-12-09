@@ -26,7 +26,7 @@ hardware::TorqueOutput ExecutionFsm::StepDamping(TickScope &scope) {
                         "damping output unavailable");
     ObserveFault(scope, report.details[0]);
     LatchFault(scope, protocol::FaultReason::FeedbackInvalid,
-               EventCode::FaultLatched, false, report);
+               EventCode::FaultLatched, report);
     return ZeroTorqueOutput();
   }
   output_action_ = protocol::OutputAction::Damping;
