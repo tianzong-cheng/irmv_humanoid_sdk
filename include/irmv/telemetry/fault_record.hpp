@@ -80,6 +80,8 @@ struct RecordedFault {
   // Everything the check established, including its own sample and detection
   // stamps and the output action in force.
   protocol::FaultDetail detail;
+  // Empty for historical events and events named by their active slot.
+  protocol::Text256 source_name;
 };
 
 static_assert(std::is_trivially_copyable<RecordedFault>::value,

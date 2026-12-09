@@ -3026,6 +3026,7 @@ int CheckCompleteObservationBatchBeyondPublishedCapacity() {
   constexpr std::size_t kWideJoints = 11;
   constexpr std::size_t kFiniteFaultJoints = 9;
   RuntimeConfig config = MakeWideFaultConfig();
+  config.hardware.emplace();
   ScriptedWriteBackend backend;
   ExecutionFsm fsm(config, irmv::test::FixtureRuntimeId());
   TimeUs now = irmv::test::kFixtureStartUs;
@@ -3079,6 +3080,16 @@ int CheckCompleteObservationBatchBeyondPublishedCapacity() {
   CHECK(FindNewFault(ticked, FaultCondition::JointDisconnected, 10) != nullptr);
   CHECK(FindNewFault(ticked, FaultCondition::JointFeedbackNonFinite, 10) !=
         nullptr);
+  for (std::uint32_t i = 0; i < ticked.new_faults->count; ++i) {
+    const auto condition = ticked.new_faults->details[i].condition;
+    const auto source = ticked.new_faults->sources[i];
+    if (condition == FaultCondition::JointDriverError) {
+      CHECK(source == irmv::hardware::FaultSource::Actuator);
+    } else if (condition == FaultCondition::JointPositionExceeded ||
+               condition == FaultCondition::JointVelocityExceeded) {
+      CHECK(source == irmv::hardware::FaultSource::ActiveAxis);
+    }
+  }
   return 0;
 }
 

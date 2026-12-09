@@ -6,12 +6,14 @@
 namespace irmv::runtime {
 
 void AppendFaultObservation(FaultObservationBatch &batch,
-                            const protocol::FaultDetail &detail) noexcept {
+                            const protocol::FaultDetail &detail,
+                            hardware::FaultSource source) noexcept {
   if (batch.count >= kFaultObservationCapacity) {
     ++batch.dropped;
     return;
   }
   batch.details[batch.count] = detail;
+  batch.sources[batch.count] = source;
   ++batch.count;
 }
 
@@ -36,13 +38,17 @@ std::uint32_t FaultTracker::HashKey(protocol::FaultCondition condition,
 }
 
 FaultTracker::Slot *FaultTracker::AcquireSlot(
-    const protocol::FaultDetail &detail, bool *created) noexcept {
+    const protocol::FaultDetail &detail, hardware::FaultSource source,
+    hardware::BindingFaultCause binding_cause, bool *created) noexcept {
   *created = false;
   const std::uint32_t error_code =
       ErrorKeyed(detail.condition) ? detail.error_code : 0;
   const std::size_t mask = kSlotCapacity - 1;
   const std::size_t start =
-      HashKey(detail.condition, detail.joint_index, error_code) & mask;
+      HashKey(detail.condition, detail.joint_index,
+              error_code ^ (static_cast<std::uint32_t>(source) << 24) ^
+                  (static_cast<std::uint32_t>(binding_cause) << 16)) &
+      mask;
   for (std::size_t probe = 0; probe < kSlotCapacity; ++probe) {
     Slot &slot = slots_[(start + probe) & mask];
     if (!slot.used) {
@@ -50,13 +56,15 @@ FaultTracker::Slot *FaultTracker::AcquireSlot(
       slot.condition = detail.condition;
       slot.joint_index = detail.joint_index;
       slot.error_code = error_code;
+      slot.source = source;
+      slot.binding_cause = binding_cause;
       slot.last_seen_tick = 0;
       *created = true;
       return &slot;
     }
     if (slot.condition == detail.condition &&
-        slot.joint_index == detail.joint_index &&
-        slot.error_code == error_code) {
+        slot.joint_index == detail.joint_index && slot.source == source &&
+        slot.binding_cause == binding_cause && slot.error_code == error_code) {
       return &slot;
     }
   }
@@ -72,6 +80,8 @@ FaultTracker::Slot *FaultTracker::AcquireSlot(
     if (slot.last_seen_tick != tick_ && slot.last_seen_tick + 1 < tick_) {
       slot.condition = detail.condition;
       slot.joint_index = detail.joint_index;
+      slot.source = source;
+      slot.binding_cause = binding_cause;
       slot.error_code = error_code;
       slot.last_seen_tick = 0;
       *created = true;
@@ -100,9 +110,11 @@ void FaultTracker::BeginTick() noexcept {
   }
 }
 
-bool FaultTracker::Observe(const protocol::FaultDetail &detail) noexcept {
+bool FaultTracker::Observe(const protocol::FaultDetail &detail,
+                           hardware::FaultSource source,
+                           hardware::BindingFaultCause binding_cause) noexcept {
   bool created = false;
-  Slot *slot = AcquireSlot(detail, &created);
+  Slot *slot = AcquireSlot(detail, source, binding_cause, &created);
   if (slot == nullptr) {
     // The key cannot be tracked without evicting an active condition. It is
     // not reported as new and the loss is visible in the tick's counter.
@@ -116,7 +128,7 @@ bool FaultTracker::Observe(const protocol::FaultDetail &detail) noexcept {
   const bool newly_appeared = created || slot->last_seen_tick != tick_ - 1;
   slot->last_seen_tick = tick_;
   if (newly_appeared) {
-    AppendFaultObservation(observations_, detail);
+    AppendFaultObservation(observations_, detail, source);
   }
   return newly_appeared;
 }

@@ -428,6 +428,9 @@ std::string EncodeLiveFault(const RecordedFault &fault) {
   payload["reason_name"] = protocol::FaultReasonName(detail.reason);
   payload["condition"] = static_cast<std::uint32_t>(detail.condition);
   payload["condition_name"] = protocol::FaultConditionName(detail.condition);
+  if (!fault.source_name.View().empty()) {
+    payload["source_name"] = std::string(fault.source_name.View());
+  }
   payload["joint_index"] = detail.joint_index == protocol::kNoJointIndex
                                ? Json(nullptr)
                                : Json(detail.joint_index);

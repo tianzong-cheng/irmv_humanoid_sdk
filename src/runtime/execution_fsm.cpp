@@ -72,11 +72,77 @@ TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
   // sample time stays the feedback stamp. The action is only provisional: the
   // output decision below runs after this check, and the batch is restamped
   // with the final action once that decision is made.
+  const auto backend_faults = backend.FeedbackFaults();
+  for (std::size_t index = 0; index < backend_faults.size; ++index) {
+    const auto &fault = backend_faults.data[index];
+    auto detail = fault.detail;
+    detail.detected_stamp_us = now_us;
+    static_cast<void>(
+        fault_tracker_.Observe(detail, fault.source, fault.binding_cause));
+  }
   for (std::uint32_t index = 0; index < report.observations.count; ++index) {
     protocol::FaultDetail detail = report.observations.details[index];
     detail.detected_stamp_us = now_us;
     detail.output_action = protocol::OutputAction::ZeroTorque;
-    ObserveFault(scope, detail);
+    auto source = hardware::FaultSource::ActiveAxis;
+    if (config_.hardware && detail.joint_index < config_.joint_count()) {
+      const configuration::ParallelBindingConfig *binding = nullptr;
+      for (const auto &candidate : config_.parallel_bindings) {
+        if (candidate.active_slots[0] == detail.joint_index ||
+            candidate.active_slots[1] == detail.joint_index) {
+          binding = &candidate;
+          break;
+        }
+      }
+      using protocol::FaultCondition;
+      switch (detail.condition) {
+        case FaultCondition::JointDisconnected:
+        case FaultCondition::JointFeedbackStale:
+        case FaultCondition::JointDriverError:
+          source = hardware::FaultSource::Actuator;
+          break;
+        case FaultCondition::JointFrequencyLow: {
+          const auto group =
+              backend.FeedbackFrequencyBinding(detail.joint_index);
+          if (group == protocol::kNoJointIndex) {
+            source = hardware::FaultSource::Actuator;
+          } else {
+            source = hardware::FaultSource::Binding;
+            detail.joint_index = group;
+          }
+          break;
+        }
+        case FaultCondition::JointFeedbackInvalid:
+          if (binding != nullptr) {
+            // Real invalidates both pair slots together. The raw failed
+            // predicate above (or the preserved status) names the cause.
+            continue;
+          }
+          source = hardware::FaultSource::Actuator;
+          break;
+        case FaultCondition::JointFeedbackNonFinite:
+          // Successful Real projection rejects non-finite q/dq/torque and
+          // replaces the frequency by a finite pair aggregate.
+          source = hardware::FaultSource::Actuator;
+          break;
+        case FaultCondition::JointPositionExceeded:
+        case FaultCondition::JointVelocityExceeded:
+          if (binding != nullptr &&
+              binding->control_space ==
+                  configuration::ParallelControlSpace::DirectMotor) {
+            source = hardware::FaultSource::Actuator;
+          } else if (binding != nullptr &&
+                     !feedback.joints[detail.joint_index].valid) {
+            // Logical-mode invalidation clears q/dq in the active slots.
+            // Those zeros are not measured positions or velocities.
+            continue;
+          }
+          break;
+        default:
+          break;
+      }
+    }
+    static_cast<void>(fault_tracker_.Observe(detail, source));
   }
   // A safety report that could not enumerate every established condition is a
   // loss the tick's diagnostic must name, exactly like a batch this tracker

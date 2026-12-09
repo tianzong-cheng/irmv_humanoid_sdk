@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "irmv/hardware/backend.hpp"
 #include "irmv/protocol/types.hpp"
 
 namespace irmv::runtime {
@@ -20,6 +21,7 @@ struct FaultObservationBatch {
   // because the batch is a member of the tracker and of the safety report, not
   // a per-tick heap object.
   std::array<protocol::FaultDetail, kFaultObservationCapacity> details;
+  std::array<hardware::FaultSource, kFaultObservationCapacity> sources;
   // Observations lost in this tick: entries not stored because the batch was
   // full, and new keys that could not be tracked because every slot still held
   // a condition present in the previous tick. Tracking keeps updating for the
@@ -47,8 +49,9 @@ static_assert(protocol::kMaxJoints * kJointFaultConditionCount +
 // Appends one observation to `batch`. When the batch is full, the observation
 // is not stored and `batch.dropped` is incremented; this is the single place
 // that owns the batch's overflow accounting.
-void AppendFaultObservation(FaultObservationBatch &batch,
-                            const protocol::FaultDetail &detail) noexcept;
+void AppendFaultObservation(
+    FaultObservationBatch &batch, const protocol::FaultDetail &detail,
+    hardware::FaultSource source = hardware::FaultSource::ActiveAxis) noexcept;
 
 // Tracks which fault conditions are currently present, so a recorder can log
 // the moment a condition appears instead of repeating it on every tick.
@@ -80,7 +83,10 @@ class FaultTracker {
   // holds a condition from the previous tick returns false (it is not reported
   // as new, which would be a false occurrence) and increments the tick's
   // dropped counter.
-  bool Observe(const protocol::FaultDetail &detail) noexcept;
+  bool Observe(const protocol::FaultDetail &detail,
+               hardware::FaultSource source = hardware::FaultSource::ActiveAxis,
+               hardware::BindingFaultCause binding_cause =
+                   hardware::BindingFaultCause::None) noexcept;
 
   // Closes the tick. Activity is recorded by Observe, so this only marks the
   // boundary at which the next BeginTick advances the tick counter.
@@ -112,6 +118,9 @@ class FaultTracker {
     protocol::FaultCondition condition{protocol::FaultCondition::None};
     std::uint32_t joint_index{protocol::kNoJointIndex};
     std::uint32_t error_code{0};
+    hardware::FaultSource source{hardware::FaultSource::ActiveAxis};
+    hardware::BindingFaultCause binding_cause{
+        hardware::BindingFaultCause::None};
     bool used{false};
     // Tick in which this key was last observed. A value of tick_ - 1 means the
     // condition persisted from the previous tick; any older value means it
@@ -129,6 +138,8 @@ class FaultTracker {
                                std::uint32_t joint_index,
                                std::uint32_t error_code) noexcept;
   Slot *AcquireSlot(const protocol::FaultDetail &detail,
+                    hardware::FaultSource source,
+                    hardware::BindingFaultCause binding_cause,
                     bool *created) noexcept;
 
   std::array<Slot, kSlotCapacity> slots_{};

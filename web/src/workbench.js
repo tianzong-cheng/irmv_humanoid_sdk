@@ -1592,7 +1592,10 @@ export class Workbench {
           });
           this.RenderFaultNotice();
         }
-        this.eventsView.Render(this.$('#events-list'));
+        this.eventsView.Render(
+          this.$('#events-list'),
+          this.run.context?.joints,
+        );
         this.dock?.SetMarkers(this.eventsView.markers);
         this.RenderTransport();
       },
@@ -1629,7 +1632,7 @@ export class Workbench {
     });
     if (generation !== this.loadGeneration) return;
     this.eventsView.Append(payload);
-    this.eventsView.Render(this.$('#events-list'));
+    this.eventsView.Render(this.$('#events-list'), this.run.context?.joints);
     this.RenderFaultNotice();
     const summary = this.$('#events-summary');
     if (summary) {

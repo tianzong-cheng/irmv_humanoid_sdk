@@ -345,6 +345,7 @@ def _write_fault(directory: Path, seq: int, detected: int, message: str) -> None
         "condition": 8,
         "condition_name": "JointPositionExceeded",
         "joint_index": 0,
+        **({"source_name": "left_hip_motor"} if seq == 0 else {}),
         "error_code": 0xDEAD0000 + seq,
         "observed_value": "NaN" if seq == 0 else 1.25,
         "limit": 1.0,

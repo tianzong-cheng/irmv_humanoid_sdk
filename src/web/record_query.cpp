@@ -1600,6 +1600,9 @@ Json EncodeFault(const telemetry::RecordedFault &fault,
   event["reason_name"] = protocol::FaultReasonName(detail.reason);
   event["condition"] = static_cast<std::uint32_t>(detail.condition);
   event["condition_name"] = protocol::FaultConditionName(detail.condition);
+  if (!fault.source_name.View().empty()) {
+    event["source_name"] = std::string(fault.source_name.View());
+  }
   if (detail.joint_index == protocol::kNoJointIndex) {
     event["joint_index"] = nullptr;
     event["joint_name"] = nullptr;

@@ -12,6 +12,64 @@ function ReasonName(event) {
   return event.reason_name ?? event.condition_name ?? `reason ${event.reason}`;
 }
 
+function EventText(event, joints) {
+  const condition = event.condition_name;
+  const joint = event.joint_name ?? joints?.[event.joint_index];
+  let source = event.source_name ?? joint;
+  if (source == null) {
+    if (event.joint_index != null) source = `joint #${event.joint_index}`;
+    else if (condition?.startsWith('Imu')) source = 'IMU';
+    else if (condition?.endsWith('WriteFailed')) source = 'backend';
+    else source = 'runtime';
+  }
+  const value = event.observed_value;
+  const limit = event.limit;
+  const numbers = Number.isFinite(value) && Number.isFinite(limit);
+  const message = event.message || condition;
+  let detail = message;
+  switch (condition) {
+    case 'JointPositionExceeded':
+      if (numbers) {
+        detail = `q = ${value} rad ${value < limit ? '<' : '>'} ${limit} rad`;
+      }
+      break;
+    case 'JointVelocityExceeded':
+      if (numbers) {
+        detail = `dq = ${value} rad/s ${value < 0 ? '<' : '>'} ${value < 0 ? -limit : limit} rad/s`;
+      }
+      break;
+    case 'JointFrequencyLow':
+      if (numbers) detail = `freq_hz = ${value} Hz < ${limit} Hz`;
+      break;
+    case 'JointFeedbackStale':
+    case 'ImuFeedbackStale':
+      if (numbers && value < 0) {
+        detail = `feedback timestamp is ${-value} µs ahead of runtime`;
+      } else if (numbers && value > limit) {
+        detail = `feedback age = ${value} µs > ${limit} µs`;
+      }
+      break;
+    case 'JointFeedbackNonFinite':
+    case 'ImuFeedbackNonFinite':
+      if (value === 'NaN' || value === '+Inf' || value === '-Inf') {
+        detail = `${message} = ${value} (non-finite)`;
+      }
+      break;
+    case 'FeedbackShapeInvalid':
+      if (numbers) detail = `feedback count = ${value}, expected ${limit}`;
+      break;
+    case 'Unspecified':
+      if (event.source_name && message === 'motor feedback skew' && numbers) {
+        detail = `motor feedback skew = ${value} µs > ${limit} µs`;
+      }
+      break;
+  }
+  if (event.error_code) {
+    detail = `${detail ? `${detail} ` : ''}(code 0x${event.error_code.toString(16)})`;
+  }
+  return `${ReasonName(event)}: ${source}${detail ? ` ${detail}` : ''}`;
+}
+
 export class EventsView {
   constructor(callbacks = {}) {
     this.callbacks = callbacks;
@@ -115,7 +173,8 @@ export class EventsView {
         details.clear();
       }
       if (stamp !== firstStamp) continue;
-      const joint = event.joint_name ?? joints?.[event.joint_index];
+      const joint =
+        event.source_name ?? event.joint_name ?? joints?.[event.joint_index];
       const reason = ReasonName(event);
       details.add(joint ? `${reason} (${joint})` : reason);
     }
@@ -124,7 +183,7 @@ export class EventsView {
       : '';
   }
 
-  Render(container) {
+  Render(container, joints) {
     if (!container || !container.ownerDocument) {
       return;
     }
@@ -142,16 +201,13 @@ export class EventsView {
       const time = document.createElement('span');
       time.className = 'event-time';
       time.textContent = `t=${RelativeTime(event.detected_stamp_us, this.timeOriginUs)}`;
-      const reason = document.createElement('span');
-      reason.className = 'event-reason';
-      reason.textContent = ReasonName(event);
       const message = document.createElement('span');
       message.className = 'event-message';
-      message.textContent = event.message ?? '';
-      item.append(time, reason, message);
+      message.textContent = EventText(event, joints);
+      item.append(time, message);
       item.addEventListener('click', () => {
         this.Select(event.event_id);
-        this.Render(container);
+        this.Render(container, joints);
       });
       container.append(item);
     }
@@ -177,7 +233,7 @@ export class EventsView {
       `detected ${RelativeTime(event.detected_stamp_us, this.timeOriginUs)} · sample ${RelativeTime(event.sample_stamp_us, this.timeOriginUs)}`,
       `reason ${ReasonName(event)} (${event.reason})`,
       `condition ${event.condition_name} (${event.condition})`,
-      `joint ${event.joint_name ?? event.joint_index ?? '—'}`,
+      `source ${event.source_name ?? event.joint_name ?? event.joint_index ?? '—'}`,
       `error ${event.error_code}`,
       `observed ${String(event.observed_value)} · limit ${String(event.limit)}`,
       `output ${event.output_action_name} (${event.output_action})`,

@@ -160,6 +160,7 @@ int ThreeFaultsInOrder() {
   third.detail.reason = FaultReason::DriverError;
   third.detail.condition = FaultCondition::JointDriverError;
   third.detail.joint_index = 63;
+  CHECK(third.source_name.Assign("left_knee_motor"));
   third.detail.observed_value = -3.0;
   third.detail.limit = -std::numeric_limits<double>::infinity();
   static_cast<void>(third.detail.message.Assign("driver refused"));
@@ -205,6 +206,8 @@ int ThreeFaultsInOrder() {
     CHECK(range.rows[2].detail.limit < 0.0);
     CHECK(range.rows[1].detail.joint_index == irmv::protocol::kNoJointIndex);
     CHECK(range.rows[2].detail.joint_index == 63);
+    CHECK(range.rows[2].source_name.View() == "left_knee_motor");
+    CHECK(range.rows[0].source_name.View().empty());
     CHECK(range.rows[0].runtime_id == first.runtime_id);
     CHECK(range.rows[0].state_seq == big_state);
     CHECK(range.rows[0].fault_id == big_fault);

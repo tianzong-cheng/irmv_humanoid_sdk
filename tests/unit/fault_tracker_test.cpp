@@ -391,8 +391,11 @@ int TestSetOutputActionRestampsTheTick() {
   tracker.BeginTick();
   CHECK(tracker.Observe(velocity));
   CHECK(tracker.Observe(driver));
+  const auto actuator = irmv::hardware::FaultSource::Actuator;
+  CHECK(tracker.Observe(velocity, actuator));
+  CHECK(tracker.NewObservations().count == 3);
+  CHECK(tracker.NewObservations().sources[2] == actuator);
   tracker.SetOutputActionForTick(irmv::protocol::OutputAction::ZeroTorque);
-  CHECK(tracker.NewObservations().count == 2);
   for (std::uint32_t index = 0; index < tracker.NewObservations().count;
        ++index) {
     CHECK(tracker.NewObservations().details[index].output_action ==
@@ -405,6 +408,7 @@ int TestSetOutputActionRestampsTheTick() {
   tracker.BeginTick();
   CHECK(!tracker.Observe(velocity));
   CHECK(!tracker.Observe(velocity));
+  CHECK(!tracker.Observe(velocity, actuator));
   tracker.SetOutputActionForTick(irmv::protocol::OutputAction::Damping);
   CHECK(tracker.NewObservations().count == 0);
   CHECK(tracker.NewObservations().dropped == 0);
@@ -459,10 +463,33 @@ int TestNoDynamicAllocation() {
   return 0;
 }
 
+int TestBindingCausesDoNotMaskEachOther() {
+  using irmv::hardware::BindingFaultCause;
+  using irmv::hardware::FaultSource;
+  FaultTracker tracker;
+  const auto skew =
+      MakeDetail(FaultCondition::Unspecified, 0, 0, 101.0, "skew");
+  const auto closure =
+      MakeDetail(FaultCondition::Unspecified, 0, 0, 0.0, "closure");
+  tracker.BeginTick();
+  CHECK(tracker.Observe(skew, FaultSource::Binding, BindingFaultCause::Skew));
+  tracker.EndTick();
+  tracker.BeginTick();
+  CHECK(tracker.Observe(closure, FaultSource::Binding,
+                        BindingFaultCause::Closure));
+  CHECK(!tracker.Observe(closure, FaultSource::Binding,
+                         BindingFaultCause::Closure));
+  return 0;
+}
+
 }  // namespace
 
 int main() {
   int result = TestAppearPersistDisappearReappear();
+  if (result != 0) {
+    return result;
+  }
+  result = TestBindingCausesDoNotMaskEachOther();
   if (result != 0) {
     return result;
   }

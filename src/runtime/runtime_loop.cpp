@@ -2519,6 +2519,24 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
         fault.state_seq = result.state.state_seq;
         fault.fault_id = result.state.fault_id;
         fault.detail = batch.details[index];
+        const auto slot = fault.detail.joint_index;
+        switch (batch.sources[index]) {
+          case hardware::FaultSource::Actuator:
+            if (config.hardware && slot < config.hardware->joints.size()) {
+              static_cast<void>(
+                  fault.source_name.Assign(config.hardware->joints[slot].name));
+            }
+            break;
+          case hardware::FaultSource::Binding:
+            if (slot < config.parallel_bindings.size()) {
+              static_cast<void>(fault.source_name.Assign(
+                  config.parallel_bindings[slot].name));
+            }
+            fault.detail.joint_index = protocol::kNoJointIndex;
+            break;
+          case hardware::FaultSource::ActiveAxis:
+            break;
+        }
         static_cast<void>(recorder->TryRecordFault(fault));
       }
       if (batch.dropped > 0) {

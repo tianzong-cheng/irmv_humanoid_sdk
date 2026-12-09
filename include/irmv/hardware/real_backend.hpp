@@ -75,6 +75,11 @@ class RealBackend final : public Backend {
   BenchPose BenchPoseLatest() const override;
   const ParallelFeedbackSnapshot *ParallelFeedbackLatest()
       const noexcept override;
+  FeedbackFaultView FeedbackFaults() const noexcept override {
+    return {feedback_faults_.data(), feedback_fault_count_};
+  }
+  std::uint32_t FeedbackFrequencyBinding(
+      std::uint32_t slot) const noexcept override;
 
  private:
   // What the most recent Read established for one configured pair. Every
@@ -124,6 +129,9 @@ class RealBackend final : public Backend {
   // Both sides of the latest read, in config binding order. Cleared on every
   // Read so a failed sample cannot leave an older observation behind.
   ParallelFeedbackSnapshot parallel_feedback_{};
+  // The first failed predicate of each parallel binding, in check order.
+  std::array<FeedbackFault, kMaxParallelBindings> feedback_faults_;
+  std::size_t feedback_fault_count_{0};
 
   // Bench latch and its evidence. The latch is set before the first disable
   // submission and never cleared. Heartbeats are copied from the same port read

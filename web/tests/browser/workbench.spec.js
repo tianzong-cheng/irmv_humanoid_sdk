@@ -656,7 +656,11 @@ test('displays fault events as text, seeks to one and keeps the live tail honest
   await expect(page.locator('.event-item')).toHaveCount(3);
   const message = await page.locator('.event-message').first().textContent();
   expect(message).toContain('<script>');
+  expect(message).toContain('JointPositionExceeded: left_hip_motor');
   expect(await page.evaluate(() => window.__xss)).toBeUndefined();
+  await expect(page.locator('.event-message').nth(1)).toContainText(
+    'JointPositionExceeded: left_hip q = 1.25 rad > 1 rad',
+  );
   await page.locator('.event-item').first().click();
   await expect(page.locator('#event-detail')).toContainText('message_hex');
   await expect(page.locator('#event-detail')).toContainText(
@@ -681,6 +685,17 @@ test('displays fault events as text, seeks to one and keeps the live tail honest
   await expect(page.locator('#live-status')).toContainText('Receiving data');
   await expect(notice).toContainText('Fault observed: JointVelocityExceeded');
   await expect(notice).not.toContainText('FeedbackInvalid');
+  await expect(
+    page.locator('.event-message').filter({
+      hasText: 'JointVelocityExceeded: left_hip dq = -8.6 rad/s < -8 rad/s',
+    }),
+  ).toBeVisible();
+  await expect(
+    page.locator('.event-message').filter({
+      hasText:
+        'FeedbackInvalid: left_hip_motor feedback age = 10001 µs > 10000 µs',
+    }),
+  ).toBeVisible();
   await page.click('#load-events');
   await expect(notice).toContainText('Fault observed: JointVelocityExceeded');
   const pausedBefore = await page.evaluate(() =>

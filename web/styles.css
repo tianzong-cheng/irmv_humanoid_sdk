@@ -922,7 +922,7 @@ main {
 }
 .event-item {
   display: grid;
-  grid-template-columns: 130px 150px minmax(0, 1fr);
+  grid-template-columns: max-content minmax(0, 1fr);
   gap: var(--space-2);
   text-align: left;
   background: transparent;
@@ -935,16 +935,13 @@ main {
   border-color: var(--accent);
   background: var(--surface);
 }
-.event-time,
-.event-reason {
+.event-time {
   color: var(--muted);
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
 .event-message {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .event-detail,
 .integrity-detail {
@@ -1267,12 +1264,6 @@ main {
   }
   .dock-split {
     min-width: 280px;
-  }
-  .event-item {
-    grid-template-columns: 1fr 1fr;
-  }
-  .event-message {
-    grid-column: 1 / -1;
   }
   .events-header {
     gap: var(--space-2);

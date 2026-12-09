@@ -670,6 +670,13 @@ int main() {
     const auto closed = broken_backend.Read(1000);
     CHECK(!closed.joints[0].valid);
     CHECK(!closed.joints[1].valid);
+    const auto failures = broken_backend.FeedbackFaults();
+    CHECK(failures.size == 1);
+    if (failures.size == 1) {
+      CHECK(failures.data[0].source == irmv::hardware::FaultSource::Binding);
+      CHECK(failures.data[0].detail.message.View() ==
+            "parallel feedback closure failed");
+    }
     const int broken_sends = broken->send_calls;
     const WriteResult refused =
         broken_backend.Write(1000, TorqueOutput{2, {1.0, 1.0}});
@@ -763,6 +770,29 @@ int main() {
       CHECK(delayed->bindings[0].actuators[0].position_valid);
       CHECK(delayed->bindings[0].motor_skew_us == 300);
       CHECK(!delayed->bindings[0].logical_joints[1].position_valid);
+      const auto failures = backend.FeedbackFaults();
+      CHECK(failures.size == 1);
+      if (failures.size == 1) {
+        CHECK(failures.data[0].source == irmv::hardware::FaultSource::Binding);
+        CHECK(failures.data[0].detail.observed_value == 300);
+        CHECK(failures.data[0].detail.limit == 100);
+      }
+
+      SetObserved(&script->snapshot, 0, pose->actuators[0], 0.0, 0.0, 1200);
+      SetObserved(&script->snapshot, 1, 0.75, 0.0, 0.0, 1200);
+      const auto rejected = backend.Read(1200);
+      CHECK(!rejected.joints[1].valid);
+      const auto limit_faults = backend.FeedbackFaults();
+      CHECK(limit_faults.size == 1);
+      if (limit_faults.size == 1) {
+        const auto &fault = limit_faults.data[0];
+        CHECK(fault.source == irmv::hardware::FaultSource::Actuator);
+        CHECK(fault.detail.joint_index == 1);
+        CHECK(fault.detail.condition ==
+              irmv::protocol::FaultCondition::JointPositionExceeded);
+        CHECK(fault.detail.observed_value == 0.75);
+        CHECK(fault.detail.limit == 0.6);
+      }
     }
   }
 

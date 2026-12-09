@@ -129,6 +129,55 @@ protocol::FaultDetail MakeFaultDetail(
   return detail;
 }
 
+// The recorder keeps one non-finite observation per source. Use the same
+// field order as the integrity check to identify the first offending value.
+protocol::FaultDetail JointNonFiniteDetail(const protocol::JointFeedback &joint,
+                                           std::uint32_t index) {
+  const auto detail = [&](double value, std::string_view field) {
+    return MakeFaultDetail(protocol::FaultReason::FeedbackInvalid,
+                           protocol::FaultCondition::JointFeedbackNonFinite,
+                           index, 0, value, 0.0, joint.rx_stamp_us, field);
+  };
+  if (!std::isfinite(joint.q)) return detail(joint.q, "q");
+  if (!std::isfinite(joint.dq)) return detail(joint.dq, "dq");
+  if (!std::isfinite(joint.tau_est)) return detail(joint.tau_est, "tau_est");
+  return detail(joint.freq_hz, "freq_hz");
+}
+
+protocol::FaultDetail ImuNonFiniteDetail(const protocol::ImuFeedback &imu) {
+  const auto detail = [&](double value, std::string_view field) {
+    return MakeFaultDetail(protocol::FaultReason::ImuInvalid,
+                           protocol::FaultCondition::ImuFeedbackNonFinite,
+                           protocol::kNoJointIndex, 0, value, 0.0,
+                           imu.rx_stamp_us, field);
+  };
+  constexpr std::string_view orientation[] = {
+      "orientation_rpy[0]", "orientation_rpy[1]", "orientation_rpy[2]"};
+  constexpr std::string_view velocity[] = {
+      "angular_velocity[0]", "angular_velocity[1]", "angular_velocity[2]"};
+  constexpr std::string_view acceleration[] = {"linear_acceleration[0]",
+                                               "linear_acceleration[1]",
+                                               "linear_acceleration[2]"};
+  for (std::size_t i = 0; i < 3; ++i) {
+    if (!std::isfinite(imu.orientation_rpy[i]))
+      return detail(imu.orientation_rpy[i], orientation[i]);
+  }
+  for (std::size_t i = 0; i < 3; ++i) {
+    if (!std::isfinite(imu.angular_velocity[i]))
+      return detail(imu.angular_velocity[i], velocity[i]);
+  }
+  for (std::size_t i = 0; i < 2; ++i) {
+    if (!std::isfinite(imu.linear_acceleration[i]))
+      return detail(imu.linear_acceleration[i], acceleration[i]);
+  }
+  return detail(imu.linear_acceleration[2], acceleration[2]);
+}
+
+double FeedbackAgeUs(protocol::TimeUs sample, protocol::TimeUs now) {
+  return sample > now ? -static_cast<double>(sample - now)
+                      : static_cast<double>(now - sample);
+}
+
 // detected_stamp_us and output_action are filled in once the whole snapshot has
 // been evaluated and the damping decision is known.
 void AppendDetail(protocol::FaultReport *report,
@@ -281,12 +330,8 @@ void CheckFeedback(const configuration::RuntimeConfig &config,
                             "invalid joint feedback sample"));
       }
       if (non_finite) {
-        AppendFaultObservation(
-            report.observations,
-            MakeFaultDetail(protocol::FaultReason::FeedbackInvalid,
-                            protocol::FaultCondition::JointFeedbackNonFinite,
-                            joint_index, 0, 0.0, 0.0, joint.rx_stamp_us,
-                            "non-finite joint feedback sample"));
+        AppendFaultObservation(report.observations,
+                               JointNonFiniteDetail(joint, joint_index));
       }
     }
     if (IsStale(joint.rx_stamp_us, now_us, config.timeouts.feedback_us)) {
@@ -299,7 +344,10 @@ void CheckFeedback(const configuration::RuntimeConfig &config,
             protocol::FaultCondition::JointFeedbackStale, joint_index, 0, 0.0,
             0.0, joint.rx_stamp_us, "stale joint feedback sample");
         AppendDetail(&report.details, stale);
-        AppendFaultObservation(report.observations, stale);
+        protocol::FaultDetail observation = stale;
+        observation.observed_value = FeedbackAgeUs(joint.rx_stamp_us, now_us);
+        observation.limit = static_cast<double>(config.timeouts.feedback_us);
+        AppendFaultObservation(report.observations, observation);
       }
     }
     if (joint.error_code != 0) {
@@ -418,19 +466,16 @@ void CheckFeedback(const configuration::RuntimeConfig &config,
                               imu.rx_stamp_us, "imu feedback invalid"));
         }
         if (non_finite) {
-          AppendFaultObservation(
-              report.observations,
-              MakeFaultDetail(protocol::FaultReason::ImuInvalid,
-                              protocol::FaultCondition::ImuFeedbackNonFinite,
-                              protocol::kNoJointIndex, 0, 0.0, 0.0,
-                              imu.rx_stamp_us, "imu feedback non-finite"));
+          AppendFaultObservation(report.observations, ImuNonFiniteDetail(imu));
         }
         if (stale) {
           AppendFaultObservation(
               report.observations,
               MakeFaultDetail(protocol::FaultReason::ImuInvalid,
                               protocol::FaultCondition::ImuFeedbackStale,
-                              protocol::kNoJointIndex, 0, 0.0, 0.0,
+                              protocol::kNoJointIndex, 0,
+                              FeedbackAgeUs(imu.rx_stamp_us, now_us),
+                              static_cast<double>(config.timeouts.imu_us),
                               imu.rx_stamp_us, "imu feedback stale"));
         }
       }

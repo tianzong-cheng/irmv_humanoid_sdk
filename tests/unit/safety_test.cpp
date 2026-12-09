@@ -324,8 +324,11 @@ int main() {
   CHECK(report->details.details[0].message.View() ==
         "non-finite joint feedback sample");
   CHECK(report->observations.count == 1);
-  CHECK(FindObservation(report->observations,
-                        FaultCondition::JointFeedbackNonFinite, 0) != nullptr);
+  const FaultDetail *non_finite = FindObservation(
+      report->observations, FaultCondition::JointFeedbackNonFinite, 0);
+  CHECK(non_finite != nullptr);
+  CHECK(non_finite->message.View() == "q");
+  CHECK(std::isnan(non_finite->observed_value));
   CHECK(FindObservation(report->observations, FaultCondition::JointDisconnected,
                         0) == nullptr);
 
@@ -617,13 +620,18 @@ int main() {
   const FaultDetail *stale = FindObservation(
       report->observations, FaultCondition::JointFeedbackStale, 0);
   CHECK(stale != nullptr);
-  CHECK(stale->message.View() == "stale joint feedback sample");
+  CHECK(stale->observed_value == config.timeouts.feedback_us + 1);
+  CHECK(stale->limit == config.timeouts.feedback_us);
 
   feedback = HealthyFeedback(config);
   feedback.joints[0].rx_stamp_us = kNowUs + 1;
   Check(*report, config, feedback, kNowUs, false);
   CHECK(report->fault);
   CHECK(report->stale_feedback);
+  const FaultDetail *future = FindObservation(
+      report->observations, FaultCondition::JointFeedbackStale, 0);
+  CHECK(future != nullptr);
+  CHECK(future->observed_value == -1);
 
   // Exactly at the timeout is still fresh.
   feedback = HealthyFeedback(config);
@@ -887,9 +895,12 @@ int main() {
   CHECK(report->details.details[0].condition ==
         FaultCondition::ImuFeedbackNonFinite);
   CHECK(report->observations.count == 1);
-  CHECK(FindObservation(report->observations,
-                        FaultCondition::ImuFeedbackNonFinite,
-                        kNoJointIndex) != nullptr);
+  const FaultDetail *imu_non_finite =
+      FindObservation(report->observations,
+                      FaultCondition::ImuFeedbackNonFinite, kNoJointIndex);
+  CHECK(imu_non_finite != nullptr);
+  CHECK(imu_non_finite->message.View() == "angular_velocity[1]");
+  CHECK(imu_non_finite->observed_value == kInf);
 
   feedback = HealthyFeedback(imu_config);
   feedback.imu.linear_acceleration[2] = kNaN;

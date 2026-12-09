@@ -248,6 +248,14 @@ bool DecodeFault(const Json &line, RecordedFault *fault, std::string *why) {
     *why = "condition_name is missing or not a string";
     return false;
   }
+  if (line.contains("source_name")) {
+    std::string source_name;
+    if (!FieldString(line, "source_name", &source_name) ||
+        !fault->source_name.Assign(source_name)) {
+      *why = "source_name is not a bounded string";
+      return false;
+    }
+  }
   const auto joint = line.find("joint_index");
   if (joint == line.end()) {
     *why = "joint_index is missing";
@@ -471,6 +479,9 @@ bool FaultWriter::Write(const RecordedFault &fault) {
   line["reason_name"] = FaultReasonStableName(fault.detail.reason);
   line["condition"] = static_cast<std::uint32_t>(fault.detail.condition);
   line["condition_name"] = protocol::FaultConditionName(fault.detail.condition);
+  if (!fault.source_name.View().empty()) {
+    line["source_name"] = std::string(fault.source_name.View());
+  }
   if (fault.detail.joint_index == protocol::kNoJointIndex) {
     line["joint_index"] = nullptr;
   } else {

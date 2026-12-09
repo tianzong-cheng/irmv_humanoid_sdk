@@ -116,17 +116,55 @@ void CaptureRotor(const RotorFeedbackSample &sample,
   rotor->rx_stamp_us = sample.rx_stamp_us;
 }
 
-bool JointWithinLimits(const JointFeedback &joint, int axis,
-                       const ParallelBindingConfig &config) noexcept {
-  if (!std::isfinite(joint.q) || !std::isfinite(joint.dq) ||
-      !std::isfinite(joint.tau_est)) {
-    return false;
+void SetFeedbackFault(FeedbackFault &fault, FaultSource source,
+                      std::uint32_t index, protocol::TimeUs stamp,
+                      protocol::FaultCondition condition,
+                      std::string_view message, double value = 0.0,
+                      double limit = 0.0) noexcept {
+  fault.source = source;
+  fault.detail = {};
+  fault.detail.joint_index = index;
+  fault.detail.sample_stamp_us = stamp;
+  fault.detail.condition = condition;
+  fault.detail.reason = protocol::FaultReason::FeedbackInvalid;
+  fault.detail.observed_value = value;
+  fault.detail.limit = limit;
+  static_cast<void>(fault.detail.message.Assign(message));
+}
+
+bool JointWithinLimits(const JointFeedback &joint, std::size_t axis,
+                       const ParallelBindingConfig &config,
+                       FeedbackFault &fault) noexcept {
+  using protocol::FaultCondition;
+  using protocol::FaultReason;
+  const auto set = [&](FaultCondition condition, std::string_view message,
+                       double value, double limit = 0.0) {
+    SetFeedbackFault(fault, FaultSource::Actuator,
+                     static_cast<std::uint32_t>(config.active_slots[axis]),
+                     joint.rx_stamp_us, condition, message, value, limit);
+  };
+  if (!std::isfinite(joint.q)) {
+    set(FaultCondition::JointFeedbackNonFinite, "q", joint.q);
+  } else if (!std::isfinite(joint.dq)) {
+    set(FaultCondition::JointFeedbackNonFinite, "dq", joint.dq);
+  } else if (!std::isfinite(joint.tau_est)) {
+    set(FaultCondition::JointFeedbackNonFinite, "tau_est", joint.tau_est);
+  } else if (joint.q < config.actuator_min[axis] ||
+             joint.q > config.actuator_max[axis]) {
+    set(FaultCondition::JointPositionExceeded,
+        "actuator position limit exceeded", joint.q,
+        joint.q < config.actuator_min[axis] ? config.actuator_min[axis]
+                                            : config.actuator_max[axis]);
+    fault.detail.reason = FaultReason::JointPositionExceeded;
+  } else if (!(std::abs(joint.dq) <= config.actuator_velocity_limit[axis])) {
+    set(FaultCondition::JointVelocityExceeded,
+        "actuator velocity limit exceeded", joint.dq,
+        config.actuator_velocity_limit[axis]);
+    fault.detail.reason = FaultReason::JointVelocityExceeded;
+  } else {
+    return true;
   }
-  if (joint.q < config.actuator_min[axis] ||
-      joint.q > config.actuator_max[axis]) {
-    return false;
-  }
-  return std::abs(joint.dq) <= config.actuator_velocity_limit[axis];
+  return false;
 }
 
 // Both actuator samples must be present, observed, fresh, mutually
@@ -136,24 +174,53 @@ bool JointWithinLimits(const JointFeedback &joint, int axis,
 bool AssessPair(const ParallelBindingConfig &config, const JointFeedback &a,
                 const JointFeedback &b, protocol::TimeUs now_us,
                 protocol::TimeUs feedback_timeout_us, AxisPair *logical,
-                Jacobian *jacobian) noexcept {
+                Jacobian *jacobian, std::uint32_t binding_index,
+                FeedbackFault &fault) noexcept {
   if (!a.valid || !a.connected || !b.valid || !b.connected) {
+    // Disconnection, age and driver code survive projection and are observed
+    // by runtime. Raw validity does not: pair invalidation sets both flags.
+    const bool invalid_a = a.connected && !a.valid;
+    const bool invalid_b = b.connected && !b.valid;
+    if (invalid_a || invalid_b) {
+      const std::size_t axis = invalid_a ? 0 : 1;
+      SetFeedbackFault(fault, FaultSource::Actuator,
+                       static_cast<std::uint32_t>(config.active_slots[axis]),
+                       (invalid_a ? a : b).rx_stamp_us,
+                       protocol::FaultCondition::JointFeedbackInvalid,
+                       "invalid actuator feedback sample");
+    }
     return false;
   }
   if (a.error_code != 0 || b.error_code != 0) {
     return false;
   }
-  if (!IsFreshForRead(a.rx_stamp_us, now_us, feedback_timeout_us) ||
-      !IsFreshForRead(b.rx_stamp_us, now_us, feedback_timeout_us)) {
+  const bool fresh_a =
+      IsFreshForRead(a.rx_stamp_us, now_us, feedback_timeout_us);
+  if (!fresh_a || !IsFreshForRead(b.rx_stamp_us, now_us, feedback_timeout_us)) {
+    const std::size_t axis = fresh_a ? 1 : 0;
+    const auto stamp = (fresh_a ? b : a).rx_stamp_us;
+    SetFeedbackFault(fault, FaultSource::Actuator,
+                     static_cast<std::uint32_t>(config.active_slots[axis]),
+                     stamp, protocol::FaultCondition::JointFeedbackStale,
+                     stamp == 0 ? "actuator feedback timestamp missing"
+                                : "stale actuator feedback sample",
+                     stamp == 0 ? 0.0 : static_cast<double>(now_us - stamp),
+                     static_cast<double>(feedback_timeout_us));
     return false;
   }
-  const protocol::TimeUs skew = a.rx_stamp_us > b.rx_stamp_us
-                                    ? a.rx_stamp_us - b.rx_stamp_us
-                                    : b.rx_stamp_us - a.rx_stamp_us;
+  const protocol::TimeUs skew = MaxStamp(a.rx_stamp_us, b.rx_stamp_us) -
+                                MinStamp(a.rx_stamp_us, b.rx_stamp_us);
   if (skew > config.max_feedback_skew_us) {
+    SetFeedbackFault(fault, FaultSource::Binding, binding_index,
+                     MinStamp(a.rx_stamp_us, b.rx_stamp_us),
+                     protocol::FaultCondition::Unspecified,
+                     "motor feedback skew", static_cast<double>(skew),
+                     static_cast<double>(config.max_feedback_skew_us));
+    fault.binding_cause = BindingFaultCause::Skew;
     return false;
   }
-  if (!JointWithinLimits(a, 0, config) || !JointWithinLimits(b, 1, config)) {
+  if (!JointWithinLimits(a, 0, config, fault) ||
+      !JointWithinLimits(b, 1, config, fault)) {
     return false;
   }
 
@@ -161,6 +228,11 @@ bool AssessPair(const ParallelBindingConfig &config, const JointFeedback &a,
   const auto solution =
       kinematics::SolveLogicalJoints(config.geometry, actuators, config.seed);
   if (!solution) {
+    SetFeedbackFault(fault, FaultSource::Binding, binding_index,
+                     MinStamp(a.rx_stamp_us, b.rx_stamp_us),
+                     protocol::FaultCondition::Unspecified,
+                     "parallel feedback closure failed");
+    fault.binding_cause = BindingFaultCause::Closure;
     return false;
   }
   *logical = solution->logical_joints;
@@ -648,10 +720,22 @@ const ParallelFeedbackSnapshot *RealBackend::ParallelFeedbackLatest()
   return &parallel_feedback_;
 }
 
+std::uint32_t RealBackend::FeedbackFrequencyBinding(
+    std::uint32_t slot) const noexcept {
+  for (std::size_t index = 0; index < pair_count_; ++index) {
+    const auto &slots = config_.parallel_bindings[index].active_slots;
+    if (pair_states_[index].usable && (slot == slots[0] || slot == slots[1])) {
+      return static_cast<std::uint32_t>(index);
+    }
+  }
+  return protocol::kNoJointIndex;
+}
+
 protocol::FeedbackSnapshot RealBackend::Read(protocol::TimeUs now_us) {
   protocol::FeedbackSnapshot snapshot;
   snapshot.count = static_cast<std::uint32_t>(config_.joint_count());
   ClearPairStates();
+  feedback_fault_count_ = 0;
   bench_pose_.available = false;
   binding_count_ = config_.parallel_bindings.size();
   parallel_feedback_ = ParallelFeedbackSnapshot{};
@@ -732,8 +816,15 @@ protocol::FeedbackSnapshot RealBackend::Read(protocol::TimeUs now_us) {
     }
     PairState &state = pair_states_[index];
     AxisPair logical{};
+    FeedbackFault &fault = feedback_faults_[feedback_fault_count_];
+    fault.detail.condition = protocol::FaultCondition::None;
+    fault.binding_cause = BindingFaultCause::None;
     if (!AssessPair(binding, a, b, now_us, config_.timeouts.feedback_us,
-                    &logical, &state.jacobian)) {
+                    &logical, &state.jacobian,
+                    static_cast<std::uint32_t>(index), fault)) {
+      if (fault.detail.condition != protocol::FaultCondition::None) {
+        ++feedback_fault_count_;
+      }
       InvalidatePair(
           &a, &b, binding.control_space == ParallelControlSpace::LogicalJoint);
       if (bench_pose_.available) {
@@ -771,6 +862,14 @@ protocol::FeedbackSnapshot RealBackend::Read(protocol::TimeUs now_us) {
       // Logical output is the control coordinate: the observation above stays
       // read-only, but the active feedback has no usable pair and a nonzero
       // logical command is refused (the old behavior).
+      SetFeedbackFault(fault, FaultSource::Binding,
+                       static_cast<std::uint32_t>(index), state.rx_stamp_us,
+                       protocol::FaultCondition::Unspecified,
+                       !dq_logical ? "parallel velocity projection failed"
+                                   : "parallel torque projection failed");
+      fault.binding_cause = !dq_logical ? BindingFaultCause::VelocityProjection
+                                        : BindingFaultCause::TorqueProjection;
+      ++feedback_fault_count_;
       InvalidatePair(&a, &b, true);
       if (bench_pose_.available) {
         bench_pose_.joint_valid[first] = false;
@@ -882,6 +981,7 @@ WriteResult RealBackend::Write(protocol::TimeUs now_us,
 }
 
 void RealBackend::Close() {
+  feedback_fault_count_ = 0;
   if (port_ && (initialized_ || lease_.held())) {
     port_->Close();
   }

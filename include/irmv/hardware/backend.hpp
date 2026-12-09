@@ -130,6 +130,30 @@ struct ParallelFeedbackSnapshot {
   std::array<ParallelBindingFeedback, kMaxParallelBindings> bindings{};
 };
 
+// Diagnostic origin, independent of the DDS fault report. The detail index
+// refers to an active slot, a hardware slot, or a binding, respectively.
+enum class FaultSource : std::uint8_t { ActiveAxis, Actuator, Binding };
+
+// Distinct backend-only causes can share the same DDS condition.
+enum class BindingFaultCause : std::uint8_t {
+  None,
+  Skew,
+  Closure,
+  VelocityProjection,
+  TorqueProjection,
+};
+
+struct FeedbackFault {
+  protocol::FaultDetail detail;
+  FaultSource source{FaultSource::ActiveAxis};
+  BindingFaultCause binding_cause{BindingFaultCause::None};
+};
+
+struct FeedbackFaultView {
+  const FeedbackFault *data{nullptr};
+  std::size_t size{0};
+};
+
 class Backend {
  public:
   virtual ~Backend() = default;
@@ -178,6 +202,16 @@ class Backend {
   virtual const ParallelFeedbackSnapshot *ParallelFeedbackLatest()
       const noexcept {
     return nullptr;
+  }
+
+  // Protection evidence that would be lost when Read projects the raw sample.
+  // The backend owns the view until the next Read or Close.
+  virtual FeedbackFaultView FeedbackFaults() const noexcept { return {}; }
+
+  // For backends that replace raw per-drive frequency by a coupled value,
+  // identifies the binding that produced this sample, not either member.
+  virtual std::uint32_t FeedbackFrequencyBinding(std::uint32_t) const noexcept {
+    return protocol::kNoJointIndex;
   }
 
   // Optional pose coordinates from the latest read, independent of Bench.
