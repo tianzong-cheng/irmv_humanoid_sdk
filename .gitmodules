@@ -7,4 +7,4 @@
 [submodule "deps/irmv-humanoid-v3-description"]
 	path = deps/irmv-humanoid-v3-description
 	url = git@github.com:tianzong-cheng/irmv-humanoid-v3-description.git
-	branch = lower-body-only
+	branch = fixed-upper
