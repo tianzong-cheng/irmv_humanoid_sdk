@@ -36,6 +36,7 @@ def run_launcher(
 ):
     environment = dict(os.environ)
     environment["IRMV_LAUNCH_TIMEOUT_S"] = timeout
+    environment["IRMV_LAUNCH_LOG_DIR"] = str(workspace / "launcher-logs")
     return subprocess.run(
         [
             sys.executable,
@@ -77,7 +78,7 @@ def main() -> int:
             #!/usr/bin/env python3
             import sys, time
             print("INFO runtime started", flush=True)
-            print('INFO BootCompleted {event=1}', flush=True)
+            print("robot_runtime: startup ready", flush=True)
             for seq in range(600):
                 print('INFO State {state_seq=%d}' % seq, flush=True)
                 time.sleep(0.05)
@@ -285,6 +286,57 @@ def main() -> int:
         finally:
             kill_reported_runtime(ordered.stdout + ordered.stderr)
 
+        if real_runtime and real_runtime.is_file():
+            fault_config = workspace / "fault-start.json"
+            config = json.loads((source / "config/fake/run.json").read_text())
+            config["telemetry"]["directory"] = str(workspace / "fault-logs")
+            config["dds"]["domain"] = 20 + (os.getpid() % 60)
+            write_deployment(source / "config/fake/run.json", fault_config, config)
+            fault_runtime = workspace / "fault_runtime.py"
+            scenario = workspace / "disconnected.json"
+            scenario.write_text(
+                json.dumps(
+                    {
+                        "entries": [
+                            {
+                                "elapsed_us": 0,
+                                "feedback": {"joints": [{"connected": False}]},
+                            }
+                        ]
+                    }
+                ),
+                "utf-8",
+            )
+            write(
+                fault_runtime,
+                f"""\
+                #!/usr/bin/env python3
+                import os, sys
+                runtime = {str(real_runtime.resolve())!r}
+                args = [runtime, *sys.argv[1:], "--fake-scenario", {str(scenario)!r}]
+                os.execv(runtime, args)
+                """,
+            )
+            started = time.monotonic()
+            faulted = run_launcher(
+                source, workspace, fault_runtime, marker_app, "10", fault_config
+            )
+            if (
+                time.monotonic() - started >= 5
+                or faulted.returncode != 1
+                or "startup failed: FeedbackInvalid (JointDisconnected)"
+                not in faulted.stderr
+                or "check robot power and CAN connections" not in faulted.stderr
+                or "runtime exited with 0" not in faulted.stderr
+                or "application-marker" in faulted.stdout
+            ):
+                kill_reported_runtime(faulted.stderr)
+                print(
+                    "FAIL: a startup fault did not stop launch and reap the runtime "
+                    "before the readiness timeout\n" + faulted.stdout + faulted.stderr
+                )
+                return 1
+
         # A velocity action may be bound on its own; the label must name that
         # direction rather than the pair.
         config = json.loads((source / "config/fake/run.json").read_text())
@@ -318,7 +370,7 @@ def main() -> int:
             import json, sys, time
             from pathlib import Path
             Path({str(runtime_argv)!r}).write_text(json.dumps(sys.argv[1:]))
-            print("INFO BootCompleted {{event=1}}", flush=True)
+            print("robot_runtime: startup ready", flush=True)
             time.sleep(30)
         """,
         )

@@ -10,6 +10,7 @@
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <fstream>
@@ -2407,6 +2408,7 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
   auto deadline = Clock::now();
   ShutdownPlanner shutdown;
   HeartbeatModeState heartbeat_modes;
+  bool startup_pending = !simulation_driver;
 
   while (true) {
     if (simulation_driver) {
@@ -2589,10 +2591,37 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
       }
     }
 
+    // Report the completed tick, not the BootCompleted event: a write
+    // rejection can latch a fault on that same tick.
+    if (startup_pending) {
+      const auto state = result.state.execution_state;
+      if (state == protocol::ExecutionState::Fault) {
+        const auto &fault = result.state.faults.details.front();
+        StderrFormat(
+            "robot_runtime: startup failed: %s (%s)%s\n",
+            protocol::FaultReasonName(fault.reason),
+            protocol::FaultConditionName(fault.condition),
+            fault.condition == protocol::FaultCondition::JointDisconnected
+                ? "; check robot power and CAN connections"
+                : "");
+        startup_pending = false;
+      } else if (state == protocol::ExecutionState::ZeroTorque &&
+                 !stop_requested) {
+        StderrLine("robot_runtime: startup ready\n");
+        startup_pending = false;
+      }
+    }
+
     if (stop_requested) {
       shutdown.FlushNotice();
     }
-    if (stop_requested && shutdown.MayExit(result, fsm)) {
+    // A stop signal can end a standalone process without clearing its Fault.
+    // The tick already attempted zero torque and the usual fallback.
+    // Simulation still requires the coordinator's shutdown proof.
+    const bool fault_shutdown =
+        stop_requested && !simulation_driver &&
+        fsm.execution_state() == protocol::ExecutionState::Fault;
+    if (stop_requested && (fault_shutdown || shutdown.MayExit(result, fsm))) {
       if (simulation_driver) {
         const auto end = simulation::DriverHostUs() +
                          config.simulation->host_phase_timeout_us;
@@ -2612,8 +2641,8 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
         // coordinator's completed stop-phase socket open.
         simulation_driver.reset();
       }
-      LogSummary(logger, "shutdown", fsm, counters, transport, logger.Dropped(),
-                 now);
+      LogSummary(logger, fault_shutdown ? "fault shutdown" : "shutdown", fsm,
+                 counters, transport, logger.Dropped(), now);
       transport.Stop();
       logger.Stop();
       // The trace writer owns its counters until it is joined: stop it first,
@@ -2628,14 +2657,28 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
       // index carries the counts a reader needs - rows, chunks, gaps, drops and
       // failed writes - which is where they belong, next to the samples they
       // describe.
-      if (recorder) {
-        static_cast<void>(recorder->Stop());
-        recorder.reset();
+      const bool recorder_stopped = !recorder || recorder->Stop();
+      recorder.reset();
+      if (!fault_shutdown) {
+        ReportCleanStop(logger, counters, fsm, transport,
+                        trace ? trace->counters() : OutputTrace::Counters{},
+                        now);
       }
-      ReportCleanStop(logger, counters, fsm, transport,
-                      trace ? trace->counters() : OutputTrace::Counters{}, now);
       trace.reset();
       backend->Close();
+      if (fault_shutdown) {
+        StderrLine(result.write_result.accepted
+                       ? "robot_runtime: shutdown with latched fault: "
+                         "zero torque accepted by host; "
+                         "hardware stop unconfirmed\n"
+                       : "robot_runtime: shutdown with latched fault: "
+                         "zero torque write refused; "
+                         "hardware stop unconfirmed\n");
+        if (!recorder_stopped) {
+          StderrLine("robot_runtime: recorder shutdown timed out\n");
+          return EXIT_FAILURE;
+        }
+      }
       return kExitOk;
     }
 

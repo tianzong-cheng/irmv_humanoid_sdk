@@ -226,10 +226,13 @@ A runtime-only build (`-DIRMV_BUILD_APPLICATION=OFF`) builds `robot_runtime`
 without ONNX Runtime or the upper process. The maintenance program is built with
 `-DIRMV_BUILD_MAINTENANCE=ON` (requires the real backend); writes are restricted
 to an [isolated single-actuator bench](docs/maintenance.md). `tools/sdk_launch.py`
-starts both processes, prints the configured key bindings before starting the
-application, and leaves a surviving runtime running by default. Its `--stop-all`
-sends `SIGTERM` after the application exits; that is a stop request, not an
-independent safety path or a guarantee the runtime can leave its current state.
+starts the application only after the runtime reports readiness. A reported
+startup fault is printed immediately and the launcher requests runtime shutdown
+without starting the application. If the runtime reports neither outcome, the
+launcher still uses a readiness timeout (20 seconds by default).
+After the application exits, the launcher leaves the runtime running unless
+`--stop-all` was given. `--stop-all` sends `SIGTERM`; it is not an independent
+safety path or a guarantee of a physical stop.
 
 ## Run the application: the supervising upper process
 

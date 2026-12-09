@@ -128,12 +128,11 @@ def main() -> int:
             "def stop(signum, _frame):\n"
             f"    Path({str(runtime_stopped)!r}).write_text(str(signum))\n"
             "    sys.exit(0)\n"
-            # Readiness is printed only after the handler exists: a launcher
-            # that stops on BootCompleted must not race the registration.
+            # Readiness is printed only after the stop handler is installed.
             "signal.signal(signal.SIGTERM, stop)\n"
             f"Path({str(runtime_argv)!r}).write_text(json.dumps(sys.argv[1:]))\n"
             f"Path({str(runtime_socket)!r}).write_text(os.getenv('IRMV_WEB_TELEMETRY_SOCKET', ''))\n"
-            "print('INFO BootCompleted {event=1}', flush=True)\n"
+            "print('robot_runtime: startup ready', flush=True)\n"
             "time.sleep(30)\n"
         )
         runtime.chmod(0o755)

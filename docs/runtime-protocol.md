@@ -503,8 +503,13 @@ The runtime also stops itself when the process is told to leave. That local stop
 is **not** a protocol message: it carries no supervisor identity, it is never
 answered by an `ExecutionResult`, it never displaces a received stop, and it
 never clears a latched fault. It reaches `ZERO_TORQUE` from `DAMPING` and
-`TRACKING` only, and the process leaves only after that state and the torque
-write of its tick were accepted.
+`TRACKING` only, and a normal stop requires that state and a host-accepted
+torque write. When signaled in `FAULT`, the standalone Fake and Real runtimes
+attempt zero torque and shut down without clearing the fault or waiting for
+reset. Orderly process shutdown returns zero even if the zero-torque write
+was refused; the shutdown diagnostic reports the host write result separately
+and does not claim a physical stop. Simulation still requires its coordinator's
+shutdown proof.
 
 ## Recorded runs
 

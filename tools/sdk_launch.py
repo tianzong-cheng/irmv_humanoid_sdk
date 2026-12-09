@@ -4,7 +4,7 @@
 The launcher owns only the start-up order:
 
 1. start ``robot_runtime`` with the given configuration and domain;
-2. wait until the runtime reports a fresh state (``BootCompleted``);
+2. wait for the runtime's startup result; request shutdown on a startup fault;
 3. start ``application`` with the same configuration;
 4. if the application exits or fails to start, leave the runtime running and
    report its pid. The runtime is never killed here: its ZeroTorque close is the
@@ -29,6 +29,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 START_TIMEOUT_S = float(os.environ.get("IRMV_LAUNCH_TIMEOUT_S", "20"))
+STARTUP_PREFIX = "robot_runtime: startup "
 
 # One line of the key legend per group. The order is the order an operator uses
 # them: the stop, the modes, then the intent. Labels are the behaviour names the
@@ -189,27 +190,29 @@ def render_key_legend(
     return lines
 
 
-def wait_ready(
+def wait_startup(
     log_path: Path,
     process: subprocess.Popen,
     timeout: float,
     cancelled: Callable[[], bool] | None = None,
-) -> bool:
+) -> str | None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if cancelled is not None and cancelled():
-            return False
+            return None
         try:
             with log_path.open("r", encoding="utf-8", errors="replace") as log:
                 for line in log:
-                    if "BootCompleted" in line:
-                        return True
+                    if line.startswith(STARTUP_PREFIX) and line.endswith("\n"):
+                        status = line.removeprefix(STARTUP_PREFIX).rstrip("\n")
+                        if status == "ready" or status.startswith("failed: "):
+                            return status
         except OSError:
             pass
         if process.poll() is not None:
-            return False
+            return None
         time.sleep(0.05)
-    return False
+    return None
 
 
 def main(argv: list[str]) -> int:
@@ -303,12 +306,7 @@ def main(argv: list[str]) -> int:
         except ProcessLookupError:
             pass
 
-    def abort_armed_start() -> int:
-        print(
-            "sdk_launch: startup cancelled before the application started; the "
-            "runtime stop was requested, a physical stop is not confirmed",
-            file=sys.stderr,
-        )
+    def wait_for_startup_stop() -> None:
         try:
             runtime_status = runtime_process.wait(timeout=30)
             print(
@@ -321,17 +319,33 @@ def main(argv: list[str]) -> int:
                 "running" % runtime_process.pid,
                 file=sys.stderr,
             )
+
+    def abort_armed_start() -> int:
+        print(
+            "sdk_launch: startup cancelled before the application started; the "
+            "runtime stop was requested, a physical stop is not confirmed",
+            file=sys.stderr,
+        )
+        wait_for_startup_stop()
         return 128 + int(cancelled_signum)
 
-    ready = wait_ready(
+    startup = wait_startup(
         log_path,
         runtime_process,
         START_TIMEOUT_S,
         (lambda: cancelled_signum is not None) if options.arm_real else None,
     )
-    if not ready:
+    if startup != "ready":
         if options.arm_real and cancelled_signum is not None:
             return abort_armed_start()
+        if startup is not None:
+            print(
+                f"sdk_launch: startup {startup}; application not started",
+                file=sys.stderr,
+            )
+            runtime_process.send_signal(signal.SIGTERM)
+            wait_for_startup_stop()
+            return 1
         state = (
             "exited with %s" % runtime_process.poll()
             if runtime_process.poll() is not None

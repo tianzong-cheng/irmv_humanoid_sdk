@@ -151,6 +151,7 @@ def build_workspace(source_dir):
     workspace = Path(tempfile.mkdtemp(prefix="runtime_cli_"))
     config = json.loads((source_dir / "config/fake/run.json").read_text("utf-8"))
     config["telemetry"]["directory"] = str(workspace / "logs")
+    config["telemetry"]["recorder"]["enabled"] = True
     config["dds"]["domain"] = CONFIG_DOMAIN
     write_deployment(
         source_dir / "config/fake/run.json", workspace / "config.json", config
@@ -446,7 +447,31 @@ def test_normal_start_and_shutdown(workspace):
         )
 
 
+def check_fault_shutdown(workspace, runtime, previous_indexes, write_outcome):
+    runtime.terminate()
+    code = runtime.wait_exit(EXIT_WAIT_S)
+    output = runtime.output()
+    check(
+        code == 0,
+        failure_report("fault shutdown", runtime, f"expected exit 0, got {code}"),
+    )
+    check(
+        "[runtime] fault shutdown" in output
+        and 'state="Fault"' in output
+        and f"{write_outcome}; hardware stop unconfirmed" in output
+        and "clean shutdown" not in output,
+        failure_report("fault shutdown", runtime, "wrong final state or stop claim"),
+    )
+    indexes = set((workspace / "logs").glob("run_*/index.json")) - previous_indexes
+    check(
+        len(indexes) == 1
+        and json.loads(next(iter(indexes)).read_text("utf-8"))["complete"],
+        failure_report("fault shutdown", runtime, "recording was not finalized"),
+    )
+
+
 def test_fault_latch_keeps_running(workspace):
+    indexes = set((workspace / "logs").glob("run_*/index.json"))
     with Runtime(
         base_arguments(workspace) + ["--fake-scenario", str(workspace / "fault.json")],
         workspace,
@@ -492,40 +517,11 @@ def test_fault_latch_keeps_running(workspace):
                 "overspeed fault", runtime, "the runtime did not stay in Fault"
             ),
         )
-        runtime.terminate()
-        code = runtime.wait_exit(STAY_ALIVE_WAIT_S)
-        check(
-            code is None,
-            failure_report(
-                "fault shutdown",
-                runtime,
-                "the process exited with %s instead of staying up" % code,
-            ),
-        )
-        output = runtime.output()
-        check(
-            "Reset is required" in output,
-            failure_report("fault shutdown", runtime, "no Reset warning"),
-        )
-        check(
-            "[runtime] shutdown" not in output,
-            failure_report(
-                "fault shutdown",
-                runtime,
-                "a clean shutdown was reported under a latched fault",
-            ),
-        )
-        runtime.kill()
-        code = runtime.wait_exit(EXIT_WAIT_S)
-        check(
-            code is not None and code < 0,
-            failure_report(
-                "fault shutdown", runtime, "hard kill reported exit %s" % code
-            ),
-        )
+        check_fault_shutdown(workspace, runtime, indexes, "zero torque accepted by host")
 
 
 def test_write_failure_keeps_running(workspace):
+    indexes = set((workspace / "logs").glob("run_*/index.json"))
     with Runtime(
         base_arguments(workspace)
         + ["--fake-scenario", str(workspace / "write_fail.json")],
@@ -555,7 +551,7 @@ def test_write_failure_keeps_running(workspace):
             runtime.alive(),
             failure_report("write failure", runtime, "the runtime exited"),
         )
-        runtime.kill()
+        check_fault_shutdown(workspace, runtime, indexes, "zero torque write refused")
 
 
 def test_unsupervised_zerotorque(workspace):
@@ -608,6 +604,7 @@ def main():
     workspace = build_workspace(SOURCE_DIR)
     try:
         test_startup_rejections(workspace)
+        (workspace / "logs").mkdir()
         test_normal_start_and_shutdown(workspace)
         test_fault_latch_keeps_running(workspace)
         test_write_failure_keeps_running(workspace)
