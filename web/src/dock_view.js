@@ -12,6 +12,12 @@ import {
 } from './chart_view.js';
 import { ValidateLayout } from './layout_model.js';
 import { Us } from './api.js';
+import {
+  IsDerivedSource,
+  IsParallelSignal,
+  SourceDetail,
+  SourceLabel,
+} from './signals.js';
 
 // A split must preserve space for its plot and legend rather than clipping
 // controls when several charts share a short workspace. The dock can scroll.
@@ -258,8 +264,14 @@ export class DockView {
         item.append(label, replace);
       } else {
         const signal = curve.signal;
+        const parallel = IsParallelSignal(signal);
         label.textContent = signal
-          ? `${signal.joint_name || signal.source} / ${signal.label}`
+          ? parallel
+            ? `${signal.binding} / ${signal.label}`
+            : `${signal.joint_name || signal.source} / ${signal.label}`
+          : curve.signalId;
+        item.title = parallel
+          ? `${curve.signalId} · ${SourceDetail(signal)}`
           : curve.signalId;
         const unit = document.createElement('span');
         unit.className = 'legend-unit';
@@ -274,7 +286,20 @@ export class DockView {
         remove.addEventListener('click', () =>
           this.callbacks.onRemoveSignal?.(chartId, curve.signalId),
         );
-        item.append(label, unit, remove);
+        item.append(label);
+        if (parallel) {
+          const source = document.createElement('span');
+          source.className = 'legend-source';
+          source.dataset.source = signal.feedback_source ?? '';
+          source.textContent =
+            IsDerivedSource(signal.feedback_source) &&
+            signal.field === 'feedback_torque'
+              ? `${SourceLabel(signal.feedback_source)} torque estimate`
+              : SourceLabel(signal.feedback_source);
+          source.title = SourceDetail(signal);
+          item.append(source);
+        }
+        item.append(unit, remove);
       }
       legend.append(item);
     }

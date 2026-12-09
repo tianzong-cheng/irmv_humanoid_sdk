@@ -55,6 +55,11 @@ using Json = nlohmann::json;
 using irmv::protocol::Id;
 using irmv::protocol::TimeUs;
 using irmv::telemetry::FaultRecordRange;
+using irmv::telemetry::ParallelAxisSample;
+using irmv::telemetry::ParallelBindingSample;
+using irmv::telemetry::ParallelFeedbackSample;
+using irmv::telemetry::ParallelFeedbackSourceName;
+using irmv::telemetry::ParallelRotorSample;
 using irmv::telemetry::RecordedFault;
 using irmv::telemetry::RecordRange;
 using irmv::telemetry::RecordReader;
@@ -132,6 +137,69 @@ const char *ReasonName(irmv::protocol::FaultReason reason) {
   return "Unknown";
 }
 
+Json ParallelAxisToJson(const ParallelAxisSample &axis) {
+  Json value;
+  value["position_valid"] = axis.position_valid;
+  if (axis.position_valid) {
+    value["position"] = EncodeDouble(axis.position);
+  }
+  value["velocity_valid"] = axis.velocity_valid;
+  if (axis.velocity_valid) {
+    value["velocity"] = EncodeDouble(axis.velocity);
+  }
+  value["feedback_torque_valid"] = axis.feedback_torque_valid;
+  if (axis.feedback_torque_valid) {
+    value["feedback_torque"] = EncodeDouble(axis.feedback_torque);
+  }
+  value["source"] = ParallelFeedbackSourceName(axis.source);
+  return value;
+}
+
+// The paired observation of a v5 row, in the binding order the run's metadata
+// declares. The names and control space stay in the summary; the row carries
+// the index, both sides, per-field validity and the observed source. Raw rotor
+// diagnostics are their own array, so they are never mistaken for an axis.
+Json ParallelFeedbackToJson(const ParallelFeedbackSample &parallel) {
+  Json groups = Json::array();
+  for (std::uint32_t binding = 0; binding < parallel.count; ++binding) {
+    const ParallelBindingSample &group = parallel.bindings[binding];
+    Json entry;
+    entry["binding_index"] = binding;
+    entry["pair_valid"] = group.pair_valid;
+    entry["motor_stamps_valid"] = group.motor_stamps_valid;
+    entry["motor_rx_stamp_us"] =
+        Json::array({group.motor_rx_stamp_us[0], group.motor_rx_stamp_us[1]});
+    entry["motor_skew_us"] = group.motor_skew_us;
+    Json actuators = Json::array();
+    Json logical_joints = Json::array();
+    for (const ParallelAxisSample &axis : group.actuators) {
+      actuators.push_back(ParallelAxisToJson(axis));
+    }
+    for (const ParallelAxisSample &axis : group.logical_joints) {
+      logical_joints.push_back(ParallelAxisToJson(axis));
+    }
+    entry["actuators"] = std::move(actuators);
+    entry["logical_joints"] = std::move(logical_joints);
+    Json rotor = Json::array();
+    for (std::size_t axis = 0; axis < 2; ++axis) {
+      const ParallelRotorSample &raw = group.rotor[axis];
+      Json diagnostic;
+      diagnostic["axis"] = axis;
+      diagnostic["available"] = raw.available;
+      if (raw.available) {
+        diagnostic["position_rad"] = EncodeDouble(raw.position_rad);
+        diagnostic["velocity_rad_s"] = EncodeDouble(raw.velocity_rad_s);
+        diagnostic["current_a"] = EncodeDouble(raw.current_a);
+        diagnostic["rx_stamp_us"] = raw.rx_stamp_us;
+      }
+      rotor.push_back(std::move(diagnostic));
+    }
+    entry["rotor"] = std::move(rotor);
+    groups.push_back(std::move(entry));
+  }
+  return groups;
+}
+
 // Every field of one row, so a consumer never has to know the column order of
 // the file to use it.
 Json RowToJson(const RecordSample &sample) {
@@ -207,6 +275,12 @@ Json RowToJson(const RecordSample &sample) {
   row["measured_tau_est"] = std::move(measured_tau_est);
   row["output_torque"] = std::move(output_torque);
   row["joint_valid"] = std::move(joint_valid);
+  // A v4 row has no extension and gains no key: the ordinary row shape stays
+  // byte-for-byte what it was. A v5 row exposes both sides of every binding in
+  // the declared order; the reader's summary carries the names.
+  if (sample.parallel.count != 0) {
+    row["parallel_feedback"] = ParallelFeedbackToJson(sample.parallel);
+  }
   return row;
 }
 
@@ -539,6 +613,12 @@ int RunRuntime(const std::string &run_directory, TimeUs begin_us, TimeUs end_us,
   summary["sample_hz"] = reader.metadata().sample_hz;
   summary["joint_count"] = reader.metadata().joint_count;
   summary["joints"] = reader.metadata().joints;
+  if (!reader.metadata().parallel_bindings.empty() &&
+      meta.contains("parallel_bindings")) {
+    // The declaration order, four axis names, control space and per-axis
+    // sources the run itself wrote; a row's extension is indexed by this order.
+    summary["parallel_bindings"] = meta["parallel_bindings"];
+  }
   AddMetaExtras(&summary, meta);
   // The units are the run's own names for its numbers, carried as the object
   // the metadata declared: a column of radians that arrives without them is a

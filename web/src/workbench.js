@@ -29,6 +29,13 @@ import {
   ResolveLayout,
   ValidateLayout,
 } from './layout_model.js';
+import {
+  GroupCatalog,
+  IsParallelDetailSignal,
+  IsParallelSignal,
+  SourceDetail,
+  SourceLabel,
+} from './signals.js';
 
 // Runtime recorder directories use system-clock microseconds, whereas samples
 // use a monotonic clock. Only directory names can provide a calendar start time.
@@ -756,57 +763,108 @@ export class Workbench {
     }
     const query = (this.$('#signal-search')?.value ?? '').toLowerCase();
     tree.replaceChildren();
-    const groups = new Map();
-    for (const signal of this.catalog) {
-      if (
-        query &&
-        !`${signal.label} ${signal.id} ${signal.unit}`
-          .toLowerCase()
-          .includes(query)
-      ) {
-        continue;
+    const visible = this.catalog.filter((signal) => {
+      if (!query) {
+        return true;
       }
-      const groupName =
-        signal.source === 'application'
-          ? 'application'
-          : signal.joint_name || 'runtime · diagnostics';
-      const key = `${signal.source}:${groupName}`;
-      if (!groups.has(key)) {
-        groups.set(key, {
-          name: groupName,
-          source: signal.source,
-          signals: [],
-        });
+      let terms = `${signal.label} ${signal.id} ${signal.unit}`;
+      if (IsParallelSignal(signal)) {
+        terms += ` ${signal.binding ?? ''} ${SourceLabel(signal.feedback_source)}`;
       }
-      groups.get(key).signals.push(signal);
-    }
-    for (const group of groups.values()) {
+      return terms.toLowerCase().includes(query);
+    });
+    for (const group of GroupCatalog(visible)) {
       const section = this.document.createElement('section');
       section.className = 'signal-group';
+      section.dataset.groupKind = group.kind;
       const header = this.document.createElement('h3');
       header.textContent = group.name;
       section.append(header);
-      for (const signal of group.signals) {
-        const item = this.document.createElement('div');
-        item.className = 'signal';
-        item.draggable = true;
-        item.dataset.signalId = signal.id;
-        item.dataset.source = signal.source;
-        item.title = signal.id;
-        item.addEventListener('dragstart', (event) => {
-          event.dataTransfer?.setData('application/x-irmv-signal', signal.id);
-          event.dataTransfer.effectAllowed = 'copy';
-        });
-        const label = this.document.createElement('span');
-        label.textContent = signal.label;
-        const unit = this.document.createElement('span');
-        unit.className = 'signal-unit';
-        unit.textContent = signal.unit || signal.value_kind;
-        item.append(label, unit);
-        section.append(item);
+      if (group.kind === 'parallel') {
+        section.dataset.binding = group.name;
+        if (group.controlLabel) {
+          const control = this.document.createElement('span');
+          control.className = 'binding-control';
+          control.textContent = group.controlLabel;
+          header.append(' ', control);
+        }
+        for (const subgroup of group.subgroups) {
+          if (subgroup.axes.length === 0) {
+            continue;
+          }
+          const block = this.document.createElement('div');
+          block.className = 'signal-subgroup';
+          block.dataset.side = subgroup.kind;
+          const title = this.document.createElement('h4');
+          title.textContent = subgroup.name;
+          block.append(title);
+          for (const axis of subgroup.axes) {
+            const axisBlock = this.document.createElement('div');
+            axisBlock.className = 'signal-axis';
+            axisBlock.dataset.axisIndex = String(axis.index);
+            const axisHeader = this.document.createElement('div');
+            axisHeader.className = 'signal-axis-header';
+            const name = this.document.createElement('span');
+            name.className = 'signal-axis-name';
+            name.textContent = axis.name;
+            const source = this.document.createElement('span');
+            source.className = 'axis-source';
+            source.dataset.source = axis.signalSource ?? '';
+            source.textContent = axis.sourceLabel;
+            axisHeader.append(name, source);
+            axisBlock.append(axisHeader);
+            for (const signal of axis.signals) {
+              axisBlock.append(this.SignalItem(signal, group));
+            }
+            if (axis.details?.length > 0) {
+              const details = this.document.createElement('details');
+              details.className = 'signal-details';
+              const summary = this.document.createElement('summary');
+              const source = axis.details[0]?.feedback_source;
+              summary.textContent = `Raw rotor details${source ? ` · ${SourceLabel(source)}` : ''}`;
+              details.append(summary);
+              for (const signal of axis.details) {
+                details.append(this.SignalItem(signal, group));
+              }
+              axisBlock.append(details);
+            }
+            block.append(axisBlock);
+          }
+          section.append(block);
+        }
+      } else {
+        for (const signal of group.signals) {
+          section.append(this.SignalItem(signal, group));
+        }
       }
       tree.append(section);
     }
+  }
+
+  SignalItem(signal, group) {
+    const item = this.document.createElement('div');
+    item.className = 'signal';
+    if (IsParallelDetailSignal(signal)) {
+      item.classList.add('signal-detail');
+      item.dataset.detail = signal.detail;
+    }
+    item.draggable = true;
+    item.dataset.signalId = signal.id;
+    item.dataset.source = signal.source;
+    item.title = IsParallelSignal(signal)
+      ? `${signal.id} · ${SourceDetail(signal)} · ${group.controlLabel || group.name}`
+      : signal.id;
+    item.addEventListener('dragstart', (event) => {
+      event.dataTransfer?.setData('application/x-irmv-signal', signal.id);
+      event.dataTransfer.effectAllowed = 'copy';
+    });
+    const label = this.document.createElement('span');
+    label.textContent = signal.label;
+    const unit = this.document.createElement('span');
+    unit.className = 'signal-unit';
+    unit.textContent = signal.unit || signal.value_kind;
+    item.append(label, unit);
+    return item;
   }
 
   ApplyLayout(layout, options = {}) {

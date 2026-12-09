@@ -238,15 +238,20 @@ const configuration::BusConfig *FindBus(
 // An executed maintenance write is authorized only for one physically isolated
 // actuator. The flag is the operator's attestation that no other drive shares
 // the bus; the software can check the configuration shape, not the wiring.
-bool CheckIsolatedBench(const configuration::HardwareConfig &hardware,
+bool CheckIsolatedBench(const configuration::RuntimeConfig &config,
                         const Arguments &arguments, std::string *reason) {
+  if (!config.hardware) {
+    *reason = "an executed write requires a configured hardware table";
+    return false;
+  }
+  const auto &hardware = *config.hardware;
   if (!arguments.isolated_bench) {
     *reason =
         "an executed write requires --isolated-bench to attest that exactly "
         "one actuator is physically isolated; nothing was opened or written";
     return false;
   }
-  if (!hardware.parallel_ankles.empty()) {
+  if (!config.parallel_bindings.empty()) {
     *reason =
         "executed writes are refused for a coupled mechanism; use the "
         "runtime's paired control";
@@ -403,7 +408,7 @@ int LoadTest(const configuration::RuntimeConfig &config,
   }
   if (arguments.execute) {
     std::string reason;
-    if (!CheckIsolatedBench(hardware, arguments, &reason)) {
+    if (!CheckIsolatedBench(config, arguments, &reason)) {
       out << "motor-load-test: " << reason << "\n";
       return kExitUsage;
     }
@@ -415,8 +420,9 @@ int LoadTest(const configuration::RuntimeConfig &config,
       out << "motor-load-test: unknown joint " << name << "\n";
       return kExitUsage;
     }
-    for (const auto &pair : hardware.parallel_ankles) {
-      if (index == pair.slots[0] || index == pair.slots[1]) {
+    for (const auto &binding : config.parallel_bindings) {
+      if (index == binding.active_slots[0] ||
+          index == binding.active_slots[1]) {
         out << "motor-load-test: " << name
             << " is a coupled actuator; use the runtime's paired control\n";
         return kExitUsage;
@@ -748,7 +754,7 @@ int ZeroReset(const configuration::RuntimeConfig &config,
   }
   if (arguments.execute) {
     std::string reason;
-    if (!CheckIsolatedBench(hardware, arguments, &reason)) {
+    if (!CheckIsolatedBench(config, arguments, &reason)) {
       out << "motor-zero-reset: " << reason << "\n";
       return kExitUsage;
     }

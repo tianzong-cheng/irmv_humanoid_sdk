@@ -11,7 +11,7 @@
 #include "irmv/hardware/backend.hpp"
 #include "irmv/hardware/device_lease.hpp"
 #include "irmv/hardware/driver_port.hpp"
-#include "irmv/hardware/parallel_ankle.hpp"
+#include "irmv/kinematics/parallel_joint.hpp"
 
 namespace irmv::hardware {
 
@@ -19,12 +19,12 @@ namespace irmv::hardware {
 // device from an output the backend refused to submit.
 inline constexpr std::uint32_t kBackendUnavailableError = 1;
 inline constexpr std::uint32_t kInvalidOutputError = 3;
-// A configured parallel ankle pair has no usable current feedback, so a
-// non-zero request for it cannot be mapped. Exact zero never uses this code.
-inline constexpr std::uint32_t kAnkleFeedbackUnavailableError = 4;
+// A configured parallel binding has no usable current feedback, so a non-zero
+// request for it cannot be mapped. Exact zero never uses this code.
+inline constexpr std::uint32_t kParallelFeedbackUnavailableError = 4;
 // The current pair feedback cannot be converted (singular or failed closure)
-// or its torque cannot be bounded by the actuator limits.
-inline constexpr std::uint32_t kAnkleMappingError = 5;
+// or its torque cannot be bounded by the motor limits.
+inline constexpr std::uint32_t kParallelMappingError = 5;
 
 // The device-owning backend. It acquires the exclusive lease before the port is
 // opened, keeps both for its lifetime, and never falls back to a fake device or
@@ -32,10 +32,9 @@ inline constexpr std::uint32_t kAnkleMappingError = 5;
 //
 // The backend does not implement PD, damping or the safety state machine: the
 // runtime computes the target once and this class only transports it. For a
-// configured parallel ankle it is also the only place where the physical AB
-// actuators and the logical pitch/roll slots meet: feedback and torque are
-// converted on the current sample, never through a cached transform that
-// outlived a failed read.
+// configured parallel binding it is also the only place where the physical
+// motors and the logical joints meet: feedback and torque are converted on the
+// current sample, never through a cached transform that outlived a failed read.
 class RealBackend final : public Backend {
  public:
   RealBackend(const configuration::RuntimeConfig &config,
@@ -74,6 +73,8 @@ class RealBackend final : public Backend {
   BenchBeginResult BeginBench(protocol::TimeUs now_us) override;
   BenchStatus BenchEvidence(protocol::TimeUs now_us) const override;
   BenchPose BenchPoseLatest() const override;
+  const ParallelFeedbackSnapshot *ParallelFeedbackLatest()
+      const noexcept override;
 
  private:
   // What the most recent Read established for one configured pair. Every
@@ -81,7 +82,7 @@ class RealBackend final : public Backend {
   // sample therefore leaves nothing for Write to reuse.
   struct PairState {
     bool usable{false};
-    AnkleJacobian jacobian{};
+    kinematics::Jacobian jacobian{};
     // Oldest and newest receive stamps of the usable pair. Age is judged from
     // the oldest; the newest bounds a stamp that is still from the future when
     // the command is submitted.
@@ -119,11 +120,15 @@ class RealBackend final : public Backend {
   bool initialized_{false};
   std::array<PairState, protocol::kMaxJoints> pair_states_{};
   std::size_t pair_count_{0};
+  std::size_t binding_count_{0};
+  // Both sides of the latest read, in config binding order. Cleared on every
+  // Read so a failed sample cannot leave an older observation behind.
+  ParallelFeedbackSnapshot parallel_feedback_{};
 
   // Bench latch and its evidence. The latch is set before the first disable
   // submission and never cleared. Heartbeats are copied from the same port read
   // that produced Read's snapshot; readiness uses the newest post-submit Mode,
-  // and the pose view keeps the PR values the pair read already solved.
+  // and the pose view keeps the logical values the pair read already solved.
   bool bench_latched_{false};
   std::size_t bench_axis_count_{0};
   std::array<BenchAxisEvidence, protocol::kMaxJoints> bench_axes_{};

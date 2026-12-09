@@ -23,6 +23,43 @@ from tools.experiment_web.live_store import (  # noqa: E402
     run_id_for_directory,
 )
 
+PARALLEL_FIXTURE = json.loads(
+    (SOURCE_ROOT / "tests/support/parallel_live_query_fixture.json").read_text(
+        encoding="utf-8"
+    )
+)
+PARALLEL_BINDING = PARALLEL_FIXTURE["binding"]
+PARALLEL_ACTUATORS = PARALLEL_FIXTURE["actuators"]
+PARALLEL_LOGICAL_JOINTS = PARALLEL_FIXTURE["logical_joints"]
+
+
+def _escape_parallel_segment(value: str) -> str:
+    from urllib.parse import quote
+
+    return quote(value, safe="_.-")
+
+
+def parallel_signal(side: str, axis: str, field: str) -> str:
+    return (
+        f"parallel/{_escape_parallel_segment(PARALLEL_BINDING)}/{side}/"
+        f"{_escape_parallel_segment(axis)}/{field}"
+    )
+
+
+PARALLEL_ACTUATOR_POSITION = parallel_signal(
+    "actuator", PARALLEL_ACTUATORS[0], "position"
+)
+PARALLEL_LOGICAL_POSITION = parallel_signal(
+    "logical_joint", PARALLEL_LOGICAL_JOINTS[0], "position"
+)
+PARALLEL_LOGICAL_VELOCITY = parallel_signal(
+    "logical_joint", PARALLEL_LOGICAL_JOINTS[1], "velocity"
+)
+PARALLEL_ROTOR_POSITION = (
+    f"parallel/{_escape_parallel_segment(PARALLEL_BINDING)}/rotor/"
+    f"{_escape_parallel_segment(PARALLEL_ACTUATORS[0])}/position_rad"
+)
+
 
 def runtime_run(root: Path, name: str, boot_id: str = "boot-live") -> Path:
     directory = root / name
@@ -46,6 +83,101 @@ def runtime_run(root: Path, name: str, boot_id: str = "boot-live") -> Path:
         encoding="utf-8",
     )
     return directory
+
+
+def parallel_runtime_run(root: Path, name: str) -> Path:
+    directory = root / name
+    directory.mkdir()
+    (directory / "meta.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 5,
+                "config_id": "c" * 64,
+                "layout_id": "d" * 64,
+                "sample_hz": 100,
+                "joint_count": len(PARALLEL_ACTUATORS),
+                "joints": PARALLEL_ACTUATORS,
+                "clock": {
+                    "clock": "linux_clock_monotonic",
+                    "boot_id": "boot-live",
+                    "available": True,
+                },
+                "parallel_bindings": [
+                    {
+                        "name": PARALLEL_BINDING,
+                        "actuators": PARALLEL_ACTUATORS,
+                        "logical_joints": PARALLEL_LOGICAL_JOINTS,
+                        "control_space": PARALLEL_FIXTURE["control_space"],
+                        "sources": PARALLEL_FIXTURE["sources"],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return directory
+
+
+def parallel_runtime_sample(stamp: int, seq: int, position: float = 0.21) -> dict:
+    sample = runtime_sample(stamp, seq)
+    sample["parallel_feedback"] = [
+        {
+            "binding_index": 0,
+            "pair_valid": True,
+            "motor_stamps_valid": True,
+            "motor_skew_us": "1",
+            "motor_rx_stamp_us": [str(stamp + 1), str(stamp + 2)],
+            "actuators": [
+                {
+                    "position": position,
+                    "position_valid": True,
+                    "velocity": 0.22,
+                    "velocity_valid": True,
+                    "feedback_torque": 0.23,
+                    "feedback_torque_valid": True,
+                    "source": "real_measured",
+                },
+                {
+                    "position": -0.31,
+                    "position_valid": True,
+                    "velocity_valid": False,
+                    "feedback_torque": -0.33,
+                    "feedback_torque_valid": True,
+                    "source": "real_measured",
+                },
+            ],
+            "logical_joints": [
+                {
+                    "position": 0.41,
+                    "position_valid": True,
+                    "velocity": 0.42,
+                    "velocity_valid": True,
+                    "feedback_torque": 0.43,
+                    "feedback_torque_valid": True,
+                    "source": "shared_solver_derived",
+                },
+                {
+                    "position": -0.51,
+                    "position_valid": True,
+                    "velocity_valid": False,
+                    "feedback_torque": -0.53,
+                    "feedback_torque_valid": True,
+                    "source": "shared_solver_derived",
+                },
+            ],
+            "rotor": [
+                {
+                    "available": True,
+                    "position_rad": 0.71,
+                    "velocity_rad_s": 0.72,
+                    "current_a": 0.73,
+                    "rx_stamp_us": str(stamp + 3),
+                },
+                {"available": False},
+            ],
+        }
+    ]
+    return sample
 
 
 def application_run(root: Path, name: str) -> Path:
@@ -431,6 +563,86 @@ class LiveStoreTest(unittest.TestCase):
             except LiveError:
                 pass
         self.assertLessEqual(len(self.store._rejected), 32)
+
+    def test_parallel_signals_use_both_sides_of_one_sample(self) -> None:
+        run = parallel_runtime_run(self.root, "run_parallel")
+        run_id = run_id_for_directory(self.root, run)
+        self.store.ingest(envelope(run, "runtime", 1, "hello", {}))
+        self.store.ingest(
+            envelope(
+                run,
+                "runtime",
+                2,
+                "sample",
+                parallel_runtime_sample(1000, 1, 0.21),
+            )
+        )
+        actuator = PARALLEL_ACTUATOR_POSITION
+        logical = PARALLEL_LOGICAL_POSITION
+        invalid = PARALLEL_LOGICAL_VELOCITY
+        rotor = PARALLEL_ROTOR_POSITION
+        snapshot = self.store.Snapshot(
+            run_id, [actuator, logical, invalid, rotor], 0, 5000
+        )
+        self.assertTrue(snapshot["ok"])
+        points = {item["signal_id"]: item["points"] for item in snapshot["series"]}
+        self.assertEqual(points[actuator][0]["v"], 0.21)
+        self.assertTrue(points[actuator][0]["valid"])
+        self.assertEqual(points[actuator][0]["seq"], "1")
+        self.assertEqual(points[actuator][0]["source"], "real_measured")
+        self.assertEqual(points[logical][0]["v"], 0.41)
+        self.assertEqual(points[logical][0]["source"], "shared_solver_derived")
+        self.assertFalse(points[invalid][0]["valid"])
+        self.assertIsNone(points[invalid][0]["v"])
+        # Rotor details are committed history only; a live subscription does
+        # not fail and publishes no tail points.
+        self.assertEqual(points[rotor], [])
+        identity = snapshot["identity"]
+        self.assertEqual(identity["schema_version"], 5)
+        self.assertEqual(identity["parallel_bindings"][0]["name"], PARALLEL_BINDING)
+
+    def test_parallel_live_commit_joins_one_identity_only(self) -> None:
+        run = parallel_runtime_run(self.root, "run_parallel_merge")
+        run_id = run_id_for_directory(self.root, run)
+        signal_id = PARALLEL_ACTUATOR_POSITION
+        self.store.ingest(envelope(run, "runtime", 1, "hello", {}))
+        self.store.ingest(
+            envelope(run, "runtime", 2, "sample", parallel_runtime_sample(1000, 1))
+        )
+        reply = {
+            "ok": True,
+            "context": {"run_id": run_id},
+            "series": [
+                {
+                    "signal": {"id": signal_id},
+                    "points": [
+                        {
+                            "t": "1000",
+                            "seq": "1",
+                            "v": 0.99,
+                            "valid": True,
+                            "segment": 0,
+                            "agg": "first",
+                        }
+                    ],
+                }
+            ],
+            "committed": {"begin_us": "1000", "end_us": "1001", "complete": False},
+        }
+        merged = self.store.merge_range(reply, run_id, [signal_id], 0, 5000, 100)
+        points = merged["series"][0]["points"]
+        self.assertEqual(len(points), 1)
+        self.assertEqual(points[0]["v"], 0.99)
+
+        other = {
+            "ok": True,
+            "context": {"run_id": "another-run"},
+            "series": [{"signal": {"id": signal_id}, "points": []}],
+            "committed": {"begin_us": "1000", "end_us": "1001", "complete": False},
+        }
+        refused = self.store.merge_range(other, run_id, [signal_id], 0, 5000, 100)
+        self.assertEqual(refused["series"][0]["points"], [])
+        self.assertNotIn("live", refused)
 
     def test_faults_are_merged_once(self) -> None:
         run = runtime_run(self.root, "run_fault")

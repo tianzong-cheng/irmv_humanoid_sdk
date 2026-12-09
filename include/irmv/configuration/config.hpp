@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-#include "irmv/hardware/parallel_ankle.hpp"
+#include "irmv/kinematics/parallel_joint.hpp"
 #include "irmv/protocol/types.hpp"
 
 namespace irmv::configuration {
@@ -64,24 +64,43 @@ struct ImuConfig {
   std::uint32_t baudrate{0};
 };
 
-struct ParallelAnkleConfig {
-  std::array<std::size_t, 2> slots{};
-  bool pitch_roll{false};
-  std::array<std::string, 2> pr_joint_names{};
-  hardware::ParallelAnkleGeometry geometry;
-  hardware::AnklePair seed{};
-  hardware::AnklePair actuator_min{};
-  hardware::AnklePair actuator_max{};
-  hardware::AnklePair actuator_velocity_limit{};
-  hardware::AnklePair actuator_torque_limit{};
-  protocol::TimeUs max_feedback_skew_us{0};
-};
-
 struct HardwareConfig {
   std::vector<BusConfig> buses;
   std::vector<HardwareJointConfig> joints;
   std::optional<ImuConfig> imu;
-  std::vector<ParallelAnkleConfig> parallel_ankles;
+};
+
+// One parallel binding's active control coordinates. `DirectMotor` exposes
+// the calibrated motors to the policy; `LogicalJoint` exposes the solved
+// logical joints. The choice is fixed at startup and applies to feedback,
+// targets, gains, limits and command interpretation of the group.
+enum class ParallelControlSpace {
+  DirectMotor,
+  LogicalJoint,
+};
+
+// A named coupling of two motors and two logical joints, resolved once at
+// startup. The two name arrays keep the binding's own order, not the order the
+// names happen to occupy in the model or in the active layout; geometry rows
+// follow the actuator order and columns follow the logical-joint order.
+struct ParallelBindingConfig {
+  std::string name;
+  std::array<std::string, 2> actuator_names;
+  std::array<std::string, 2> logical_joint_names;
+  // Indices into RuntimeConfig::joint_names, in binding order, of the active
+  // coordinates the policy sees.
+  std::array<std::size_t, 2> active_slots{};
+  ParallelControlSpace control_space{ParallelControlSpace::LogicalJoint};
+  kinematics::TwoRodAnkleGeometry geometry;
+  kinematics::AxisPair seed{};
+  kinematics::AxisPair actuator_min{};
+  kinematics::AxisPair actuator_max{};
+  kinematics::AxisPair actuator_velocity_limit{};
+  kinematics::AxisPair actuator_torque_limit{};
+  // Model logical-joint torque limits in binding order. A converted
+  // motor-space command is scaled to these after the Jacobian transform.
+  kinematics::AxisPair logical_torque_limit{};
+  protocol::TimeUs max_feedback_skew_us{0};
 };
 
 struct TimeoutConfig {
@@ -186,6 +205,18 @@ struct SimulationJointMapping {
   std::string actuator;
 };
 
+// One binding's native engine channels, resolved against the explicit engine
+// mapping at startup. Slots index the fixed-capacity native samples the
+// adapter installs; an absent optional side is a channel the adapter does not
+// supply and must not be fabricated. Torque is declared in one native
+// coordinate so a command is converted at most once at this boundary.
+struct SimulationBindingLayout {
+  std::optional<std::array<std::size_t, 2>> actuator_feedback_slots;
+  std::optional<std::array<std::size_t, 2>> logical_feedback_slots;
+  ParallelControlSpace torque_space{ParallelControlSpace::LogicalJoint};
+  std::array<std::size_t, 2> torque_slots{};
+};
+
 struct SimulationConfig {
   std::filesystem::path socket_directory;
   std::string engine;
@@ -201,8 +232,12 @@ struct SimulationConfig {
   std::array<double, 3> initial_base_position{};
   std::array<double, 4> initial_base_quaternion{};  // wxyz, unit quaternion
   JointArray initial_joint_position{};
-  // Aligned explicitly by SDK joint name, never by JSON member order.
+  // Aligned explicitly with the model's logical order, never by JSON member
+  // order. Engine feedback and initial poses remain natively logical even when
+  // the active policy layout exposes motors.
   std::vector<SimulationJointMapping> joint_mapping;
+  // Aligned with RuntimeConfig::parallel_bindings in model declaration order.
+  std::vector<SimulationBindingLayout> parallel_channels;
 };
 
 struct RuntimeConfig {
@@ -212,6 +247,10 @@ struct RuntimeConfig {
   char bench_key{'b'};
 
   std::vector<std::string> joint_names;
+  // The model's logical joints in their own declaration order. This is the
+  // display/bench layout and stays independent of `joint_names`, which follows
+  // the selected direct-motor or logical-joint coordinate.
+  std::vector<std::string> logical_joint_names;
   JointArray position_min{};
   JointArray position_max{};
 
@@ -243,6 +282,9 @@ struct RuntimeConfig {
   DdsConfig dds;
   std::optional<HardwareConfig> hardware;
   std::optional<SimulationConfig> simulation;
+  // Resolved parallel bindings in model declaration order. Empty for an
+  // ordinary one-to-one deployment.
+  std::vector<ParallelBindingConfig> parallel_bindings;
   std::string config_id;
   std::string layout_id;
 

@@ -287,6 +287,115 @@ bool WriteApplication(const std::filesystem::path &root, const Json &contract,
   return true;
 }
 
+std::string ParallelRuntimeMeta(const Json &contract, const Json &parallel,
+                                const std::string &boot) {
+  Json metadata;
+  metadata["schema_version"] =
+      irmv::telemetry::kRecordSchemaVersionParallelFeedback;
+  metadata["config_id"] = std::string(64, 'c');
+  metadata["layout_id"] = std::string(64, 'd');
+  metadata["backend"] = "real";
+  metadata["control_hz"] = 500.0;
+  metadata["sample_hz"] = 100;
+  metadata["joint_count"] = 2;
+  metadata["joints"] = parallel["actuators"];
+  metadata["sdk_git_sha"] = contract["sdk_git_sha"];
+  metadata["clock"] = {
+      {"clock", contract["clock"]}, {"boot_id", boot}, {"available", true}};
+  metadata["units"] = contract["units"];
+  metadata["parallel_bindings"] = {{
+      {"name", parallel["binding"]},
+      {"actuators", parallel["actuators"]},
+      {"logical_joints", parallel["logical_joints"]},
+      {"control_space", parallel["control_space"]},
+      {"sources", parallel["sources"]},
+  }};
+  return metadata.dump(1);
+}
+
+bool WriteParallelRuntime(const std::filesystem::path &root,
+                          const Json &contract, const Json &parallel,
+                          const std::string &boot,
+                          std::filesystem::path *directory) {
+  Recorder recorder;
+  std::string error;
+  if (!recorder.Start(MakeRecorderConfig(root),
+                      ParallelRuntimeMeta(contract, parallel, boot), &error)) {
+    std::cerr << "parallel runtime recorder: " << error << '\n';
+    return false;
+  }
+  for (std::uint64_t seq = 1; seq <= 2; ++seq) {
+    RecordSample sample;
+    sample.schema_version =
+        irmv::telemetry::kRecordSchemaVersionParallelFeedback;
+    sample.stamp_us = 1000 + seq * 10000;
+    sample.state_seq = seq;
+    sample.execution_state = ExecutionState::Tracking;
+    sample.output_action = OutputAction::Tracking;
+    sample.healthy = true;
+    sample.command_present = true;
+    sample.feedback_valid = true;
+    sample.output_valid = true;
+    sample.joint_count = 2;
+    sample.q[0] = 0.1 + 0.01 * seq;
+    sample.q[1] = -0.2;
+    sample.joint_valid[0] = true;
+    sample.joint_valid[1] = true;
+    irmv::telemetry::ParallelBindingSample &binding =
+        sample.parallel.bindings[0];
+    binding.actuators[0] = irmv::telemetry::ParallelAxisSample{
+        true,
+        0.21 + 0.01 * seq,
+        true,
+        0.22,
+        true,
+        0.23,
+        irmv::telemetry::ParallelFeedbackSource::RealMeasured};
+    binding.actuators[1] = irmv::telemetry::ParallelAxisSample{
+        true,
+        -0.31,
+        true,
+        -0.32,
+        true,
+        -0.33,
+        irmv::telemetry::ParallelFeedbackSource::RealMeasured};
+    binding.logical_joints[0] = irmv::telemetry::ParallelAxisSample{
+        true,
+        0.41 + 0.01 * seq,
+        true,
+        0.42,
+        true,
+        0.43,
+        irmv::telemetry::ParallelFeedbackSource::SharedSolverDerived};
+    binding.logical_joints[1] = irmv::telemetry::ParallelAxisSample{
+        true,
+        -0.51,
+        false,
+        0.0,
+        true,
+        -0.53,
+        irmv::telemetry::ParallelFeedbackSource::SharedSolverDerived};
+    binding.pair_valid = true;
+    binding.motor_stamps_valid = true;
+    binding.motor_rx_stamp_us = {sample.stamp_us + 1, sample.stamp_us + 2};
+    // The first motor exposes raw rotor diagnostics; the second does not.
+    // An unavailable rotor must stay absent instead of becoming zeros.
+    binding.rotor[0] = irmv::telemetry::ParallelRotorSample{
+        true, 0.61 + 0.01 * seq, 0.62, 0.63, sample.stamp_us + 3,
+    };
+    sample.parallel.count = 1;
+    if (!recorder.TryRecord(sample)) {
+      std::cerr << "parallel runtime recorder refused a sample\n";
+      return false;
+    }
+  }
+  if (!recorder.Stop()) {
+    return false;
+  }
+  *directory = recorder.run_directory();
+  return true;
+}
+
 Json Call(RecordQuery *query, Json request) {
   if (!request.contains("request_id")) {
     request["request_id"] = "req";
@@ -381,6 +490,11 @@ int main(int argc, char **argv) {
   const Json fixture = ReadFixture(fixture_path);
   const Json &runtime_contract = fixture["runtime"];
   const Json &application_contract = fixture["application"];
+  const std::string parallel_fixture_path =
+      (std::filesystem::path(fixture_path).parent_path() /
+       "parallel_live_query_fixture.json")
+          .string();
+  const Json parallel_fixture = ReadFixture(parallel_fixture_path.c_str());
   const std::vector<std::string> joints =
       runtime_contract["joints"].get<std::vector<std::string>>();
 
@@ -400,6 +514,9 @@ int main(int argc, char **argv) {
                          &application_a));
   CHECK(WriteApplication(root, application_contract, false, 43, 6000,
                          &application_b));
+  std::filesystem::path parallel_run;
+  CHECK(WriteParallelRuntime(root, runtime_contract, parallel_fixture,
+                             runtime_contract["boot_id"], &parallel_run));
 
   // A run of another schema is listed as unreadable, never reinterpreted.
   const std::filesystem::path old_run = root / "run_schema3";
@@ -432,6 +549,7 @@ int main(int argc, char **argv) {
   CHECK(!RunIdByName(catalog, runtime_a.filename().string()).empty());
   CHECK(!RunIdByName(catalog, runtime_b.filename().string()).empty());
   CHECK(!RunIdByName(catalog, application_a.filename().string()).empty());
+  CHECK(!RunIdByName(catalog, parallel_run.filename().string()).empty());
   const Json *old_entry = FindRun(catalog, "run_schema3");
   CHECK(old_entry != nullptr);
   CHECK((*old_entry)["readable"] == false);
@@ -470,6 +588,109 @@ int main(int argc, char **argv) {
     CHECK(FindSignal(described_b["context"],
                      "runtime/" + EscapeJoint(joint) + "/q") != nullptr);
   }
+
+  // A version-5 run is discovered and described like any run, with the
+  // binding declaration and the same three units on every axis.
+  const std::string parallel_id =
+      RunIdByName(catalog, parallel_run.filename().string());
+  Json described_parallel =
+      Call(&query, {{"op", "describe"}, {"run_id", parallel_id}});
+  CHECK(described_parallel["ok"] == true);
+  const Json &parallel_context = described_parallel["context"];
+  CHECK(parallel_context["schema_version"] == 5);
+  CHECK(parallel_context["parallel_bindings"].size() == 1);
+  CHECK(parallel_context["parallel_bindings"][0]["name"] ==
+        parallel_fixture["binding"]);
+  CHECK(parallel_context["parallel_bindings"][0]["control_space"] ==
+        parallel_fixture["control_space"]);
+  CHECK(parallel_context["parallel_bindings"][0]["sources"]["actuators"][0] ==
+        parallel_fixture["sources"]["actuators"][0]);
+  const std::string binding = parallel_fixture["binding"];
+  const auto signal_id = [&binding, &parallel_fixture](const char *side,
+                                                       std::size_t axis,
+                                                       const char *field) {
+    const std::string axis_name =
+        parallel_fixture[std::string(side) + "s"][axis];
+    return "parallel/" + EscapeJoint(binding) + "/" + side + "/" +
+           EscapeJoint(axis_name) + "/" + field;
+  };
+  const std::string actuator_position = signal_id("actuator", 0, "position");
+  const std::string logical_position =
+      signal_id("logical_joint", 0, "position");
+  const std::string logical_velocity =
+      signal_id("logical_joint", 1, "velocity");
+  const std::string logical_torque =
+      signal_id("logical_joint", 0, "feedback_torque");
+  const auto rotor_id = [&binding, &parallel_fixture](std::size_t axis,
+                                                      const char *field) {
+    return "parallel/" + EscapeJoint(binding) + "/rotor/" +
+           EscapeJoint(parallel_fixture["actuators"][axis].get<std::string>()) +
+           "/" + field;
+  };
+  const std::string rotor_position = rotor_id(0, "position_rad");
+  const std::string missing_rotor_current = rotor_id(1, "current_a");
+  const Json *motor_signal = FindSignal(parallel_context, actuator_position);
+  const Json *logical_signal = FindSignal(parallel_context, logical_position);
+  const Json *torque_signal = FindSignal(parallel_context, logical_torque);
+  CHECK(motor_signal != nullptr);
+  CHECK(logical_signal != nullptr);
+  CHECK(torque_signal != nullptr);
+  CHECK((*motor_signal)["unit"] ==
+        parallel_fixture["fields"]["position"]["unit"]);
+  CHECK((*logical_signal)["unit"] ==
+        parallel_fixture["fields"]["position"]["unit"]);
+  CHECK((*torque_signal)["unit"] ==
+        parallel_fixture["fields"]["feedback_torque"]["unit"]);
+  CHECK((*motor_signal)["binding_control_space"] ==
+        parallel_fixture["control_space"]);
+  CHECK((*logical_signal)["feedback_source"] ==
+        parallel_fixture["sources"]["logical_joints"][0]);
+  const Json *rotor_signal = FindSignal(parallel_context, rotor_position);
+  CHECK(rotor_signal != nullptr);
+  CHECK((*rotor_signal)["detail"] == "rotor");
+  CHECK((*rotor_signal)["side"] == "actuator");
+  CHECK((*rotor_signal)["axis_index"] == 0);
+  CHECK((*rotor_signal)["unit"] == "rad");
+  CHECK((*rotor_signal)["validity"] == "parallel_rotor_available");
+  CHECK((*rotor_signal)["feedback_source"] == "real_measured");
+  CHECK(FindSignal(parallel_context, rotor_id(0, "velocity_rad_s")) != nullptr);
+  CHECK(FindSignal(parallel_context, rotor_id(0, "current_a")) != nullptr);
+  CHECK(FindSignal(parallel_context, missing_rotor_current) != nullptr);
+  // Rotor details are not among the four symmetric axis signals.
+  for (const char *field : {"position", "velocity", "feedback_torque"}) {
+    CHECK(FindSignal(parallel_context, signal_id("actuator", 0, field)) !=
+          nullptr);
+  }
+  // The old version-4 run still exposes its ordinary joint signals unchanged.
+  CHECK(FindSignal(described["context"],
+                   "runtime/" + EscapeJoint(joints.front()) + "/q") != nullptr);
+
+  Json parallel_range = Call(
+      &query, {{"op", "range"},
+               {"run_id", parallel_id},
+               {"signal_ids", Json::array({actuator_position, logical_position,
+                                           logical_velocity, rotor_position,
+                                           missing_rotor_current})},
+               {"pixel_width", 100}});
+  CHECK(parallel_range["ok"] == true);
+  CHECK(parallel_range["series"].size() == 5);
+  const Json &motor_points = parallel_range["series"][0]["points"];
+  CHECK(!motor_points.empty());
+  CHECK(motor_points[0]["v"].get<double>() > 0.21);
+  CHECK(motor_points[0]["v"].get<double>() < 0.23);
+  CHECK(motor_points[0]["valid"] == true);
+  bool saw_invalid_velocity = false;
+  for (const Json &point : parallel_range["series"][2]["points"]) {
+    saw_invalid_velocity = saw_invalid_velocity || point["valid"] == false;
+  }
+  CHECK(saw_invalid_velocity);
+  const Json &rotor_points = parallel_range["series"][3]["points"];
+  CHECK(!rotor_points.empty());
+  CHECK(rotor_points[0]["v"].get<double>() > 0.61);
+  CHECK(rotor_points[0]["v"].get<double>() < 0.65);
+  CHECK(rotor_points[0]["valid"] == true);
+  // Motor B has no rotor diagnostics: no synthetic zero points are published.
+  CHECK(parallel_range["series"][4]["points"].empty());
 
   Json described_app =
       Call(&query, {{"op", "describe"}, {"run_id", application_a_id}});

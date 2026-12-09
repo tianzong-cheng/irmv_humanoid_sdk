@@ -22,6 +22,9 @@ class Bootstrap:
     physics_dt_us: int
     control_dt_us: int
     engine_config: dict
+    # Effective SDK policy layout reported by C++ normalization. Kept separate
+    # from the engine config so engine provenance is not an SDK name space.
+    sdk_layout: dict | None = None
     startup_timeout_us: int = 120000000
     phase_timeout_us: int = 30000000
     max_duration_us: int = 3600000000

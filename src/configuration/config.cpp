@@ -89,12 +89,13 @@ void RejectUnknown(const Json &object, const std::string &path,
 SimulationConfig ReadSimulation(const Json &object,
                                 const RuntimeConfig &config) {
   const std::string path = "simulation";
-  RejectUnknown(object, path,
-                {"socket_directory", "engine", "engine_sha256", "model_path",
-                 "asset_sha256", "physics_dt_us", "host_startup_timeout_us",
-                 "host_phase_timeout_us", "base_body", "imu_site", "weld_name",
-                 "initial_base_position", "initial_base_quaternion",
-                 "initial_joint_position", "joint_mapping"});
+  RejectUnknown(
+      object, path,
+      {"socket_directory", "engine", "engine_sha256", "model_path",
+       "asset_sha256", "physics_dt_us", "host_startup_timeout_us",
+       "host_phase_timeout_us", "base_body", "imu_site", "weld_name",
+       "initial_base_position", "initial_base_quaternion",
+       "initial_joint_position", "joint_mapping", "parallel_channels"});
   SimulationConfig sim;
   const auto text = [&](const char *key) {
     auto value = StringMember(object, key, path);
@@ -155,15 +156,37 @@ SimulationConfig ReadSimulation(const Json &object,
   for (const double v : sim.initial_base_quaternion) norm += v * v;
   if (!std::isfinite(norm) || std::abs(norm - 1.0) > 1e-6)
     Fail(path + ".initial_base_quaternion", "must be a unit wxyz quaternion");
+  // The engine and its initial stance are natively logical even when the
+  // active policy layout exposes motors. Active names only select policy
+  // coordinates; they never rename the engine mapping.
+  const std::vector<std::string> &logical_names =
+      config.logical_joint_names.empty() ? config.joint_names
+                                         : config.logical_joint_names;
+  std::unordered_map<std::string, std::size_t> logical_slots;
+  for (std::size_t n = 0; n < logical_names.size(); ++n) {
+    logical_slots.emplace(logical_names[n], n);
+  }
+  std::vector<std::pair<double, double>> logical_bounds(logical_names.size());
+  for (std::size_t n = 0; n < logical_names.size(); ++n) {
+    logical_bounds[n] = {config.position_min[n], config.position_max[n]};
+  }
+  for (const ParallelBindingConfig &binding : config.parallel_bindings) {
+    for (std::size_t side = 0; side < 2; ++side) {
+      const auto slot = logical_slots.find(binding.logical_joint_names[side]);
+      if (slot == logical_slots.end()) continue;
+      logical_bounds[slot->second] = {binding.geometry.minimum[side],
+                                      binding.geometry.maximum[side]};
+    }
+  }
   ReadJointMap(Member(object, "initial_joint_position", path),
-               path + ".initial_joint_position", config.joint_names,
+               path + ".initial_joint_position", logical_names,
                JointValueRule::Finite, sim.initial_joint_position);
   const auto &mapping = ObjectMember(object, "joint_mapping", path);
   detail::RejectUnknownJointKeys(mapping, path + ".joint_mapping",
-                                 config.joint_names);
+                                 logical_names);
   std::unordered_set<std::string> joints, actuators;
-  for (std::size_t n = 0; n < config.joint_count(); ++n) {
-    const auto &name = config.joint_names[n];
+  for (std::size_t n = 0; n < logical_names.size(); ++n) {
+    const auto &name = logical_names[n];
     const auto field = path + ".joint_mapping." + name;
     const auto &entry = ObjectMember(mapping, name, path + ".joint_mapping");
     RejectUnknown(entry, field, {"joint", "actuator"});
@@ -178,20 +201,125 @@ SimulationConfig ReadSimulation(const Json &object,
     if (!actuators.insert(parsed.actuator).second)
       Fail(field + ".actuator", "must be unique");
     sim.joint_mapping.push_back(std::move(parsed));
-    if (sim.initial_joint_position[n] < config.position_min[n] ||
-        sim.initial_joint_position[n] > config.position_max[n])
+    if (sim.initial_joint_position[n] < logical_bounds[n].first ||
+        sim.initial_joint_position[n] > logical_bounds[n].second)
       Fail(path + ".initial_joint_position." + name, "is outside joint limits");
+  }
+
+  if (config.parallel_bindings.empty()) {
+    if (object.contains("parallel_channels")) {
+      Fail(path + ".parallel_channels", "requires model parallel bindings");
+    }
+    return sim;
+  }
+  if (!object.contains("parallel_channels")) {
+    Fail(path + ".parallel_channels",
+         "is required when the model declares parallel bindings");
+  }
+  const auto &channels = ObjectMember(object, "parallel_channels", path);
+  if (channels.size() != config.parallel_bindings.size()) {
+    Fail(path + ".parallel_channels",
+         "must name exactly the model's parallel bindings");
+  }
+  sim.parallel_channels.reserve(config.parallel_bindings.size());
+  for (const ParallelBindingConfig &binding : config.parallel_bindings) {
+    const auto field = path + ".parallel_channels." + binding.name;
+    const auto entry = channels.find(binding.name);
+    if (entry == channels.end()) {
+      Fail(field, "is required for the declared binding");
+    }
+    RejectUnknown(*entry, field, {"feedback", "torque"});
+    const auto &feedback = Member(*entry, "feedback", field);
+    if (!feedback.is_array() || feedback.empty() || feedback.size() > 2) {
+      Fail(field + ".feedback", "must declare one or both native channels");
+    }
+    SimulationBindingLayout layout;
+    bool have_logical = false, have_actuator = false;
+    for (std::size_t index = 0; index < feedback.size(); ++index) {
+      if (!feedback[index].is_string()) {
+        Fail(field + ".feedback[" + std::to_string(index) + "]",
+             "must equal logical_joint or actuator");
+      }
+      const auto &space = feedback[index].get_ref<const std::string &>();
+      if (space == "logical_joint") {
+        if (have_logical) Fail(field + ".feedback", "duplicates logical_joint");
+        have_logical = true;
+      } else if (space == "actuator") {
+        if (have_actuator) Fail(field + ".feedback", "duplicates actuator");
+        have_actuator = true;
+      } else {
+        Fail(field + ".feedback[" + std::to_string(index) + "]",
+             "must equal logical_joint or actuator");
+      }
+    }
+    std::array<std::size_t, 2> logical_slots_out{}, actuator_slots_out{};
+    for (std::size_t side = 0; side < 2; ++side) {
+      const auto logical =
+          logical_slots.find(binding.logical_joint_names[side]);
+      if (logical == logical_slots.end()) {
+        Fail(field, "names a logical joint outside the engine mapping");
+      }
+      // The engine actuator for a binding side is the actuator mapped to that
+      // side's logical joint. The converter names it after the joint; it is
+      // not required to equal the physical motor's model name.
+      logical_slots_out[side] = logical->second;
+      actuator_slots_out[side] = logical->second;
+    }
+    if (have_logical) layout.logical_feedback_slots = logical_slots_out;
+    if (have_actuator) layout.actuator_feedback_slots = actuator_slots_out;
+    const auto &torque = Member(*entry, "torque", field);
+    if (!torque.is_string()) {
+      Fail(field + ".torque", "must equal logical_joint or actuator");
+    }
+    const auto &space = torque.get_ref<const std::string &>();
+    if (space == "logical_joint") {
+      layout.torque_space = ParallelControlSpace::LogicalJoint;
+      layout.torque_slots = logical_slots_out;
+    } else if (space == "actuator") {
+      layout.torque_space = ParallelControlSpace::DirectMotor;
+      layout.torque_slots = actuator_slots_out;
+    } else {
+      Fail(field + ".torque", "must equal logical_joint or actuator");
+    }
+    // A conversion needs current feedback in its destination native space.
+    // Same-space commands still pass through without one, but a declared route
+    // that can never satisfy a nonzero conversion is an impossible startup.
+    if (layout.torque_space != binding.control_space) {
+      if (layout.torque_space == ParallelControlSpace::LogicalJoint &&
+          !have_logical) {
+        Fail(field + ".torque",
+             "requires logical_joint feedback for conversion");
+      }
+      if (layout.torque_space == ParallelControlSpace::DirectMotor &&
+          !have_actuator) {
+        Fail(field + ".torque", "requires actuator feedback for conversion");
+      }
+    }
+    sim.parallel_channels.push_back(layout);
   }
   return sim;
 }
 
 Json CanonicalSimulation(const SimulationConfig &sim,
-                         const std::vector<std::string> &names) {
+                         const std::vector<std::string> &names,
+                         const std::vector<ParallelBindingConfig> &bindings) {
   Json mapping = Json::object();
   for (std::size_t n = 0; n < names.size(); ++n)
     mapping[names[n]] = {{"joint", sim.joint_mapping[n].joint},
                          {"actuator", sim.joint_mapping[n].actuator}};
-  return {
+  Json channels = Json::object();
+  for (std::size_t n = 0; n < sim.parallel_channels.size(); ++n) {
+    const SimulationBindingLayout &layout = sim.parallel_channels[n];
+    Json feedback = Json::array();
+    if (layout.logical_feedback_slots) feedback.push_back("logical_joint");
+    if (layout.actuator_feedback_slots) feedback.push_back("actuator");
+    channels[bindings[n].name] = {
+        {"feedback", std::move(feedback)},
+        {"torque", layout.torque_space == ParallelControlSpace::DirectMotor
+                       ? "actuator"
+                       : "logical_joint"}};
+  }
+  Json canonical = {
       {"socket_directory", sim.socket_directory.string()},
       {"engine", sim.engine},
       {"engine_sha256", sim.engine_sha256},
@@ -206,6 +334,10 @@ Json CanonicalSimulation(const SimulationConfig &sim,
       {"initial_base_quaternion", sim.initial_base_quaternion},
       {"initial_joint_position", JointMap(names, sim.initial_joint_position)},
       {"joint_mapping", mapping}};
+  if (!sim.parallel_channels.empty()) {
+    canonical["parallel_channels"] = std::move(channels);
+  }
+  return canonical;
 }
 
 Json CanonicalConfig(const RuntimeConfig &config) {
@@ -367,9 +499,10 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
                                     "input",
                                     "telemetry",
                                     "dds",
-                                    "ankle_control_space",
+                                    "parallel_control_space",
                                     "joint_position_limits",
-                                    "ankle_feedback_skew_us"};
+                                    "parallel_feedback_skew_us",
+                                    "parallel_control_profiles"};
   for (auto it = document.begin(); it != document.end(); ++it) {
     const auto &key = it.key();
     bool allowed = false;
@@ -390,9 +523,12 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
   }
 
   auto layers = detail::ReadRobotLayers(document, path);
+  // The active profile owns the named maps and sections. Everything below,
+  // including the identity, reads the document the profile produced.
+  const Json &run = layers.run;
   config.backend = layers.backend;
-  if (const auto input = document.find("input");
-      input != document.end() && input->is_object()) {
+  if (const auto input = run.find("input");
+      input != run.end() && input->is_object()) {
     if (const auto bindings = input->find("bindings");
         bindings != input->end() && bindings->is_object()) {
       const auto bench = bindings->find("bench");
@@ -548,8 +684,9 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
 
   if (hardware) {
     hardware->joints = std::move(joint_mappings);
-    hardware->parallel_ankles = std::move(layers.parallel_ankles);
   }
+  config.parallel_bindings = std::move(layers.parallel_bindings);
+  config.logical_joint_names = std::move(layers.logical_joint_names);
 
   const auto imu_member = robot.find("imu");
   if (imu_member != robot.end()) {
@@ -575,7 +712,7 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
   }
   config.hardware = std::move(hardware);
 
-  const Json &runtime = ObjectMember(document, "runtime", "");
+  const Json &runtime = ObjectMember(run, "runtime", "");
   config.control_hz = FiniteMember(runtime, "control_hz", "runtime");
   if (config.control_hz <= 0.0 || config.control_hz > 1'000'000.0) {
     Fail("runtime.control_hz", "must be in (0, 1000000]");
@@ -736,7 +873,7 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
          "must cover the source-state timeout at control_hz");
   }
 
-  const Json &telemetry = ObjectMember(document, "telemetry", "");
+  const Json &telemetry = ObjectMember(run, "telemetry", "");
   config.telemetry.level =
       ParseLogLevel(StringMember(telemetry, "level", "telemetry"));
   config.telemetry.directory =
@@ -813,7 +950,7 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
     }
   }
 
-  const Json &dds = ObjectMember(document, "dds", "");
+  const Json &dds = ObjectMember(run, "dds", "");
   const Json &domain = Member(dds, "domain", "dds");
   config.dds.domain = static_cast<std::uint32_t>(
       IntegerInRange(domain, "dds.domain", 0U, kMaxDdsDomain));
@@ -838,15 +975,32 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
   if (config.backend == "real") {
     canonical["bench_key"] = std::string(1, config.bench_key);
   }
-  // The pair skew used to be a model field. It is run-owned now, so it must be
-  // carried into the digest explicitly rather than silently dropping out of
-  // the effective configuration identity.
-  if (config.hardware && !config.hardware->parallel_ankles.empty()) {
-    canonical["ankle_feedback_skew_us"] = document.at("ankle_feedback_skew_us");
+  // The control choice and pair timing are run-owned, so they must be carried
+  // into the digest explicitly rather than silently dropping out of the
+  // effective configuration identity. The maps are rebuilt in binding order,
+  // so a reordered file cannot change the identity of the same machine.
+  if (!config.parallel_bindings.empty()) {
+    Json selection = Json::object();
+    Json skews = Json::object();
+    for (const ParallelBindingConfig &binding : config.parallel_bindings) {
+      selection[binding.name] =
+          binding.control_space == ParallelControlSpace::DirectMotor
+              ? "direct_motor"
+              : "logical_joint";
+      skews[binding.name] = binding.max_feedback_skew_us;
+    }
+    canonical["parallel_control_space"] = std::move(selection);
+    // Receive-skew limits are a Real timing property. A Sim binding run still
+    // carries its selection and channel layout into the identity.
+    if (config.backend == "real")
+      canonical["parallel_feedback_skew_us"] = std::move(skews);
   }
   if (config.simulation)
-    canonical["simulation"] =
-        CanonicalSimulation(*config.simulation, config.joint_names);
+    canonical["simulation"] = CanonicalSimulation(
+        *config.simulation,
+        config.logical_joint_names.empty() ? config.joint_names
+                                           : config.logical_joint_names,
+        config.parallel_bindings);
   config.config_id = Sha256(canonical.dump());
   config.layout_id = Sha256(Json(config.joint_names).dump());
   return config;

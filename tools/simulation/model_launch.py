@@ -19,7 +19,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from prepare_simulation_asset import prepare_asset
+from prepare_simulation_asset import _profile_policy_paths, prepare_asset
 
 from .layers import resolve
 
@@ -108,26 +108,114 @@ def metadata_interpreter():
     )
 
 
-def _resolve_policy(layers):
-    application = layers.run.get("application")
-    policy_config = application.get("policy") if isinstance(application, dict) else None
+def _policy_config(document):
+    application = document.get("application")
+    return application.get("policy") if isinstance(application, dict) else None
+
+
+def _policy_reference(run_path, policy_config):
     policy_ref = (
         policy_config.get("model_path") if isinstance(policy_config, dict) else None
     )
     if not isinstance(policy_ref, str) or not policy_ref:
-        raise ValueError(
-            f"Sim launch requires application.policy.model_path: {layers.run_path}"
-        )
+        return None
     # The C++ loader resolves a relative policy path against the run document.
     # A private snapshot is stored elsewhere, so pin that same meaning
     # absolutely before the snapshot's run layer names it.
     policy = Path(policy_ref)
     if not policy.is_absolute():
-        policy = layers.run_path.parent / policy
-    policy = policy.resolve()
+        policy = run_path.parent / policy
+    return policy.resolve()
+
+
+def _resolve_policy_config(run_path, policy_config):
+    policy = _policy_reference(run_path, policy_config)
+    if policy is None:
+        raise ValueError(
+            f"Sim launch requires application.policy.model_path: {run_path}"
+        )
     if not policy.is_file():
         raise ValueError(f"policy does not exist: {policy}")
     return policy
+
+
+def _selected_profile(layers):
+    """The profile the C++ loader would apply, matching its exact-selection rule.
+
+    The all-logical base layout consults no profile; any other selection must
+    name one exact profile or the loader rejects the run.
+    """
+    selection = layers.run.get("parallel_control_space")
+    if not isinstance(selection, dict) or not selection:
+        return None
+    if all(value == "logical_joint" for value in selection.values()):
+        return None
+    # A run without the optional profiles array is valid: the C++ loader
+    # returns the base document unchanged before it looks for a match.
+    if "parallel_control_profiles" not in layers.run:
+        return None
+    profiles = layers.run.get("parallel_control_profiles")
+    if isinstance(profiles, list):
+        for profile in profiles:
+            if isinstance(profile, dict) and profile.get("selection") == selection:
+                return profile
+    raise ValueError(
+        "parallel_control_profiles: no profile declares an exact match for "
+        "parallel_control_space"
+    )
+
+
+def _effective_policy_config(layers):
+    profile = _selected_profile(layers)
+    if profile is not None:
+        overrides = profile.get("overrides")
+        application = (
+            overrides.get("application") if isinstance(overrides, dict) else None
+        )
+        # A profile replaces the whole policy section when it names it; an
+        # omitted section keeps the base policy.
+        if isinstance(application, dict) and "policy" in application:
+            return application.get("policy")
+    return _policy_config(layers.run)
+
+
+def _resolve_policy(layers):
+    return _resolve_policy_config(layers.run_path, _policy_config(layers.run))
+
+
+def _effective_policy(layers):
+    return _resolve_policy_config(layers.run_path, _effective_policy_config(layers))
+
+
+def _rebase_profile_policy_paths(run, run_path):
+    """Make every provisioned profile policy path mean the original run file.
+
+    The private snapshot stores its run document in a new directory. C++ resolves
+    an unchanged relative profile path against that new directory, so rebase
+    each exact profile policy path before writing the snapshot.
+    """
+    profiles = run.get("parallel_control_profiles")
+    if not isinstance(profiles, list):
+        return
+    for profile in profiles:
+        if not isinstance(profile, dict):
+            continue
+        overrides = profile.get("overrides")
+        if not isinstance(overrides, dict):
+            continue
+        application = overrides.get("application")
+        if not isinstance(application, dict):
+            continue
+        policy = application.get("policy")
+        if not isinstance(policy, dict):
+            continue
+        value = policy.get("model_path")
+        if not isinstance(value, str) or not value:
+            continue
+        path = Path(value)
+        if not path.is_absolute():
+            path = run_path.parent / path
+        policy["model_path"] = str(path.resolve())
 
 
 @dataclass(frozen=True)
@@ -138,6 +226,30 @@ class LaunchSnapshot:
     urdf: Path
     imu_link: str
     asset: dict | None
+
+
+def require_socket_parallel_channels(simulation):
+    """The shipped socket adapter supplies logical feedback and torque only.
+
+    An explicit prepared simulation may not be rewritten to look compatible.
+    Reject an unsupported declaration before staging or normalization; a
+    future in-process adapter remains outside this launch path.
+    """
+    channels = simulation.get("parallel_channels")
+    if channels is None:
+        return
+    if not isinstance(channels, dict):
+        raise ValueError("simulation parallel_channels must be an object")
+    for name, entry in channels.items():
+        if not isinstance(entry, dict):
+            raise ValueError("simulation parallel_channels entry must be an object")
+        if entry.get("feedback") != ["logical_joint"] or entry.get("torque") != (
+            "logical_joint"
+        ):
+            raise ValueError(
+                f"simulation socket adapter supplies logical feedback and torque "
+                f"only: {name}"
+            )
 
 
 def prepare_snapshot(config, metadata_python=None, converter=prepare_asset):
@@ -152,11 +264,20 @@ def prepare_snapshot(config, metadata_python=None, converter=prepare_asset):
         return None
     if layers.backend != "sim":
         raise ValueError("a model-declared URDF is only converted for the Sim backend")
+    prepared = "model_path" in layers.simulation
+    if prepared:
+        # Validate an explicit prepared declaration before creating any staged
+        # run. It must never be silently replaced by inferred channels.
+        require_socket_parallel_channels(layers.simulation)
+    converted = not prepared
     directory = Path(tempfile.mkdtemp(prefix="irmv-sim-", dir="/tmp"))
     urdf, imu_link = description
-    policy = _resolve_policy(layers)
+    # A prepared asset only needs the policy the selected profile will load; a
+    # conversion must attest the logical base policy in its manifest.
+    policy = _effective_policy(layers) if prepared else _resolve_policy(layers)
+    base_policy = _policy_reference(layers.run_path, _policy_config(layers.run))
     bundle = None
-    if "model_path" in layers.simulation:
+    if prepared:
         # The launcher independently verifies the bound MJCF and engine.
         simulation = _document(layers.simulation_path)
         simulation["model_path"] = str(layers.simulation_model_path())
@@ -164,6 +285,14 @@ def prepare_snapshot(config, metadata_python=None, converter=prepare_asset):
     else:
         if metadata_python is None:
             metadata_python = metadata_interpreter()
+        options = {}
+        if converter is prepare_asset:
+            # Bind exact policy bytes of every provisioned selection that uses
+            # this shared asset, not only the payload that happened to prepare
+            # it. Non-default converters keep their existing call contract.
+            options["policy_sources"] = _profile_policy_paths(
+                layers.run, layers.run_path
+            )
         bundle = converter(
             urdf,
             policy,
@@ -172,6 +301,7 @@ def prepare_snapshot(config, metadata_python=None, converter=prepare_asset):
             metadata_python,
             reference_model=layers.model_path,
             imu_link=imu_link,
+            **options,
         )
         source = bundle["source"]
         simulation = dict(
@@ -195,16 +325,29 @@ def prepare_snapshot(config, metadata_python=None, converter=prepare_asset):
             if key in layers.simulation:
                 simulation[key] = layers.simulation[key]
     model = _document(layers.model_path)
+    bindings = model.get("parallel_bindings")
+    if converted and isinstance(bindings, list) and bindings:
+        # Only a converter-created asset gets inferred socket capabilities. An
+        # already-prepared document keeps exactly what its author declared.
+        simulation["parallel_channels"] = {
+            binding["name"]: {
+                "feedback": ["logical_joint"],
+                "torque": "logical_joint",
+            }
+            for binding in bindings
+        }
+    require_socket_parallel_channels(simulation)
     model["urdf_path"] = str(urdf)
     instance = _document(layers.instance_path)
     instance["robot_model"] = "model.json"
     instance["simulation"] = "simulation.json"
     run = _document(layers.run_path)
+    _rebase_profile_policy_paths(run, layers.run_path)
     run["robot_instance"] = "instance.json"
     application = run.get("application")
     policy_config = application.get("policy") if isinstance(application, dict) else None
-    if isinstance(policy_config, dict):
-        policy_config["model_path"] = str(policy)
+    if isinstance(policy_config, dict) and base_policy is not None:
+        policy_config["model_path"] = str(base_policy)
     (directory / "model.json").write_text(snapshot_json(model), encoding="utf-8")
     (directory / "instance.json").write_text(snapshot_json(instance), encoding="utf-8")
     (directory / "simulation.json").write_text(

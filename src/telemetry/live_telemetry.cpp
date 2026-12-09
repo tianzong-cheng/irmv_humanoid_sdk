@@ -356,6 +356,63 @@ std::string EncodeLiveSample(const RecordSample &sample) {
     valid.push_back(sample.joint_valid[index]);
   }
   payload["joint_valid"] = std::move(valid);
+  // Both sides of every binding, in the order the run's metadata declares them.
+  // The binding name is not repeated per sample; the metadata carries the order
+  // and names, so the live tail maps an index to the same identity committed
+  // history uses. An unusable field is a validity flag with no value, never a
+  // fabricated zero. Raw rotor diagnostics live in their own array and are
+  // emitted only where the backend exposed one.
+  const std::uint32_t binding_count =
+      std::min<std::uint32_t>(sample.parallel.count, kMaxParallelBindings);
+  Json parallel = Json::array();
+  for (std::uint32_t binding = 0; binding < binding_count; ++binding) {
+    const ParallelBindingSample &group = sample.parallel.bindings[binding];
+    Json entry;
+    entry["binding_index"] = binding;
+    entry["pair_valid"] = group.pair_valid;
+    entry["motor_stamps_valid"] = group.motor_stamps_valid;
+    entry["motor_skew_us"] = std::to_string(group.motor_skew_us);
+    Json stamps = Json::array();
+    for (const protocol::TimeUs stamp : group.motor_rx_stamp_us) {
+      stamps.push_back(std::to_string(stamp));
+    }
+    entry["motor_rx_stamp_us"] = std::move(stamps);
+    const auto encode_axis = [](const ParallelAxisSample &axis) {
+      Json value;
+      value["source"] = ParallelFeedbackSourceName(axis.source);
+      value["position_valid"] = axis.position_valid;
+      if (axis.position_valid) {
+        value["position"] = EncodeDouble(axis.position);
+      }
+      value["velocity_valid"] = axis.velocity_valid;
+      if (axis.velocity_valid) {
+        value["velocity"] = EncodeDouble(axis.velocity);
+      }
+      value["feedback_torque_valid"] = axis.feedback_torque_valid;
+      if (axis.feedback_torque_valid) {
+        value["feedback_torque"] = EncodeDouble(axis.feedback_torque);
+      }
+      return value;
+    };
+    Json actuators = Json::array();
+    for (const ParallelAxisSample &axis : group.actuators) {
+      actuators.push_back(encode_axis(axis));
+    }
+    Json logical_joints = Json::array();
+    for (const ParallelAxisSample &axis : group.logical_joints) {
+      logical_joints.push_back(encode_axis(axis));
+    }
+    entry["actuators"] = std::move(actuators);
+    entry["logical_joints"] = std::move(logical_joints);
+    // Raw rotor diagnostics are persisted in the v5 extension and carried by
+    // the operator export. They are not part of the bounded per-sample live
+    // envelope, which also carries the bench-pose arrays of a paired Real run;
+    // adding them here would push a maximum-capacity frame past 64 KiB.
+    parallel.push_back(std::move(entry));
+  }
+  if (binding_count != 0) {
+    payload["parallel_feedback"] = std::move(parallel);
+  }
   return payload.dump(-1, ' ', false, Json::error_handler_t::replace);
 }
 

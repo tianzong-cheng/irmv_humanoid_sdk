@@ -158,6 +158,8 @@ class _RunTail:
         self.source = source
         self.metadata = metadata
         self.joints = metadata.get("joints", [])
+        self.parallel_bindings = metadata.get("parallel_bindings", [])
+        self.schema_version = metadata.get("schema_version")
         self.sample_hz = metadata.get("sample_hz", 0)
         self.clock = metadata.get("clock", {})
         self.config_id = metadata.get("config_id", "")
@@ -228,6 +230,16 @@ class LiveStore:
             raise LiveError("the live run path is not a directory")
         metadata = self._metadata_for(resolved)
         kind = "runtime" if "schema_version" in metadata else "application"
+        if kind == "runtime":
+            version = metadata.get("schema_version")
+            if version not in (4, 5):
+                raise LiveError(
+                    f"the live run declares unsupported schema version {version}"
+                )
+            if version == 5:
+                bindings = metadata.get("parallel_bindings")
+                if not isinstance(bindings, list) or not bindings:
+                    raise LiveError("a version-5 live run has no parallel_bindings")
         if source != kind:
             raise LiveError(
                 f"the live source {source} does not match the run metadata {kind}"
@@ -464,11 +476,49 @@ class LiveStore:
     # -- signals ------------------------------------------------------------
 
     @staticmethod
-    def _signal_parts(signal_id: str) -> tuple[str, str, str]:
-        parts = signal_id.split("/", 2)
-        if len(parts) != 3:
-            raise LiveError(f"the signal id is not canonical: {signal_id}")
-        return parts[0], _decode_joint(parts[1]), parts[2]
+    def _signal_parts(
+        signal_id: str,
+    ) -> tuple[str, str, str, str | None, str | None]:
+        """Split a canonical id into its source and value coordinates.
+
+        A runtime/application signal has three segments. A version-5 parallel
+        signal has five: the literal `parallel`, the binding, the side, the
+        axis name and one of the three physical fields. A rotor detail id uses
+        `rotor` in the side segment and is history-only: it is recognized so a
+        subscription never fails, but it has no live points. A parallel id
+        still belongs to the runtime run, so it reports `runtime` as its source
+        and keeps the same run identity and sample key.
+        """
+        parts = signal_id.split("/")
+        if len(parts) == 3:
+            return parts[0], _decode_joint(parts[1]), parts[2], None, None
+        if (
+            len(parts) == 5
+            and parts[0] == "parallel"
+            and parts[2] in {"actuator", "logical_joint"}
+            and parts[4] in {"position", "velocity", "feedback_torque"}
+        ):
+            return (
+                "runtime",
+                _decode_joint(parts[3]),
+                parts[4],
+                _decode_joint(parts[1]),
+                parts[2],
+            )
+        if (
+            len(parts) == 5
+            and parts[0] == "parallel"
+            and parts[2] == "rotor"
+            and parts[4] in {"position_rad", "velocity_rad_s", "current_a"}
+        ):
+            return (
+                "runtime",
+                _decode_joint(parts[3]),
+                parts[4],
+                _decode_joint(parts[1]),
+                "rotor",
+            )
+        raise LiveError(f"the signal id is not canonical: {signal_id}")
 
     @staticmethod
     def _period_us(run: _RunTail) -> int:
@@ -517,11 +567,68 @@ class LiveStore:
         return result
 
     def _points_for_signal(self, run: _RunTail, signal_id: str) -> list[dict]:
-        source, joint, field = self._signal_parts(signal_id)
+        source, joint, field, binding_name, side = self._signal_parts(signal_id)
         if source != run.source:
             return []
         points = []
         ordered = self._ordered_samples(run)
+        if binding_name is not None:
+            # The metadata declares the group order and both ordered axis
+            # pairs; a live payload names only the binding index, so both sides
+            # of one tick are read from the same sample under the same key.
+            binding_index = None
+            binding = None
+            for index, candidate in enumerate(run.parallel_bindings):
+                if (
+                    isinstance(candidate, dict)
+                    and candidate.get("name") == binding_name
+                ):
+                    binding_index = index
+                    binding = candidate
+                    break
+            if binding_index is None or binding is None:
+                return []
+            if side == "rotor":
+                # Raw rotor diagnostics are committed history only; a live
+                # subscription still succeeds and simply has no tail points.
+                return []
+            axes_key = "actuators" if side == "actuator" else "logical_joints"
+            axes = binding.get(axes_key)
+            if not isinstance(axes, list) or joint not in axes:
+                return []
+            axis_index = axes.index(joint)
+            for stamp, payload, segment in ordered:
+                feedback = payload.get("parallel_feedback")
+                if (
+                    not isinstance(feedback, list)
+                    or binding_index >= len(feedback)
+                    or not isinstance(feedback[binding_index], dict)
+                ):
+                    continue
+                group = feedback[binding_index]
+                if group.get("binding_index", binding_index) != binding_index:
+                    # A payload of another binding order is not joined by
+                    # position into this run's declaration.
+                    continue
+                values = group.get(axes_key)
+                if not isinstance(values, list) or axis_index >= len(values):
+                    continue
+                axis = values[axis_index]
+                if not isinstance(axis, dict):
+                    continue
+                valid = bool(axis.get(f"{field}_valid", False))
+                points.append(
+                    {
+                        "t": str(stamp),
+                        "seq": str(payload.get("state_seq", "0")),
+                        "v": axis.get(field) if valid else None,
+                        "valid": valid,
+                        "segment": segment,
+                        "agg": "live",
+                        "source": axis.get("source"),
+                    }
+                )
+            return points
         if source == "application":
             for stamp, payload, segment in ordered:
                 if field not in payload and field not in {
@@ -764,6 +871,8 @@ class LiveStore:
                 "layout_id": run.layout_id,
                 "clock": run.clock,
                 "sample_hz": run.sample_hz,
+                "schema_version": run.schema_version,
+                "parallel_bindings": run.parallel_bindings,
             }
             coverage = {
                 "begin_us": None
@@ -819,6 +928,15 @@ class LiveStore:
         the reply already holds that exact (time, sequence). Committed values
         therefore win even when a tail copy of the same sample is still cached.
         """
+        # A committed reply carries the run it was read from. The live tail is
+        # joined only when both name the same run and sample identity; a reply
+        # for another run is returned untouched rather than cross-joined by
+        # timestamp.
+        context = reply.get("context")
+        if isinstance(context, dict):
+            committed_run = context.get("run_id")
+            if committed_run is not None and str(committed_run) != str(run_id):
+                return reply
         try:
             snapshot = self.Snapshot(run_id, signal_ids, begin_us, end_us, pixel_width)
         except LiveError:

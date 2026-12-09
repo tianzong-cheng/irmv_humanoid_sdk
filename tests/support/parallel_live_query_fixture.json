@@ -1,0 +1,15 @@
+{
+  "binding": "ankle group",
+  "actuators": ["motor left", "motor_right"],
+  "logical_joints": ["ankle/roll", "ankle_pitch"],
+  "control_space": "direct_motor",
+  "sources": {
+    "actuators": ["real_measured", "real_measured"],
+    "logical_joints": ["shared_solver_derived", "shared_solver_derived"]
+  },
+  "fields": {
+    "position": {"unit": "rad", "quantity": "joint_position"},
+    "velocity": {"unit": "rad_s", "quantity": "joint_velocity"},
+    "feedback_torque": {"unit": "Nm", "quantity": "joint_torque"}
+  }
+}

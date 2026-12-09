@@ -121,6 +121,23 @@ JOINT_COLUMNS = (
 # silently promote one to the other if the dtype were inferred.
 JOINT_BOOL_COLUMNS = ("joint_valid",)
 
+# A version-5 paired run keeps its four axis names in the metadata and its
+# values in a per-row extension. The archive carries one named array group per
+# side and field, with a matching validity matrix and the observed source, plus
+# the pair/status facts and the separate raw rotor diagnostics. A v4 run adds
+# none of these arrays.
+PARALLEL_FIELDS = ("position", "velocity", "feedback_torque")
+PARALLEL_SIDES = (
+    ("actuator", "actuators"),
+    ("logical_joint", "logical_joints"),
+)
+
+
+def _parallel_text_width(values) -> int:
+    longest = max((len(str(value)) for value in values), default=0)
+    return max(1, longest)
+
+
 # The session sidecar's columns. A run's session table is one entry per
 # authorization context the runtime adopted, so it is a different length from
 # the sample columns and is carried as its own set of arrays rather than folded
@@ -725,6 +742,153 @@ def to_archive(
                 f"({count}, {joint_count})"
             )
         arrays[column] = matrix
+
+    parallel = summary.get("parallel_bindings")
+    if parallel:
+        bindings = list(parallel)
+        binding_count = len(bindings)
+        binding_names = [binding.get("name", "") for binding in bindings]
+        actuator_names = [
+            list(binding.get("actuators", ["", ""])) for binding in bindings
+        ]
+        logical_names = [
+            list(binding.get("logical_joints", ["", ""])) for binding in bindings
+        ]
+        control_spaces = [binding.get("control_space", "") for binding in bindings]
+        sources = [binding.get("sources", {}) for binding in bindings]
+        arrays["parallel_binding_count"] = np.int64(binding_count)
+        arrays["parallel_binding_names"] = _text_array(
+            binding_names, _parallel_text_width(binding_names)
+        )
+        arrays["parallel_actuator_names"] = np.array(
+            actuator_names, dtype=f"<U{_parallel_text_width(sum(actuator_names, []))}"
+        )
+        arrays["parallel_logical_joint_names"] = np.array(
+            logical_names, dtype=f"<U{_parallel_text_width(sum(logical_names, []))}"
+        )
+        arrays["parallel_control_space"] = _text_array(
+            control_spaces, _parallel_text_width(control_spaces)
+        )
+        arrays["parallel_actuator_sources"] = np.array(
+            [list(entry.get("actuators", ["", ""])) for entry in sources],
+            dtype=f"<U{_parallel_text_width([name for entry in sources for name in entry.get('actuators', [])])}",
+        )
+        arrays["parallel_logical_joint_sources"] = np.array(
+            [list(entry.get("logical_joints", ["", ""])) for entry in sources],
+            dtype=f"<U{_parallel_text_width([name for entry in sources for name in entry.get('logical_joints', [])])}",
+        )
+
+        pair_valid = np.zeros((count, binding_count), dtype=np.bool_)
+        stamps_valid = np.zeros((count, binding_count), dtype=np.bool_)
+        motor_rx = np.zeros((count, binding_count, 2), dtype=np.uint64)
+        skew = np.zeros((count, binding_count), dtype=np.uint64)
+        for row_index, row in enumerate(rows):
+            groups = row.get("parallel_feedback", [])
+            for binding_index in range(binding_count):
+                group = (
+                    groups[binding_index]
+                    if binding_index < len(groups)
+                    and isinstance(groups[binding_index], dict)
+                    else {}
+                )
+                pair_valid[row_index, binding_index] = bool(
+                    group.get("pair_valid", False)
+                )
+                stamps_valid[row_index, binding_index] = bool(
+                    group.get("motor_stamps_valid", False)
+                )
+                stamps = group.get("motor_rx_stamp_us", [0, 0])
+                for axis in range(2):
+                    motor_rx[row_index, binding_index, axis] = np.uint64(
+                        stamps[axis] if axis < len(stamps) else 0
+                    )
+                skew[row_index, binding_index] = np.uint64(
+                    group.get("motor_skew_us", 0)
+                )
+        arrays["parallel_pair_valid"] = pair_valid
+        arrays["parallel_motor_stamps_valid"] = stamps_valid
+        arrays["parallel_motor_rx_stamp_us"] = motor_rx
+        arrays["parallel_motor_skew_us"] = skew
+
+        for side_label, side_key in PARALLEL_SIDES:
+            for field in PARALLEL_FIELDS:
+                column = f"parallel_{side_label}_{field}"
+                values = np.full((count, binding_count, 2), np.nan, dtype=np.float64)
+                validity = np.zeros((count, binding_count, 2), dtype=np.bool_)
+                observed_sources = np.full((count, binding_count, 2), "", dtype="<U32")
+                for row_index, row in enumerate(rows):
+                    groups = row.get("parallel_feedback", [])
+                    for binding_index in range(binding_count):
+                        group = (
+                            groups[binding_index]
+                            if binding_index < len(groups)
+                            and isinstance(groups[binding_index], dict)
+                            else {}
+                        )
+                        axes = group.get(side_key, [])
+                        for axis in range(2):
+                            axis_data = (
+                                axes[axis]
+                                if axis < len(axes) and isinstance(axes[axis], dict)
+                                else {}
+                            )
+                            valid = bool(axis_data.get(f"{field}_valid", False))
+                            validity[row_index, binding_index, axis] = valid
+                            observed_sources[row_index, binding_index, axis] = str(
+                                axis_data.get("source", "")
+                            )
+                            if valid and field in axis_data:
+                                values[row_index, binding_index, axis] = _decode_value(
+                                    axis_data[field], column
+                                )
+                arrays[column] = values
+                arrays[f"{column}_valid"] = validity
+                arrays[f"{column}_source"] = observed_sources
+
+        rotor_available = np.zeros((count, binding_count, 2), dtype=np.bool_)
+        rotor_position = np.full((count, binding_count, 2), np.nan, dtype=np.float64)
+        rotor_velocity = np.full((count, binding_count, 2), np.nan, dtype=np.float64)
+        rotor_current = np.full((count, binding_count, 2), np.nan, dtype=np.float64)
+        rotor_rx = np.zeros((count, binding_count, 2), dtype=np.uint64)
+        for row_index, row in enumerate(rows):
+            groups = row.get("parallel_feedback", [])
+            for binding_index in range(binding_count):
+                group = (
+                    groups[binding_index]
+                    if binding_index < len(groups)
+                    and isinstance(groups[binding_index], dict)
+                    else {}
+                )
+                diagnostics = group.get("rotor", [])
+                for axis in range(2):
+                    diagnostic = (
+                        diagnostics[axis]
+                        if axis < len(diagnostics)
+                        and isinstance(diagnostics[axis], dict)
+                        else {}
+                    )
+                    available = bool(diagnostic.get("available", False))
+                    rotor_available[row_index, binding_index, axis] = available
+                    if not available:
+                        continue
+                    rotor_position[row_index, binding_index, axis] = _decode_value(
+                        diagnostic.get("position_rad", "NaN"), "rotor_position_rad"
+                    )
+                    rotor_velocity[row_index, binding_index, axis] = _decode_value(
+                        diagnostic.get("velocity_rad_s", "NaN"),
+                        "rotor_velocity_rad_s",
+                    )
+                    rotor_current[row_index, binding_index, axis] = _decode_value(
+                        diagnostic.get("current_a", "NaN"), "rotor_current_a"
+                    )
+                    rotor_rx[row_index, binding_index, axis] = np.uint64(
+                        diagnostic.get("rx_stamp_us", 0)
+                    )
+        arrays["parallel_rotor_available"] = rotor_available
+        arrays["parallel_rotor_position_rad"] = rotor_position
+        arrays["parallel_rotor_velocity_rad_s"] = rotor_velocity
+        arrays["parallel_rotor_current_a"] = rotor_current
+        arrays["parallel_rotor_rx_stamp_us"] = rotor_rx
 
     # The run's own units, as the object the metadata declared: a missing table
     # is a failure rather than a quietly absent field, because a consumer that

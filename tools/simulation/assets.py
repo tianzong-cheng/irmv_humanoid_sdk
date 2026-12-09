@@ -122,6 +122,38 @@ def admit_initial_geometry(config, manifest):
         )
 
 
+def admit_engine_mapping(manifest, engine_config):
+    """Compare ordered native engine axes with the prepared mapping attestation.
+
+    Legacy manifests have no mapping field and keep their old behavior. A new
+    shared-model manifest binds the exact order; equal lengths with swapped
+    joint/actuator pairs are not admitted.
+    """
+    expected = manifest.get("engine_mapping")
+    if expected is None:
+        return
+    if not isinstance(expected, list):
+        raise ValueError("prepared engine mapping is malformed")
+    joints = engine_config.get("joint_names")
+    actuators = engine_config.get("actuator_names")
+    if not isinstance(joints, list) or not isinstance(actuators, list):
+        raise ValueError("engine mapping attestation has no normalized names")
+    if len(expected) != len(joints) or len(joints) != len(actuators):
+        raise ValueError("engine mapping attestation length mismatch")
+    actual = []
+    for index, entry in enumerate(expected):
+        if not isinstance(entry, dict):
+            raise ValueError("prepared engine mapping is malformed")
+        joint = entry.get("joint")
+        actuator = entry.get("actuator")
+        if not isinstance(joint, str) or not isinstance(actuator, str):
+            raise ValueError("prepared engine mapping is malformed")
+        if joints[index] != joint or actuators[index] != actuator:
+            raise ValueError("engine mapping attestation order mismatch")
+        actual.append((joint, actuator))
+    return actual
+
+
 def verify_binding(normalized):
     engine_digest, engine = engine_identity()
     if normalized["engine_digest"] != engine_digest:
@@ -140,9 +172,26 @@ def verify_binding(normalized):
         or actual["digest"] != normalized["asset_digest"]
     ):
         raise ValueError("asset closure digest mismatch")
-    if sha256(normalized["policy_path"]) != manifest["policy_sha256"]:
+    admitted = {manifest["policy_sha256"]}
+    admitted.update(manifest.get("policy_sha256_alternates", ()))
+    actual_policy = sha256(normalized["policy_path"])
+    if actual_policy not in admitted:
         raise ValueError("policy digest mismatch")
-    return dict(engine=engine, asset=manifest, policy_sha256=manifest["policy_sha256"])
+    admit_engine_mapping(manifest, normalized.get("engine_config", {}))
+    return dict(
+        engine=engine,
+        asset=manifest,
+        policy_sha256=manifest["policy_sha256"],
+        admitted_policy_sha256=sorted(admitted),
+    )
+
+
+def admit_policy_sha256(manifest, policy_sha256):
+    """Admit the prepared policy and any exact profile policy byte digests."""
+    admitted = {manifest["policy_sha256"]}
+    admitted.update(manifest.get("policy_sha256_alternates", ()))
+    if policy_sha256 not in admitted:
+        raise ValueError("policy digest mismatch")
 
 
 def verify_preparation(simulation, simulation_path):

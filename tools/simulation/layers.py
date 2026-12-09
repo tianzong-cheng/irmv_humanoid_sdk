@@ -36,8 +36,36 @@ class Layers:
         return value if isinstance(value, str) else ""
 
     def joint_names(self) -> tuple[str, ...]:
-        """Model joint order; the SDK filters active slots in this order."""
+        """Native engine logical order, independent of the policy layout."""
         return tuple(joint["name"] for joint in self.model["joints"])
+
+    def parallel_bindings(self) -> list[dict]:
+        value = self.model.get("parallel_bindings")
+        return value if isinstance(value, list) else []
+
+    def active_joint_names(self) -> tuple[str, ...]:
+        """SDK policy layout: binding sides substituted by the selected names.
+
+        Engine evidence and the prepared initial stance stay in `joint_names`.
+        SDK exports, run safety maps and policy contracts use this active order.
+        """
+        selection = self.run.get("parallel_control_space")
+        if not isinstance(selection, dict):
+            selection = {}
+        side = {}
+        for binding in self.parallel_bindings():
+            name = binding.get("name")
+            logical = binding.get("logical_joints")
+            actuators = binding.get("actuators")
+            if not isinstance(logical, list) or not isinstance(actuators, list):
+                continue
+            direct = selection.get(name) == "direct_motor"
+            for index, logical_name in enumerate(logical):
+                if index < len(actuators):
+                    side[logical_name] = actuators[index] if direct else logical_name
+        return tuple(
+            side.get(joint["name"], joint["name"]) for joint in self.model["joints"]
+        )
 
     def joint_position_bounds(self) -> list[dict]:
         """Effective position bounds for a C++-validated Sim run."""

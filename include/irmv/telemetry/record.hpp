@@ -43,7 +43,117 @@ namespace irmv::telemetry {
 // sidecar (`sessions.json`). Version 1 carried only the target and the
 // feedback's identity, so a reader could not see what the machine measured or
 // what it was asked to apply; version 1 runs are refused, never reinterpreted.
+//
+// Version 5 is the same row layout with one length-checked binary extension:
+// the paired observation of every configured parallel binding. It is used only
+// for runs that declare `parallel_bindings`; an ordinary run keeps writing
+// version 4 so an older consumer continues to read every ordinary run. A
+// reader accepts both 4 and 5 but never mixes them within one run - the
+// metadata, the index and every chunk must agree on the version and on the
+// binding layout the extension was written with.
 inline constexpr std::uint32_t kRecordSchemaVersion = 4;
+inline constexpr std::uint32_t kRecordSchemaVersionParallelFeedback = 5;
+
+// The largest paired observation a v5 run can hold: one binding per two
+// configured joints, matching the hardware contract.
+inline constexpr std::size_t kMaxParallelBindings = protocol::kMaxJoints / 2;
+
+// Where one observed coordinate came from. The numeric values are the
+// backend's own source values; telemetry repeats them so a stored row does not
+// depend on a driver header. Unavailable is the absence of a measurement, never
+// a fabricated zero.
+enum class ParallelFeedbackSource : std::uint32_t {
+  Unavailable = 0,
+  RealMeasured = 1,
+  SharedSolverDerived = 2,
+  SimulationEngineFeedback = 3,
+  SimulationEngineSolved = 4,
+};
+
+inline const char *ParallelFeedbackSourceName(
+    ParallelFeedbackSource source) noexcept {
+  switch (source) {
+    case ParallelFeedbackSource::RealMeasured:
+      return "real_measured";
+    case ParallelFeedbackSource::SharedSolverDerived:
+      return "shared_solver_derived";
+    case ParallelFeedbackSource::SimulationEngineFeedback:
+      return "simulation_engine_feedback";
+    case ParallelFeedbackSource::SimulationEngineSolved:
+      return "simulation_engine_solved";
+    default:
+      return "unavailable";
+  }
+}
+
+// One coordinate of one side of a binding. Each field carries its own validity
+// because a position can be usable while velocity or torque is not; a false
+// validity is the absence of a measurement, not a zero.
+struct ParallelAxisSample {
+  bool position_valid{false};
+  double position{0.0};
+  bool velocity_valid{false};
+  double velocity{0.0};
+  bool feedback_torque_valid{false};
+  double feedback_torque{0.0};
+  ParallelFeedbackSource source{ParallelFeedbackSource::Unavailable};
+};
+
+// Real-only raw rotor diagnostics, measured before driver calibration. They
+// are not symmetric axes and are absent when the backend cannot expose them.
+struct ParallelRotorSample {
+  bool available{false};
+  double position_rad{0.0};
+  double velocity_rad_s{0.0};
+  double current_a{0.0};
+  protocol::TimeUs rx_stamp_us{0};
+};
+
+// Both sides of one binding in binding order. The axes share the read's tick
+// identity even when one side is absent; pair status is separate from per-axis
+// validity.
+struct ParallelBindingSample {
+  std::array<ParallelAxisSample, 2> actuators{};
+  std::array<ParallelAxisSample, 2> logical_joints{};
+  bool pair_valid{false};
+  bool motor_stamps_valid{false};
+  std::array<protocol::TimeUs, 2> motor_rx_stamp_us{};
+  protocol::TimeUs motor_skew_us{0};
+  // Raw diagnostics are kept apart from the four symmetric axes.
+  std::array<ParallelRotorSample, 2> rotor{};
+};
+
+// Fixed-capacity observation of every configured binding, in metadata order.
+struct ParallelFeedbackSample {
+  std::uint32_t count{0};
+  std::array<ParallelBindingSample, kMaxParallelBindings> bindings{};
+};
+
+// The bytes one binding's extension occupies in a v5 row. The width is fixed
+// per run so a chunk's payload length validates the extension before a byte is
+// decoded.
+inline constexpr std::size_t kParallelAxisSampleBytes =
+    sizeof(std::uint8_t) + sizeof(double) + sizeof(std::uint8_t) +
+    sizeof(double) + sizeof(std::uint8_t) + sizeof(double) +
+    sizeof(std::uint32_t);
+inline constexpr std::size_t kParallelRotorSampleBytes =
+    sizeof(std::uint8_t) + 3 * sizeof(double) + sizeof(std::uint64_t);
+inline constexpr std::size_t kParallelBindingSampleBytes =
+    4 * kParallelAxisSampleBytes + 2 * sizeof(std::uint8_t) +
+    2 * sizeof(std::uint64_t) + sizeof(std::uint64_t) +
+    2 * kParallelRotorSampleBytes;
+inline constexpr std::size_t kParallelExtensionPerRowBytes =
+    sizeof(std::uint32_t);
+inline constexpr std::uint64_t ParallelExtensionBytes(
+    std::uint32_t rows, std::uint32_t binding_count) noexcept {
+  if (binding_count == 0) {
+    return 0;
+  }
+  return static_cast<std::uint64_t>(rows) *
+         (kParallelExtensionPerRowBytes +
+          static_cast<std::uint64_t>(binding_count) *
+              kParallelBindingSampleBytes);
+}
 
 // A SHA-256 digest rendered as 64 lower-case hex digits, plus a terminator. A
 // session event carries one as fixed storage so the control thread can push it
@@ -129,6 +239,13 @@ struct RecordSample {
   // only while `output_valid` holds.
   std::array<double, protocol::kMaxJoints> output_torque{};
 
+  // Both observation sides of every configured parallel binding, in metadata
+  // order. Empty for an ordinary one-to-one run. The snapshot is copied from
+  // the backend at the sampling boundary, so the control thread never
+  // allocates or locks for it; a v5 run stores it as one length-checked
+  // extension per row.
+  ParallelFeedbackSample parallel{};
+
   // ---- live-only bench status ---------------------------------------------
   //
   // These fields travel with the sample to the live telemetry socket and are
@@ -178,6 +295,7 @@ struct RecordSample {
            measured_tau_est == other.measured_tau_est &&
            joint_valid == other.joint_valid &&
            output_torque == other.output_torque &&
+           SameParallel(other.parallel) &&
            host_stamp_us == other.host_stamp_us &&
            bench_latched == other.bench_latched &&
            bench_ready == other.bench_ready && bench_key == other.bench_key &&
@@ -190,6 +308,58 @@ struct RecordSample {
   }
 
  private:
+  bool SameParallel(const ParallelFeedbackSample &other) const {
+    if (parallel.count != other.count) {
+      return false;
+    }
+    for (std::uint32_t index = 0; index < parallel.count; ++index) {
+      const ParallelBindingSample &left = parallel.bindings[index];
+      const ParallelBindingSample &right = other.bindings[index];
+      if (left.pair_valid != right.pair_valid ||
+          left.motor_stamps_valid != right.motor_stamps_valid ||
+          left.motor_rx_stamp_us != right.motor_rx_stamp_us ||
+          left.motor_skew_us != right.motor_skew_us) {
+        return false;
+      }
+      for (std::size_t axis = 0; axis < 2; ++axis) {
+        const ParallelAxisSample &left_motor = left.actuators[axis];
+        const ParallelAxisSample &right_motor = right.actuators[axis];
+        if (left_motor.position_valid != right_motor.position_valid ||
+            left_motor.position != right_motor.position ||
+            left_motor.velocity_valid != right_motor.velocity_valid ||
+            left_motor.velocity != right_motor.velocity ||
+            left_motor.feedback_torque_valid !=
+                right_motor.feedback_torque_valid ||
+            left_motor.feedback_torque != right_motor.feedback_torque ||
+            left_motor.source != right_motor.source) {
+          return false;
+        }
+        const ParallelAxisSample &left_logical = left.logical_joints[axis];
+        const ParallelAxisSample &right_logical = right.logical_joints[axis];
+        if (left_logical.position_valid != right_logical.position_valid ||
+            left_logical.position != right_logical.position ||
+            left_logical.velocity_valid != right_logical.velocity_valid ||
+            left_logical.velocity != right_logical.velocity ||
+            left_logical.feedback_torque_valid !=
+                right_logical.feedback_torque_valid ||
+            left_logical.feedback_torque != right_logical.feedback_torque ||
+            left_logical.source != right_logical.source) {
+          return false;
+        }
+        const ParallelRotorSample &left_rotor = left.rotor[axis];
+        const ParallelRotorSample &right_rotor = right.rotor[axis];
+        if (left_rotor.available != right_rotor.available ||
+            left_rotor.position_rad != right_rotor.position_rad ||
+            left_rotor.velocity_rad_s != right_rotor.velocity_rad_s ||
+            left_rotor.current_a != right_rotor.current_a ||
+            left_rotor.rx_stamp_us != right_rotor.rx_stamp_us) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   bool SameBenchPoseNames(const RecordSample &other) const {
     for (std::size_t index = 0; index < protocol::kMaxJoints; ++index) {
       if (bench_pose_joints[index].View() !=
@@ -321,11 +491,13 @@ inline constexpr std::size_t kChunkFixedRowBytes =
 // `rows * joint_count` values, and the row-major validity block of one byte per
 // value. A header that declares another length cannot describe those rows, and
 // the reader refuses it rather than reading past it.
-inline constexpr std::uint64_t ChunkPayloadBytes(std::uint32_t rows,
-                                                 std::uint32_t joint_count) {
+inline constexpr std::uint64_t ChunkPayloadBytes(
+    std::uint32_t rows, std::uint32_t joint_count,
+    std::uint32_t parallel_binding_count = 0) {
   const std::uint64_t values = static_cast<std::uint64_t>(rows) * joint_count;
   return static_cast<std::uint64_t>(rows) * kChunkFixedRowBytes +
-         9 * values * sizeof(double) + values * sizeof(std::uint8_t);
+         9 * values * sizeof(double) + values * sizeof(std::uint8_t) +
+         ParallelExtensionBytes(rows, parallel_binding_count);
 }
 
 // The CRC-32 of the buffer (the IEEE 802.3 polynomial, reflected). A chunk

@@ -19,7 +19,10 @@ from irmv_console import application_line, notice, shutdown_result
 from simulation.assets import verify_binding, verify_preparation
 from simulation.layers import resolve as resolve_layers
 from simulation.main import Runner, load_bootstrap, warp_engine
-from simulation.model_launch import prepare_snapshot
+from simulation.model_launch import (
+    prepare_snapshot,
+    require_socket_parallel_channels,
+)
 
 
 def identities():
@@ -226,6 +229,7 @@ class Experiment:
         self.active_config = active
         if active.is_file():
             validate_preparation(active)
+            require_socket_parallel_channels(resolve_layers(active).simulation)
         normalized = json.loads(
             subprocess.check_output(
                 [str(self.normalizer), str(active)]

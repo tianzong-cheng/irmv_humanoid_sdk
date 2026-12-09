@@ -112,6 +112,42 @@ def load_initial_pose(value):
     return json.loads(Path(value).read_text())
 
 
+def _profile_policy_paths(run, run_path):
+    """Exact policy byte sources declared by provisioned control profiles.
+
+    A dormant profile stays optional at preparation time, but every alternate
+    policy file that is present is bound into the prepared manifest so a later
+    profile selection cannot silently substitute different policy bytes.
+    """
+    run_path = Path(run_path).resolve()
+    paths = []
+    profiles = run.get("parallel_control_profiles")
+    if not isinstance(profiles, list):
+        return paths
+    for profile in profiles:
+        if not isinstance(profile, dict):
+            continue
+        overrides = profile.get("overrides")
+        if not isinstance(overrides, dict):
+            continue
+        application = overrides.get("application")
+        if not isinstance(application, dict):
+            continue
+        policy = application.get("policy")
+        if not isinstance(policy, dict):
+            continue
+        value = policy.get("model_path")
+        if not isinstance(value, str) or not value:
+            continue
+        path = Path(value)
+        if not path.is_absolute():
+            path = run_path.parent / path
+        path = path.resolve()
+        if path.is_file():
+            paths.append(path)
+    return paths
+
+
 def _named(mapping, names, label):
     """Require an explicit joint-name map; never broadcast an unrelated entry."""
     if not isinstance(mapping, dict):
@@ -307,6 +343,57 @@ def _body(root, name):
     return None
 
 
+def _shared_model_document(reference_model):
+    if reference_model is None:
+        return None
+    document = json.loads(Path(reference_model).read_text())
+    return document if document.get("parallel_bindings") else None
+
+
+def _engine_joint_order(reference_model, policy_names):
+    """Native engine order: model logical order for a shared model.
+
+    A reversed policy action order is legal. Legacy and non-shared preparation
+    keeps the policy order exactly as before.
+    """
+    document = _shared_model_document(reference_model)
+    if document is None:
+        return list(policy_names)
+    model_names = [joint["name"] for joint in document["joints"]]
+    if set(model_names) != set(policy_names):
+        raise ValueError(
+            "shared model logical joints must exactly match the prepared policy"
+        )
+    return model_names
+
+
+def _values_in_engine_order(policy_names, values, engine_names, label):
+    if len(values) != len(policy_names):
+        raise ValueError(f"{label} must match the action joint count")
+    by_name = dict(zip(policy_names, values))
+    if set(by_name) != set(engine_names):
+        raise ValueError(f"{label} must name exactly the prepared engine joints")
+    return [by_name[name] for name in engine_names]
+
+
+def _defaults_in_engine_order(policy_names, default_q, engine_names):
+    return _values_in_engine_order(
+        policy_names, default_q, engine_names, "policy default_q"
+    )
+
+
+def _shared_engine_mapping(reference_model, engine_names):
+    """Attest the converter's ordered engine axes for a shared binding model.
+
+    Legacy or ordinary assets carry no mapping field. A shared model's prepared
+    manifest binds the exact ordered joint/actuator names the converter emitted
+    so a reordered configuration cannot reuse the same closure and stance.
+    """
+    if _shared_model_document(reference_model) is None:
+        return None
+    return [dict(joint=name, actuator=name) for name in engine_names]
+
+
 def _prepare_asset(
     urdf,
     policy,
@@ -316,6 +403,7 @@ def _prepare_asset(
     initial_pose,
     reference_model,
     imu_link,
+    policy_sources=(),
 ):
     """Convert one URDF into a private MJCF bundle and write its manifest.
 
@@ -325,13 +413,17 @@ def _prepare_asset(
     """
     import mujoco as mj
 
-    names = contract["action"]["joints"]
+    policy_names = contract["action"]["joints"]
+    engine_names = _engine_joint_order(reference_model, policy_names)
+    default_q = _defaults_in_engine_order(
+        policy_names, contract["action"]["default_q"], engine_names
+    )
     tree = ET.parse(urdf)
     root = tree.getroot()
     movable = {
         j.get("name"): j for j in root.findall("joint") if j.get("type") != "fixed"
     }
-    if set(movable) != set(names) or any(
+    if set(movable) != set(policy_names) or any(
         j.get("type") != "revolute" for j in movable.values()
     ):
         raise ValueError("URDF movable joints must exactly match policy")
@@ -340,7 +432,7 @@ def _prepare_asset(
         raise ValueError("IMU link is not in the URDF: " + str(imu_link))
     model_id = root.get("name") or urdf.stem
     urdf_limits = {}
-    for name in names:
+    for name in policy_names:
         limit = movable[name].find("limit")
         if limit is None:
             raise ValueError(f"URDF joint {name} has no limit")
@@ -351,11 +443,16 @@ def _prepare_asset(
             )
         except (TypeError, ValueError):
             raise ValueError(f"URDF joint {name} has invalid limits") from None
-    q = initial_stance(names, movable, contract["action"]["default_q"], initial_pose)
+    q = initial_stance(engine_names, movable, default_q, initial_pose)
     # Fail closed before creating any output: a bare URDF needs an explicit
     # model reference for its physical velocity/torque requirements.
-    reference = _reference_limits(reference_model, names)
-    physical_limits = _model_limits(names, movable, reference)
+    reference = _reference_limits(reference_model, policy_names)
+    physical_limits = _values_in_engine_order(
+        policy_names,
+        _model_limits(policy_names, movable, reference),
+        engine_names,
+        "physical limits",
+    )
     base_body = _root_link(root)
     output.mkdir(parents=True, exist_ok=False)
     (output / "meshes").mkdir()
@@ -416,7 +513,7 @@ def _prepare_asset(
     ET.SubElement(site_body, "site", name="imu", pos="0 0 0", quat="1 0 0 0")
     for joint in r.findall(".//joint"):
         name = joint.get("name")
-        if name in names:
+        if name in engine_names:
             joint.set(
                 "armature",
                 str(
@@ -453,7 +550,7 @@ def _prepare_asset(
         solimp=".9999 .9999 .001",
     )
     motors = ET.SubElement(r, "actuator")
-    for name in names:
+    for name in engine_names:
         ET.SubElement(
             motors,
             "motor",
@@ -473,7 +570,7 @@ def _prepare_asset(
     xml.write(path)
     model = mj.MjModel.from_xml_path(str(path))
     data = mj.MjData(model)
-    for name, value in zip(names, q):
+    for name, value in zip(engine_names, q):
         data.qpos[
             model.jnt_qposadr[mj.mj_name2id(model, mj.mjtObj.mjOBJ_JOINT, name)]
         ] = value
@@ -518,6 +615,13 @@ def _prepare_asset(
         initial_base_quaternion=[1, 0, 0, 0],
         initial_joint_position=q,
     )
+    primary_policy_digest = sha256(policy)
+    engine_mapping = _shared_engine_mapping(reference_model, engine_names)
+    admitted_policy_digests = {
+        sha256(path) for path in policy_sources if Path(path).is_file()
+    }
+    admitted_policy_digests.discard(primary_policy_digest)
+    alternate_policy_digests = sorted(admitted_policy_digests)
     manifest = dict(
         source_urdf_sha256=sha256(urdf),
         source_dependencies=dict(sorted(sources.items())),
@@ -525,7 +629,7 @@ def _prepare_asset(
             json.dumps(sources, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest(),
         historical_training_mesh_bytes_attested=False,
-        policy_sha256=sha256(policy),
+        policy_sha256=primary_policy_digest,
         physical_profile=dict(source["physics"], physics_dt_us=source["physics_dt_us"]),
         simulation_source=source,
         conversion="MuJoCo URDF inertias/fixed links preserved; free root link/weld/direct motors/body IMU/flat plane added; STL converted to OBJ preserving binary32 triangle coordinates (no decimation); convex mesh collision; self collision disabled; no implicit PD/clipping",
@@ -539,11 +643,15 @@ def _prepare_asset(
         imu_link=imu_link,
         imu_body=imu_body,
     )
+    if alternate_policy_digests:
+        manifest["policy_sha256_alternates"] = alternate_policy_digests
+    if engine_mapping is not None:
+        manifest["engine_mapping"] = engine_mapping
     path.with_suffix(".manifest.json").write_text(json.dumps(manifest, indent=2))
     return dict(
         path=path,
         model_id=model_id,
-        names=names,
+        names=engine_names,
         q=q,
         urdf_limits=urdf_limits,
         physical_limits=physical_limits,
@@ -553,8 +661,8 @@ def _prepare_asset(
         weld_name="support",
         initial_base_position=initial_geometry["initial_base_position"],
         initial_base_quaternion=initial_geometry["initial_base_quaternion"],
-        initial_joint_position=dict(zip(names, q)),
-        joint_mapping={name: dict(joint=name, actuator=name) for name in names},
+        initial_joint_position=dict(zip(engine_names, q)),
+        joint_mapping={name: dict(joint=name, actuator=name) for name in engine_names},
         asset_sha256=manifest["prepared_closure"]["digest"],
         engine_sha256=engine_identity()[0],
         manifest=manifest,
@@ -571,6 +679,7 @@ def prepare_asset(
     initial_pose=None,
     reference_model=None,
     imu_link=None,
+    policy_sources=None,
 ):
     """Build only the prepared XML closure for a Sim launch.
 
@@ -593,6 +702,7 @@ def prepare_asset(
         initial_pose,
         reference_model,
         imu_link,
+        policy_sources or (),
     )
 
 
@@ -631,9 +741,18 @@ def prepare(
             + ", ".join(sorted(retired))
             + "; pass the simulation input with --simulation"
         )
-    if cfg.get("ankle_control_space"):
-        raise ValueError("simulation preparation does not support parallel ankles")
-    names = contract["action"]["joints"]
+    if cfg.get("ankle_control_space") or cfg.get("parallel_control_space"):
+        raise ValueError(
+            "parallel bindings require asset-only preparation; share the "
+            "existing model/geometry instead of regenerating a stripped model"
+        )
+    if cfg.get("parallel_control_profiles"):
+        raise ValueError(
+            "parallel control profiles require asset-only preparation; share "
+            "the existing model/geometry instead of regenerating a stripped model"
+        )
+    policy_names = contract["action"]["joints"]
+    names = policy_names
     if "joint_position_limits" in cfg:
         if not isinstance(cfg["joint_position_limits"], dict):
             raise ValueError("joint_position_limits must be an object")
@@ -652,11 +771,21 @@ def prepare(
         initial_pose,
         reference_path,
         None,
+        _profile_policy_paths(cfg, Path(run)),
     )
     model_id = model_id or bundle["model_id"]
     names = bundle["names"]
     urdf_limits = bundle["urdf_limits"]
     physical_limits = bundle["physical_limits"]
+    default_q = _values_in_engine_order(
+        policy_names, contract["action"]["default_q"], names, "policy default_q"
+    )
+    kp = _values_in_engine_order(
+        policy_names, contract["action"]["kp"], names, "policy kp"
+    )
+    kd = _values_in_engine_order(
+        policy_names, contract["action"]["kd"], names, "policy kd"
+    )
     path = bundle["path"]
 
     cfg["runtime"]["damping"]["kd"] = _named(
@@ -689,7 +818,7 @@ def prepare(
         }
     init = cfg["application"]["initialization"]
     if "target_position" not in init:
-        init["target_position"] = dict(zip(names, contract["action"]["default_q"]))
+        init["target_position"] = dict(zip(names, default_q))
     else:
         init["target_position"] = _named(
             init["target_position"], names, "application.initialization.target_position"
@@ -703,10 +832,8 @@ def prepare(
                 )
     else:
         init["gains"] = {
-            n: dict(kp=kp, kd=kd)
-            for n, kp, kd in zip(
-                names, contract["action"]["kp"], contract["action"]["kd"]
-            )
+            n: dict(kp=gain_kp, kd=gain_kd)
+            for n, gain_kp, gain_kd in zip(names, kp, kd)
         }
     cfg["application"]["policy"]["model_path"] = str(policy)
     cfg["dds"]["domain"] = 225

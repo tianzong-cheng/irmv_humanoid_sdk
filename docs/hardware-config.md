@@ -52,20 +52,35 @@ The numbers in this illustrative example are not calibrated values.
   "revision": "2026-11-candidate-1",
   "units": {"position": "rad", "velocity": "rad_s", "torque": "Nm"},
   "joints": [
-    {"name": "left_ankle_a", "position_min": -2.0, "position_max": 2.0,
-     "velocity_limit": 12.0, "torque_limit": 40.0},
-    {"name": "left_ankle_b", "position_min": -2.0, "position_max": 2.0,
-     "velocity_limit": 12.0, "torque_limit": 40.0},
     {"name": "left_ankle_pitch", "position_min": -0.8, "position_max": 0.8,
      "velocity_limit": 8.0, "torque_limit": 60.0},
     {"name": "left_ankle_roll", "position_min": -0.4, "position_max": 0.4,
      "velocity_limit": 8.0, "torque_limit": 60.0}
   ],
-  "parallel_ankles": [
+  "buses": [
+    {"name": "can0", "device_type": 41, "arbitration_bps": 1000000,
+     "data_bps": 5000000, "iso_mode": true, "resistance_enabled": true}
+  ],
+  "actuators": {
+    "left_ankle_motor_a": {
+      "bus": "can0", "motor_id": 1, "direction": 1,
+      "reduction_ratio": 1.0, "torque_constant": 0.1,
+      "position_min": -2.0, "position_max": 2.0,
+      "velocity_limit": 12.0, "torque_limit": 40.0
+    },
+    "left_ankle_motor_b": {
+      "bus": "can0", "motor_id": 2, "direction": -1,
+      "reduction_ratio": 1.0, "torque_constant": 0.1,
+      "position_min": -2.0, "position_max": 2.0,
+      "velocity_limit": 12.0, "torque_limit": 40.0
+    }
+  },
+  "parallel_bindings": [
     {
       "name": "left_ankle",
-      "ab": ["left_ankle_a", "left_ankle_b"],
-      "pr": ["left_ankle_pitch", "left_ankle_roll"],
+      "actuators": ["left_ankle_motor_a", "left_ankle_motor_b"],
+      "logical_joints": ["left_ankle_pitch", "left_ankle_roll"],
+      "mechanism": "two_rod_ankle",
       "geometry": {
         "rods": [
           {
@@ -95,55 +110,93 @@ The numbers in this illustrative example are not calibrated values.
 
 Rules:
 
-- `joints` may contain up to 128 entries and declares both logical spaces of a
-  parallel ankle. Names are unique, `position_min < position_max`, and
-  `velocity_limit` / `torque_limit` are positive physical requirements.
-- `parallel_ankles` is optional and may contain up to 32 pairs. A pair's `ab`
-  and `pr` each name exactly two distinct joints that are declared in `joints`
-  exactly once across the model; `ab` is in rod order, `pr` is pitch then roll.
+- `joints` may contain up to 64 entries and declares **logical joints only**.
+  Names are unique, `position_min < position_max`, and `velocity_limit` /
+  `torque_limit` are positive physical requirements.
+- `actuators` declares **motors only**. An independent one-to-one joint uses
+  its `actuator` field to name a differently named motor, or omits it when
+  the motor has the same name. A parallel joint omits `actuator`; its motors
+  are named in `parallel_bindings`.
+  A bound motor additionally carries all four of `position_min`,
+  `position_max`, `velocity_limit` and `torque_limit`; an ordinary actuator
+  omits them. Within a parallel binding, motor and logical names are distinct.
+- `parallel_bindings` is optional and may contain up to 32 bindings. Each
+  binding declares two distinct motor names and two distinct logical joint
+  names in its own side order, plus `mechanism: "two_rod_ankle"`. A motor or a
+  logical joint belongs to at most one binding.
 - Geometry is in metres in the model's neutral ankle frame: `pivot`,
   `crank_cos`, `crank_sin` and `foot_attachment` are three-number vectors,
   `length` is positive, `branch` is exactly `-1` or `1`, `roll_origin` is the
   offset from the pitch pivot to the roll pivot, and `seed` is the working-region
-  PR seed.
-- The calibrated AB interval of a parallel pair must lie inside `(-π, π)`.
-  The solver uses one actuator revolution; a wrapped multi-turn calibration
-  must be rebased before deployment.
+  logical-joint seed.
+- The calibrated motor interval of a binding must lie inside `(-π, π)`.
+  The solver uses one motor revolution; a wrapped multi-turn calibration must
+  be rebased before deployment.
 
 Geometry belongs to the model, not to the deployment: changing the mechanism
 requires a new model revision, not tuning the robot file. The loader never falls
 back to default geometry.
 
-## Joint spaces AB and PR
+## Control coordinates: direct motor and logical joint
 
-- **AB** is the calibrated output shaft of each actuator: the two logical axes
-  named by a pair's `ab`. AB commands are not transformed through the
-  mechanism.
-- **PR** is the ankle output: pitch and roll, named by `pr`. PR feedback is the
-  closed-chain solution of the two actuator positions, PR velocity comes from
-  `J * dq_pr = dq_ab`, and PR estimated torque is `Jᵀ * tau_ab`. A nonzero PR
-  command is solved as `Jᵀ * tau_ab = tau_pr` on the same valid read.
-- An independent (non-parallel) joint is a direct actuator/joint pair and keeps
-  its existing PR behavior.
+- **`direct_motor`** exposes the calibrated output shaft of each bound motor:
+  the two names in a binding's `actuators`. Motor commands are not transformed
+  through the mechanism; only the shared physical torque cap applies.
+- **`logical_joint`** exposes the binding's `logical_joints`, in that order.
+  Logical feedback is the closed-chain solution of the two motor positions,
+  logical velocity comes from `J * dq_logical = dq_motor`, and logical
+  estimated torque is `Jᵀ * tau_motor`. A nonzero logical command is solved as
+  `Jᵀ * tau_motor = tau_logical` on the same valid read.
+- An independent one-to-one joint is unaffected and keeps its own coordinate.
 
-A deployment selects one space per pair with a top-level map whose size must
-equal the model's pair count:
+A deployment selects one coordinate per binding with a top-level map whose size
+must equal the model's binding count:
 
 ```json
-"ankle_control_space": {"left_ankle": "pr"}
+"parallel_control_space": {"left_ankle": "logical_joint"}
 ```
 
-Every pair must have an entry when the model declares pairs; a pair without an
-entry is an error, never an implicit default. The map is omitted or empty only
-when the model has no pairs. Only a **Real** backend may use a parallel pair:
-Fake and Sim instances must use a model without `parallel_ankles`.
+Every binding must have an entry when the model declares bindings; a binding
+without an entry is an error, never an implicit default. The map is omitted or
+empty only when the model has no bindings. Fake instances must use a model
+without `parallel_bindings`. Simulation shares the model's bindings and motor
+records without the instance's Real device or encoder-offset calibration; its
+prepared engine and initial stance remain natively logical. See
+[simulation](simulation.md) for the declared native channels.
 
-The active runtime layout is filtered from `joints` in model order: for a pair
-choosing AB the two `ab` names are active, for PR the two `pr` names are active;
-all unpaired joints are active. The runtime DOF count must equal the physical
-actuator count, and no active name may repeat. The `ab` names remain the
-physical actuator names used by the instance and by maintenance addressing,
-even when PR is the active logical space.
+The active runtime layout follows the model's logical joint order: each
+binding's two logical positions in that order are replaced by the names of the
+selected coordinate, in the binding's own side order; all unpaired joints stay
+in place. The runtime DOF count always equals the logical joint count, and no
+active name may repeat. The motor names remain the physical addresses used by
+the instance, the driver and maintenance, whichever coordinate is active.
+
+If one deployment provisions several selections, `parallel_control_profiles`
+may replace the joint-keyed sections for a non-default selection:
+
+```json
+"parallel_control_profiles": [
+  {
+    "selection": {"left_ankle": "direct_motor"},
+    "overrides": {
+      "joint_position_limits": {"left_ankle_motor_a": {"min": -1.5, "max": 1.5}},
+      "runtime": {"damping": {"kd": {"left_ankle_motor_a": 0.5,
+                                     "left_ankle_motor_b": 0.5}}},
+      "application": {"policy": {"model_path": "motor_policy.onnx",
+                                 "inference_timeout_us": 100000}}
+    }
+  }
+]
+```
+
+The run's `parallel_control_space` must match one profile's `selection`
+exactly unless every binding is `logical_joint`, in which case the base
+document is used and no profile is consulted. A profile replaces the named
+map or section wholesale — no per-axis merge with the base. The only allowed
+targets are `joint_position_limits`, `runtime.damping`, `runtime.safety`,
+`runtime.continuity`, `application.initialization` and `application.policy`.
+Paths resolve against `run.json`. Unused profiles are not part of the
+configuration identity.
 
 ## Limits and safety
 
@@ -154,9 +207,10 @@ Each active logical joint resolves its bounds from the model first:
 
 The deployment may narrow, never widen them:
 
-- Optional top-level `joint_position_limits` maps an active logical joint to
-  `{"min": ..., "max": ...}`. The loader requires `min < max` and containment
-  inside that joint's model range, and rejects names that are not active.
+- Optional top-level `joint_position_limits` maps an active axis (logical joint
+  or direct motor) to `{"min": ..., "max": ...}`. The loader requires
+  `min < max` and containment inside that axis's model range, and rejects names
+  that are not active.
 - `runtime.safety.joint_velocity_limits` and `runtime.safety.torque_limits`
   must cover the active logical joints exactly and may not exceed the model's
   per-joint requirements.
@@ -188,28 +242,37 @@ The deployment may narrow, never widen them:
   the first frame when entering Tracking or changing authorization.
   `runtime.safety` is a closed object: an unknown or misspelled key is a
   configuration error, never a silently ignored bound.
-- For a PR pair, the PR joint bounds also define the allowed PR workspace. AB
-  actuator position, velocity and torque limits come from the `ab` joints and
-  are kept separately; neither space substitutes for the other.
+- For a `logical_joint` binding, the logical joint bounds define the allowed
+  workspace. The bound motors' position, velocity and torque limits come from
+  their actuator records and are kept separately; neither coordinate
+  substitutes for the other. A `direct_motor` active slot takes its runtime
+  bounds from that motor record.
 
 Paired safety behavior on Real:
 
-- A pair is usable only from two samples that are both valid, connected,
-  within limits, fresh and no more than `max_feedback_skew_us` apart. Feedback
-  preserves both receive stamps so the runtime can check pair age and causality,
-  uses the lower frequency, and keeps the underlying hardware fault metadata.
+- A pair is usable only from two motor samples that are both valid, connected,
+  within limits, fresh and no more than `parallel_feedback_skew_us` apart.
+  Feedback preserves both receive stamps so the runtime can check pair age and
+  causality, uses the lower frequency, and keeps the underlying hardware fault
+  metadata.
 - A missing, stale, over-skew, out-of-workspace, singular or failed-solve
-  pair produces no valid feedback. Raw AB is never presented as PR, and a
-  failed Jacobian is never reused.
-- Nonzero output requires the current read's valid pair. If either actuator
+  pair produces no valid logical feedback. A motor reading is never presented
+  as a logical joint, and a failed Jacobian is never reused.
+- Nonzero output requires the current read's valid pair. If either motor
   torque limit would be exceeded, the requested pair is scaled together,
-  preserving direction. If a nonzero pair command cannot be transformed, the
+  preserving direction. If a nonzero logical command cannot be transformed, the
   whole bus write is refused before any frame is submitted; the runtime's
   existing write-failure and zero-torque fallback then applies. An exact zero
   torque does not depend on geometry and is still delivered for an invalid
   pair.
-- AB mode also checks the mechanism workspace, but never transforms the command
-  through PR.
+- `direct_motor` output also checks the mechanism workspace, but never
+  transforms the command through the logical coordinates.
+
+The backend separately exposes both sides of every binding for observation.
+Motor fields come from the calibrated current read; logical fields are only
+present when the same read produced a usable pair. A valid first motor stays
+observable when its partner is missing or late. Real-only raw rotor angle,
+speed and current are captured before calibration and are never fabricated.
 
 ## Instance
 
@@ -222,8 +285,10 @@ A Fake instance needs no calibration:
 A Real instance records the CAN device/channel for each model bus and the
 measured encoder zero for each physical actuator. Its `buses` object is keyed
 by model bus name and each binding supplies `device_index` and `channel`.
-Its `actuators` object is keyed by physical actuator name and each entry supplies
-`encoder_offset` in **rotor-side radians**. If an IMU is configured, the instance
+Its `actuators` object is keyed by motor name and each entry supplies
+`encoder_offset` in **rotor-side radians**; every motor in the active layout
+needs one, including a bound motor whose logical side is selected. If an IMU is
+configured, the instance
 supplies `imu.hardware_id` and the model supplies `imu.baudrate`.
 Use the full Linux USB selector, for example
 `USB VID:PID=0483:5740 SNR=399037573137`. VID and PID are four lowercase hex
@@ -246,10 +311,11 @@ adapter; host acceptance is not a readback.
 
 The model's `actuators` object defines each motor's `bus`, `motor_id`,
 `direction`, effective `reduction_ratio`, `torque_constant`,
-and optional `motor_model`. For a parallel ankle use the AB actuator names,
-even in a PR run. The run's `ankle_feedback_skew_us` maps each ankle pair to the
-maximum receive-stamp difference accepted for a pair; it is not geometry or
-an encoder calibration.
+and optional `motor_model`; a bound motor also carries its four limits. The
+run's `parallel_feedback_skew_us` maps each binding to the maximum receive-stamp
+difference accepted for a pair; it is not geometry or an encoder calibration.
+It is required for a Real run that declares bindings and illegal for Fake and
+Sim.
 
 A Sim instance specifies `backend: "sim"` and `simulation: "simulation.json"`
 instead of hardware fields. The referenced file owns the XML path and digest,

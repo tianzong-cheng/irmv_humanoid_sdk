@@ -346,7 +346,9 @@ def write_fake_deployment(directory: Path, config_path: Path, domain: int) -> No
     config.pop("backend", None)
     config.pop("simulation", None)
     config.pop("joint_position_limits", None)
-    config.pop("ankle_control_space", None)
+    config.pop("parallel_control_space", None)
+    config.pop("parallel_feedback_skew_us", None)
+    config.pop("parallel_control_profiles", None)
     config["runtime"]["damping"]["kd"] = spread(config["runtime"]["damping"]["kd"])
     for key in ("joint_velocity_limits", "torque_limits", "target_velocity_limits"):
         config["runtime"]["safety"][key] = spread(config["runtime"]["safety"][key])

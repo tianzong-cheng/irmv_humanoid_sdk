@@ -18,7 +18,10 @@ protocol::TimeUs SteadyNowUs() {
           .count());
 }
 
-using configuration::ParallelAnkleConfig;
+using configuration::ParallelBindingConfig;
+using configuration::ParallelControlSpace;
+using kinematics::AxisPair;
+using kinematics::Jacobian;
 using protocol::JointFeedback;
 
 bool IsAbsent(const JointFeedback &joint) noexcept {
@@ -27,7 +30,7 @@ bool IsAbsent(const JointFeedback &joint) noexcept {
          joint.tau_est == 0.0 && joint.freq_hz == 0.0;
 }
 
-bool IsFinitePair(const AnklePair &value) noexcept {
+bool IsFinitePair(const AxisPair &value) noexcept {
   return std::isfinite(value[0]) && std::isfinite(value[1]);
 }
 
@@ -75,8 +78,46 @@ double ConservativeFrequency(double a, double b) noexcept {
   return 0.0;
 }
 
+// Copy the calibrated motor observation before a logical-mode read rewrites or
+// invalidates the slot it arrived in. The fields keep their own validity, so a
+// partner fault cannot erase what the first motor actually measured.
+void CaptureMotorAxis(const JointFeedback &joint, protocol::TimeUs now_us,
+                      protocol::TimeUs feedback_timeout_us,
+                      ParallelAxisFeedback *axis) noexcept {
+  *axis = ParallelAxisFeedback{};
+  if (!joint.valid || !joint.connected ||
+      !IsFreshForRead(joint.rx_stamp_us, now_us, feedback_timeout_us)) {
+    return;
+  }
+  if (std::isfinite(joint.q)) {
+    axis->position = joint.q;
+    axis->position_valid = true;
+  }
+  if (std::isfinite(joint.dq)) {
+    axis->velocity = joint.dq;
+    axis->velocity_valid = true;
+  }
+  if (std::isfinite(joint.tau_est)) {
+    axis->feedback_torque = joint.tau_est;
+    axis->feedback_torque_valid = true;
+  }
+  if (axis->position_valid || axis->velocity_valid ||
+      axis->feedback_torque_valid) {
+    axis->source = ParallelFeedbackSource::RealMeasured;
+  }
+}
+
+void CaptureRotor(const RotorFeedbackSample &sample,
+                  ParallelRotorFeedback *rotor) noexcept {
+  rotor->available = sample.available;
+  rotor->position_rad = sample.position_rad;
+  rotor->velocity_rad_s = sample.velocity_rad_s;
+  rotor->current_a = sample.current_a;
+  rotor->rx_stamp_us = sample.rx_stamp_us;
+}
+
 bool JointWithinLimits(const JointFeedback &joint, int axis,
-                       const ParallelAnkleConfig &config) noexcept {
+                       const ParallelBindingConfig &config) noexcept {
   if (!std::isfinite(joint.q) || !std::isfinite(joint.dq) ||
       !std::isfinite(joint.tau_est)) {
     return false;
@@ -92,10 +133,10 @@ bool JointWithinLimits(const JointFeedback &joint, int axis,
 // synchronized, inside their physical bounds and close the same assembly
 // branch. The Jacobian returned by the closure is the one this read owns; a
 // later failure never falls back to an older one.
-bool AssessPair(const ParallelAnkleConfig &config, const JointFeedback &a,
+bool AssessPair(const ParallelBindingConfig &config, const JointFeedback &a,
                 const JointFeedback &b, protocol::TimeUs now_us,
-                protocol::TimeUs feedback_timeout_us, AnklePair *pr,
-                AnkleJacobian *jacobian) noexcept {
+                protocol::TimeUs feedback_timeout_us, AxisPair *logical,
+                Jacobian *jacobian) noexcept {
   if (!a.valid || !a.connected || !b.valid || !b.connected) {
     return false;
   }
@@ -116,12 +157,13 @@ bool AssessPair(const ParallelAnkleConfig &config, const JointFeedback &a,
     return false;
   }
 
-  const AnklePair ab{a.q, b.q};
-  const auto solution = SolveAnkleForward(config.geometry, ab, config.seed);
+  const AxisPair actuators{a.q, b.q};
+  const auto solution =
+      kinematics::SolveLogicalJoints(config.geometry, actuators, config.seed);
   if (!solution) {
     return false;
   }
-  *pr = solution->pr;
+  *logical = solution->logical_joints;
   *jacobian = solution->jacobian;
   return true;
 }
@@ -129,8 +171,9 @@ bool AssessPair(const ParallelAnkleConfig &config, const JointFeedback &a,
 // Reject the pair as a unit without fabricating an observation. Each slot
 // keeps its own connection state, receive stamp, frequency and driver error, so
 // a half-observed pair cannot accidentally look like the all-default absence
-// the boot grace is allowed to wait on. `zero_values` is used for a PR pair,
-// whose actuator-space measurements must never be mistaken for pitch/roll.
+// the boot grace is allowed to wait on. `zero_values` is used for a
+// logical-joint binding, whose motor measurements must never be mistaken for
+// logical coordinates.
 void InvalidatePair(JointFeedback *a, JointFeedback *b,
                     bool zero_values) noexcept {
   if (zero_values) {
@@ -145,77 +188,52 @@ void InvalidatePair(JointFeedback *a, JointFeedback *b,
   b->valid = false;
 }
 
-// J is d(AB)/d(PR): J * dq_pr = dq_ab and tau_pr = J^T * tau_ab. The solver has
-// already rejected a singular closure, so this is only the current read's
-// transform; it is never repaired from another sample.
-bool WritePrFeedback(const AnklePair &pr, const AnkleJacobian &jacobian,
-                     const JointFeedback &a, const JointFeedback &b,
-                     JointFeedback *out_a, JointFeedback *out_b) noexcept {
-  const double det =
-      jacobian[0][0] * jacobian[1][1] - jacobian[0][1] * jacobian[1][0];
-  if (!std::isfinite(det) || det == 0.0) {
-    return false;
-  }
-  const AnklePair dq_ab{a.dq, b.dq};
-  const AnklePair tau_ab{a.tau_est, b.tau_est};
-  AnklePair dq_pr{};
-  AnklePair tau_pr{};
-  dq_pr[0] = (jacobian[1][1] * dq_ab[0] - jacobian[0][1] * dq_ab[1]) / det;
-  dq_pr[1] = (jacobian[0][0] * dq_ab[1] - jacobian[1][0] * dq_ab[0]) / det;
-  for (int column = 0; column < 2; ++column) {
-    tau_pr[column] =
-        jacobian[0][column] * tau_ab[0] + jacobian[1][column] * tau_ab[1];
-  }
-  if (!IsFinitePair(dq_pr) || !IsFinitePair(tau_pr)) {
-    return false;
-  }
+// J is d(actuators)/d(logical): J * dq_logical = dq_actuator and
+// tau_logical = J^T * tau_actuator. The transforms have already succeeded on
+// this read's Jacobian; this only writes the derived logical sample into the
+// active slots, never repairing it from another sample.
+void WriteLogicalFeedback(const AxisPair &logical, const AxisPair &dq_logical,
+                          const AxisPair &tau_logical, const JointFeedback &a,
+                          const JointFeedback &b, JointFeedback *out_a,
+                          JointFeedback *out_b) noexcept {
   const double frequency = ConservativeFrequency(a.freq_hz, b.freq_hz);
   out_a->valid = true;
   out_a->connected = true;
-  out_a->q = pr[0];
-  out_a->dq = dq_pr[0];
-  out_a->tau_est = tau_pr[0];
+  out_a->q = logical[0];
+  out_a->dq = dq_logical[0];
+  out_a->tau_est = tau_logical[0];
   out_a->freq_hz = frequency;
   out_a->error_code = 0;
   out_b->valid = true;
   out_b->connected = true;
-  out_b->q = pr[1];
-  out_b->dq = dq_pr[1];
-  out_b->tau_est = tau_pr[1];
+  out_b->q = logical[1];
+  out_b->dq = dq_logical[1];
+  out_b->tau_est = tau_logical[1];
   out_b->freq_hz = frequency;
   out_b->error_code = 0;
-  return true;
 }
 
-// A requested PR torque becomes an actuator torque by solving
-// J^T * tau_ab = tau_pr, the same virtual-work relation whose inverse produced
-// the PR torque estimate.
-bool MapPrTorque(const AnkleJacobian &jacobian, const AnklePair &tau_pr,
-                 AnklePair *tau_ab) noexcept {
-  if (!IsFinitePair(tau_pr)) {
+// A requested logical torque becomes a motor torque by solving
+// J^T * tau_motor = tau_logical, the same virtual-work relation whose inverse
+// produced the logical torque estimate.
+bool MapLogicalTorque(const Jacobian &jacobian, const AxisPair &tau_logical,
+                      AxisPair *tau_motor) noexcept {
+  const auto mapped =
+      kinematics::ActuatorTorqueFromLogical(jacobian, tau_logical);
+  if (!mapped) {
     return false;
   }
-  const double det =
-      jacobian[0][0] * jacobian[1][1] - jacobian[0][1] * jacobian[1][0];
-  if (!std::isfinite(det) || det == 0.0) {
-    return false;
-  }
-  AnklePair mapped{};
-  mapped[0] = (jacobian[1][1] * tau_pr[0] - jacobian[1][0] * tau_pr[1]) / det;
-  mapped[1] = (jacobian[0][0] * tau_pr[1] - jacobian[0][1] * tau_pr[0]) / det;
-  if (!IsFinitePair(mapped)) {
-    return false;
-  }
-  *tau_ab = mapped;
+  *tau_motor = *mapped;
   return true;
 }
 
 // One physical actuator limit can bind either side of a pair. Scale both
-// actuator torques by the same factor so direction is preserved; PR and AB
-// writes use this same bound, so a direct Backend call cannot bypass it.
-bool ScalePairToActuatorLimits(const ParallelAnkleConfig &config,
-                               AnklePair *tau_ab) noexcept {
-  if (!IsFinitePair(*tau_ab) ||
+// motor torques by the same factor so direction is preserved; logical and
+// direct-motor writes use this same bound, so a direct Backend call cannot
+// bypass it.
+bool ScalePairToActuatorLimits(const ParallelBindingConfig &config,
+                               AxisPair *tau_motor) noexcept {
+  if (!IsFinitePair(*tau_motor) ||
       !std::isfinite(config.actuator_torque_limit[0]) ||
       !std::isfinite(config.actuator_torque_limit[1]) ||
       config.actuator_torque_limit[0] < 0.0 ||
@@ -225,7 +243,7 @@ bool ScalePairToActuatorLimits(const ParallelAnkleConfig &config,
   double scale = 1.0;
   for (int actuator = 0; actuator < 2; ++actuator) {
     const double limit = config.actuator_torque_limit[actuator];
-    const double magnitude = std::abs((*tau_ab)[actuator]);
+    const double magnitude = std::abs((*tau_motor)[actuator]);
     if (magnitude > limit) {
       scale = std::min(scale, limit / magnitude);
     }
@@ -233,8 +251,8 @@ bool ScalePairToActuatorLimits(const ParallelAnkleConfig &config,
   if (!std::isfinite(scale) || scale < 0.0) {
     return false;
   }
-  (*tau_ab)[0] *= scale;
-  (*tau_ab)[1] *= scale;
+  (*tau_motor)[0] *= scale;
+  (*tau_motor)[1] *= scale;
   return true;
 }
 }  // namespace
@@ -502,22 +520,23 @@ void RealBackend::Initialize() {
   // The routing table is fixed before any device is opened. Slots address the
   // physical actuator order; an out-of-range, duplicated or overlapping slot
   // cannot be repaired by silently dropping the pair later.
-  const auto &pairs = config_.hardware->parallel_ankles;
-  if (pairs.size() > pair_states_.size()) {
+  const auto &bindings = config_.parallel_bindings;
+  if (bindings.size() > pair_states_.size() ||
+      bindings.size() > kMaxParallelBindings) {
     throw std::runtime_error(
-        "the hardware table configures too many parallel ankle pairs");
+        "the configuration declares too many parallel bindings");
   }
   std::array<bool, protocol::kMaxJoints> used_slots{};
-  for (const ParallelAnkleConfig &pair : pairs) {
-    for (const std::size_t slot : pair.slots) {
+  for (const ParallelBindingConfig &binding : bindings) {
+    for (const std::size_t slot : binding.active_slots) {
       if (slot >= config_.joint_count() || slot >= used_slots.size()) {
         throw std::runtime_error(
-            "a parallel ankle pair names a slot outside the active joints");
+            "a parallel binding names a slot outside the active joints");
       }
       if (used_slots[slot]) {
         throw std::runtime_error(
-            "a physical actuator slot belongs to more than one parallel ankle "
-            "pair");
+            "a physical actuator slot belongs to more than one parallel "
+            "binding");
       }
       used_slots[slot] = true;
     }
@@ -615,9 +634,18 @@ void RealBackend::Initialize() {
     throw std::runtime_error(message);
   }
 
-  pair_count_ = pairs.size();
+  pair_count_ = bindings.size();
+  binding_count_ = bindings.size();
   lease_ = std::move(lease);
   initialized_ = true;
+}
+
+const ParallelFeedbackSnapshot *RealBackend::ParallelFeedbackLatest()
+    const noexcept {
+  if (config_.parallel_bindings.empty()) {
+    return nullptr;
+  }
+  return &parallel_feedback_;
 }
 
 protocol::FeedbackSnapshot RealBackend::Read(protocol::TimeUs now_us) {
@@ -625,10 +653,17 @@ protocol::FeedbackSnapshot RealBackend::Read(protocol::TimeUs now_us) {
   snapshot.count = static_cast<std::uint32_t>(config_.joint_count());
   ClearPairStates();
   bench_pose_.available = false;
+  binding_count_ = config_.parallel_bindings.size();
+  parallel_feedback_ = ParallelFeedbackSnapshot{};
+  parallel_feedback_.count = static_cast<std::uint32_t>(binding_count_);
   if (!initialized_ || !port_) {
     return snapshot;
   }
   snapshot = port_->ReadLatest();
+  RotorFeedbackEvidence rotors{};
+  if (binding_count_ != 0) {
+    rotors = port_->ReadRotorEvidence();
+  }
   if (bench_latched_) {
     bench_heartbeats_ = port_->ReadHeartbeatEvidence();
     UpdateBenchEvidence();
@@ -646,14 +681,46 @@ protocol::FeedbackSnapshot RealBackend::Read(protocol::TimeUs now_us) {
   if (!config_.hardware) {
     return snapshot;
   }
-  const auto &pairs = config_.hardware->parallel_ankles;
+  const auto &bindings = config_.parallel_bindings;
   for (std::size_t index = 0; index < pair_count_; ++index) {
-    const ParallelAnkleConfig &pair = pairs[index];
-    const std::size_t first = pair.slots[0];
-    const std::size_t second = pair.slots[1];
-    if (first >= snapshot.count || second >= snapshot.count ||
-        first >= protocol::kMaxJoints || second >= protocol::kMaxJoints ||
-        first == second) {
+    const ParallelBindingConfig &binding = bindings[index];
+    const std::size_t first = binding.active_slots[0];
+    const std::size_t second = binding.active_slots[1];
+    ParallelBindingFeedback &group = parallel_feedback_.bindings[index];
+    const bool first_in =
+        first < snapshot.count && first < protocol::kMaxJoints;
+    const bool second_in =
+        second < snapshot.count && second < protocol::kMaxJoints;
+    if (!first_in && !second_in) {
+      continue;
+    }
+    // Each delivered motor is captured on its own stamp and run timeout, before
+    // a logical-mode rewrite or an invalidation can touch the slot it arrived
+    // in. A partner that is absent, omitted or stale cannot erase it.
+    if (first_in) {
+      CaptureMotorAxis(snapshot.joints[first], now_us,
+                       config_.timeouts.feedback_us, &group.actuators[0]);
+      group.motor_rx_stamp_us[0] = snapshot.joints[first].rx_stamp_us;
+      CaptureRotor(rotors[first], &group.rotor[0]);
+    }
+    if (second_in) {
+      CaptureMotorAxis(snapshot.joints[second], now_us,
+                       config_.timeouts.feedback_us, &group.actuators[1]);
+      group.motor_rx_stamp_us[1] = snapshot.joints[second].rx_stamp_us;
+      CaptureRotor(rotors[second], &group.rotor[1]);
+    }
+    group.motor_stamps_valid = first_in && second_in &&
+                               group.motor_rx_stamp_us[0] != 0 &&
+                               group.motor_rx_stamp_us[1] != 0;
+    if (group.motor_stamps_valid) {
+      group.motor_skew_us =
+          group.motor_rx_stamp_us[0] > group.motor_rx_stamp_us[1]
+              ? group.motor_rx_stamp_us[0] - group.motor_rx_stamp_us[1]
+              : group.motor_rx_stamp_us[1] - group.motor_rx_stamp_us[0];
+    }
+    // The solve needs both slots. A short snapshot keeps the observations it
+    // delivered but cannot produce a logical pair or a nonzero write.
+    if (!first_in || !second_in || first == second) {
       continue;
     }
     JointFeedback &a = snapshot.joints[first];
@@ -664,10 +731,47 @@ protocol::FeedbackSnapshot RealBackend::Read(protocol::TimeUs now_us) {
       continue;
     }
     PairState &state = pair_states_[index];
-    AnklePair pr{};
-    if (!AssessPair(pair, a, b, now_us, config_.timeouts.feedback_us, &pr,
-                    &state.jacobian)) {
-      InvalidatePair(&a, &b, pair.pitch_roll);
+    AxisPair logical{};
+    if (!AssessPair(binding, a, b, now_us, config_.timeouts.feedback_us,
+                    &logical, &state.jacobian)) {
+      InvalidatePair(
+          &a, &b, binding.control_space == ParallelControlSpace::LogicalJoint);
+      if (bench_pose_.available) {
+        bench_pose_.joint_valid[first] = false;
+        bench_pose_.joint_valid[second] = false;
+      }
+      continue;
+    }
+    const auto dq_logical =
+        kinematics::LogicalVelocityFromActuator(state.jacobian, {a.dq, b.dq});
+    const auto tau_logical = kinematics::LogicalTorqueFromActuator(
+        state.jacobian, {a.tau_est, b.tau_est});
+    // The read-only observation is independent of the active control space:
+    // the position closure succeeded and each derived field keeps its own
+    // validity, so both modes report the same measurements, fields and source.
+    state.rx_stamp_us = MinStamp(a.rx_stamp_us, b.rx_stamp_us);
+    state.newest_rx_stamp_us = MaxStamp(a.rx_stamp_us, b.rx_stamp_us);
+    group.pair_valid = true;
+    for (std::size_t side = 0; side < 2; ++side) {
+      ParallelAxisFeedback &axis = group.logical_joints[side];
+      axis.position = logical[side];
+      axis.position_valid = true;
+      axis.source = ParallelFeedbackSource::SharedSolverDerived;
+      if (dq_logical) {
+        axis.velocity = (*dq_logical)[side];
+        axis.velocity_valid = true;
+      }
+      if (tau_logical) {
+        axis.feedback_torque = (*tau_logical)[side];
+        axis.feedback_torque_valid = true;
+      }
+    }
+    if (binding.control_space == ParallelControlSpace::LogicalJoint &&
+        (!dq_logical || !tau_logical)) {
+      // Logical output is the control coordinate: the observation above stays
+      // read-only, but the active feedback has no usable pair and a nonzero
+      // logical command is refused (the old behavior).
+      InvalidatePair(&a, &b, true);
       if (bench_pose_.available) {
         bench_pose_.joint_valid[first] = false;
         bench_pose_.joint_valid[second] = false;
@@ -675,35 +779,24 @@ protocol::FeedbackSnapshot RealBackend::Read(protocol::TimeUs now_us) {
       continue;
     }
     state.usable = true;
-    state.rx_stamp_us = MinStamp(a.rx_stamp_us, b.rx_stamp_us);
-    state.newest_rx_stamp_us = MaxStamp(a.rx_stamp_us, b.rx_stamp_us);
-    if (pair.pitch_roll) {
-      // PR mode replaces both slots with task space.
-      if (!WritePrFeedback(pr, state.jacobian, a, b, &a, &b)) {
-        state.usable = false;
-        InvalidatePair(&a, &b, true);
-      }
+    if (binding.control_space == ParallelControlSpace::LogicalJoint) {
+      // The active slots are the logical joints; replace both with task space.
+      WriteLogicalFeedback(logical, *dq_logical, *tau_logical, a, b, &a, &b);
     } else {
-      // Keep both receive stamps so the runtime checks both age and causality
-      // of the pair. Frequency is limited by its slower source.
+      // Direct motor control keeps the calibrated motor reading in the active
+      // slots; only the pair's slower frequency is shared. An
+      // observation-only projection failure above did not invalidate it.
       const double frequency = ConservativeFrequency(a.freq_hz, b.freq_hz);
       a.freq_hz = frequency;
       b.freq_hz = frequency;
     }
     if (bench_pose_.available) {
-      // Reuse the current read's PR closure for the display, even in AB mode.
-      const bool usable = state.usable;
-      bench_pose_.joint_valid[first] = usable;
-      bench_pose_.joint_valid[second] = usable;
-      if (usable) {
-        if (pair.pitch_roll) {
-          bench_pose_.measured_q[first] = a.q;
-          bench_pose_.measured_q[second] = b.q;
-        } else {
-          bench_pose_.measured_q[first] = pr[0];
-          bench_pose_.measured_q[second] = pr[1];
-        }
-      }
+      // The Bench view always renders the logical layout, whichever coordinate
+      // the policy controls.
+      bench_pose_.joint_valid[first] = true;
+      bench_pose_.joint_valid[second] = true;
+      bench_pose_.measured_q[first] = logical[0];
+      bench_pose_.measured_q[second] = logical[1];
     }
   }
   return snapshot;
@@ -738,11 +831,11 @@ WriteResult RealBackend::Write(protocol::TimeUs now_us,
   }
   TorqueOutput mapped = output;
   if (config_.hardware) {
-    const auto &pairs = config_.hardware->parallel_ankles;
+    const auto &bindings = config_.parallel_bindings;
     for (std::size_t index = 0; index < pair_count_; ++index) {
-      const ParallelAnkleConfig &pair = pairs[index];
-      const std::size_t first = pair.slots[0];
-      const std::size_t second = pair.slots[1];
+      const ParallelBindingConfig &pair = bindings[index];
+      const std::size_t first = pair.active_slots[0];
+      const std::size_t second = pair.active_slots[1];
       if (first >= output.count || second >= output.count ||
           first >= protocol::kMaxJoints || second >= protocol::kMaxJoints ||
           first == second) {
@@ -762,26 +855,27 @@ WriteResult RealBackend::Write(protocol::TimeUs now_us,
       if (!state.usable ||
           !IsFreshForWrite(state.rx_stamp_us, state.newest_rx_stamp_us, now_us,
                            config_.timeouts.feedback_us)) {
-        result.error_code = kAnkleFeedbackUnavailableError;
+        result.error_code = kParallelFeedbackUnavailableError;
         return result;
       }
-      AnklePair tau_ab{};
-      if (pair.pitch_roll) {
-        const AnklePair tau_pr{output.torque[first], output.torque[second]};
-        if (!MapPrTorque(state.jacobian, tau_pr, &tau_ab)) {
-          result.error_code = kAnkleMappingError;
+      AxisPair tau_motor{};
+      if (pair.control_space == ParallelControlSpace::LogicalJoint) {
+        const AxisPair tau_logical{output.torque[first], output.torque[second]};
+        if (!MapLogicalTorque(state.jacobian, tau_logical, &tau_motor)) {
+          result.error_code = kParallelMappingError;
           return result;
         }
       } else {
-        // AB stays in its own coordinate; only the common physical cap applies.
-        tau_ab = {output.torque[first], output.torque[second]};
+        // A direct motor command stays in its own coordinate; only the common
+        // physical cap applies.
+        tau_motor = {output.torque[first], output.torque[second]};
       }
-      if (!ScalePairToActuatorLimits(pair, &tau_ab)) {
-        result.error_code = kAnkleMappingError;
+      if (!ScalePairToActuatorLimits(pair, &tau_motor)) {
+        result.error_code = kParallelMappingError;
         return result;
       }
-      mapped.torque[first] = tau_ab[0];
-      mapped.torque[second] = tau_ab[1];
+      mapped.torque[first] = tau_motor[0];
+      mapped.torque[second] = tau_motor[1];
     }
   }
   return port_->SendTorque(mapped);
@@ -794,6 +888,8 @@ void RealBackend::Close() {
   lease_.Release();
   initialized_ = false;
   pair_count_ = 0;
+  binding_count_ = 0;
+  parallel_feedback_ = ParallelFeedbackSnapshot{};
   ResetPairStates();
 }
 

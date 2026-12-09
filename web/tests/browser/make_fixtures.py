@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Deterministic record fixtures for the real-browser workbench tests.
 
-Writes runtime chunks with the schema-v4 layout, an application JSONL stream, a
-second runtime run with different joint names, a corrupted chunk and an empty
-fault stream. Nothing here is used by the product; it only gives the browser a
-stable experiment to open.
+Writes schema-v4 runtime chunks, schema-v5 direct-motor and logical-joint
+parallel runs with the same fixed-width binding extension the recorder writes,
+an application JSONL stream, a second runtime run with different joint names, a
+corrupted chunk and an empty fault stream. Nothing here is used by the product;
+it only gives the browser a stable experiment to open.
 """
 
 from __future__ import annotations
@@ -22,9 +23,81 @@ JOINTS = ["left_hip", "right_hip", "left_knee", "right_knee"]
 BOOT_ID = "web-boot"
 RUNTIME_ID = "11" * 16
 SESSION_ID = "22" * 16
+PARALLEL_BINDING = "ankle"
+PARALLEL_ACTUATORS = ["ankle_motor_a", "ankle_motor_b"]
+PARALLEL_LOGICAL_JOINTS = ["ankle_roll", "ankle_pitch"]
+PARALLEL_CONTROL_SPACE = "direct_motor"
+PARALLEL_SOURCES = {
+    "actuators": ["real_measured", "real_measured"],
+    "logical_joints": ["shared_solver_derived", "shared_solver_derived"],
+}
+PARALLEL_BINDINGS = [
+    {
+        "name": PARALLEL_BINDING,
+        "actuators": PARALLEL_ACTUATORS,
+        "logical_joints": PARALLEL_LOGICAL_JOINTS,
+        "control_space": PARALLEL_CONTROL_SPACE,
+        "sources": PARALLEL_SOURCES,
+    }
+]
+# The logical-control run keeps the same canonical IDs but moves the measured
+# side: logical joints are measured and the direct motors are derived.
+PARALLEL_LOGICAL_SOURCES = {
+    "actuators": ["shared_solver_derived", "shared_solver_derived"],
+    "logical_joints": ["real_measured", "real_measured"],
+}
+PARALLEL_LOGICAL_BINDINGS = [
+    {
+        "name": PARALLEL_BINDING,
+        "actuators": PARALLEL_ACTUATORS,
+        "logical_joints": PARALLEL_LOGICAL_JOINTS,
+        "control_space": "logical_joint",
+        "sources": PARALLEL_LOGICAL_SOURCES,
+    }
+]
+# The recorder's source values: unavailable 0, real measured 1,
+# shared solver derived 2, simulation engine feedback 3, solved 4.
+SOURCE_REAL = 1
+SOURCE_DERIVED = 2
 
 
-def _chunk(rows: list[dict], joint_count: int) -> bytes:
+def _binding_bytes(binding: dict) -> bytes:
+    payload = bytearray()
+    for side in ("actuators", "logical_joints"):
+        for axis in binding[side]:
+            payload += struct.pack(
+                "<Bd Bd Bd I",
+                axis["position_valid"],
+                axis["position"],
+                axis["velocity_valid"],
+                axis["velocity"],
+                axis["feedback_torque_valid"],
+                axis["feedback_torque"],
+                axis["source"],
+            )
+    payload += struct.pack(
+        "<BBQQQ",
+        binding["pair_valid"],
+        binding["motor_stamps_valid"],
+        binding["motor_rx_stamp_us"][0],
+        binding["motor_rx_stamp_us"][1],
+        binding["motor_skew_us"],
+    )
+    for rotor in binding["rotor"]:
+        payload += struct.pack(
+            "<BdddQ",
+            rotor["available"],
+            rotor["position_rad"],
+            rotor["velocity_rad_s"],
+            rotor["current_a"],
+            rotor["rx_stamp_us"],
+        )
+    return bytes(payload)
+
+
+def _chunk(
+    rows: list[dict], joint_count: int, parallel_binding_count: int = 0
+) -> bytes:
     columns = [
         "q",
         "dq",
@@ -79,10 +152,19 @@ def _chunk(rows: list[dict], joint_count: int) -> bytes:
     for row in rows:
         for joint in range(joint_count):
             payload += bytes([1 if row["joint_valid"][joint] else 0])
+    if parallel_binding_count:
+        for row in rows:
+            bindings = row.get("parallel", [])
+            count = min(len(bindings), parallel_binding_count)
+            payload += struct.pack("<I", count)
+            for binding in bindings[:count]:
+                payload += _binding_bytes(binding)
+            for _ in range(count, parallel_binding_count):
+                payload += bytes(216)
     header = struct.pack(
         "<8sIIIIQQQQII",
         b"IRMVCH01",
-        4,
+        5 if parallel_binding_count else 4,
         joint_count,
         len(rows),
         len(payload),
@@ -132,12 +214,90 @@ def _runtime_row(index: int, joints: int, base: int = BASE_US) -> dict:
     }
 
 
-def _runtime_meta(joints: list[str]) -> dict:
+def _parallel_row(
+    index: int, base: int = BASE_US, control_space: str = PARALLEL_CONTROL_SPACE
+) -> dict:
+    phase = index / 24.0
+    # In direct-motor control the motor side is measured and the logical side is
+    # the SDK's derived output. Logical control swaps both values and sources.
+    # A four-row velocity gap exercises invalid-is-not-zero rendering.
+    logical = control_space == "logical_joint"
+    velocity_valid = not 8 <= index < 12
+
+    def axis(position, velocity, torque, source, valid=velocity_valid):
+        return {
+            "position": position,
+            "position_valid": True,
+            "velocity": velocity,
+            "velocity_valid": valid,
+            "feedback_torque": torque,
+            "feedback_torque_valid": True,
+            "source": source,
+        }
+
+    stamp = base + index * STEP_US
+    if logical:
+        actuators = [
+            axis(
+                1.21 + 0.02 * math.sin(phase),
+                1.22 + 0.01 * math.cos(phase),
+                1.23,
+                SOURCE_DERIVED,
+            ),
+            axis(-1.31 + 0.02 * math.cos(phase), -1.32, -1.33, SOURCE_DERIVED),
+        ]
+        logical_joints = [
+            axis(-1.51 + 0.02 * math.sin(phase), 1.42, -1.43, SOURCE_REAL),
+            axis(1.41 + 0.02 * math.cos(phase), 1.52, 1.53, SOURCE_REAL),
+        ]
+    else:
+        actuators = [
+            axis(
+                0.21 + 0.02 * math.sin(phase),
+                0.22 + 0.01 * math.cos(phase),
+                0.23,
+                SOURCE_REAL,
+            ),
+            axis(-0.31 + 0.02 * math.cos(phase), -0.32, -0.33, SOURCE_REAL),
+        ]
+        logical_joints = [
+            axis(0.41 + 0.02 * math.sin(phase), 0.42, 0.43, SOURCE_DERIVED),
+            axis(-0.51 + 0.02 * math.cos(phase), -0.52, -0.53, SOURCE_DERIVED),
+        ]
     return {
-        "schema_version": 4,
+        "actuators": actuators,
+        "logical_joints": logical_joints,
+        "pair_valid": True,
+        "motor_stamps_valid": True,
+        "motor_rx_stamp_us": [stamp + 1, stamp + 2],
+        "motor_skew_us": 1,
+        "rotor": [
+            {
+                "available": True,
+                "position_rad": 0.61 + 0.02 * math.sin(phase),
+                "velocity_rad_s": 0.62,
+                "current_a": 0.63,
+                "rx_stamp_us": stamp + 3,
+            },
+            {
+                "available": False,
+                "position_rad": 0.0,
+                "velocity_rad_s": 0.0,
+                "current_a": 0.0,
+                "rx_stamp_us": 0,
+            },
+        ],
+    }
+
+
+def _runtime_meta(
+    joints: list[str], parallel_bindings: list[dict] | None = None
+) -> dict:
+    meta = {
+        "schema_version": 5 if parallel_bindings else 4,
         "config_id": "a" * 64,
         "layout_id": "b" * 64,
-        "backend": "fake",
+        "backend": "real" if parallel_bindings else "fake",
         "control_hz": 500.0,
         "sample_hz": 100,
         "joint_count": len(joints),
@@ -167,6 +327,9 @@ def _runtime_meta(joints: list[str]) -> dict:
             }
         },
     }
+    if parallel_bindings:
+        meta["parallel_bindings"] = parallel_bindings
+    return meta
 
 
 def _write_fault(directory: Path, seq: int, detected: int, message: str) -> None:
@@ -202,15 +365,25 @@ def write_runtime(
     rows: int,
     base: int = BASE_US,
     faults: bool = True,
+    parallel_bindings: list[dict] | None = None,
 ) -> Path:
     path = directory / name
     path.mkdir(parents=True, exist_ok=True)
     samples = [_runtime_row(index, len(joints), base) for index in range(rows)]
+    if parallel_bindings:
+        control_space = parallel_bindings[0].get(
+            "control_space", PARALLEL_CONTROL_SPACE
+        )
+        for sample in samples:
+            sample["parallel"] = [
+                _parallel_row(sample["state_seq"] - 1000, base, control_space)
+            ]
     chunks = []
+    binding_count = len(parallel_bindings) if parallel_bindings else 0
     for start in range(0, rows, 900):
         subset = samples[start : start + 900]
         filename = f"chunk_{start // 900:06d}.bin"
-        (path / filename).write_bytes(_chunk(subset, len(joints)))
+        (path / filename).write_bytes(_chunk(subset, len(joints), binding_count))
         chunks.append(
             {
                 "file": filename,
@@ -221,11 +394,13 @@ def write_runtime(
                 "last_state_seq": subset[-1]["state_seq"],
             }
         )
-    (path / "meta.json").write_text(json.dumps(_runtime_meta(joints)), encoding="utf-8")
+    (path / "meta.json").write_text(
+        json.dumps(_runtime_meta(joints, parallel_bindings)), encoding="utf-8"
+    )
     (path / "index.json").write_text(
         json.dumps(
             {
-                "schema_version": 4,
+                "schema_version": 5 if parallel_bindings else 4,
                 "complete": True,
                 "joint_count": len(joints),
                 "rows_recorded": rows,
@@ -363,6 +538,20 @@ def build(root: Path) -> None:
     root.mkdir(parents=True, exist_ok=True)
     write_runtime(root, "run_web_a", JOINTS, 1200)
     write_runtime(root, "run_web_b", ["waist"], 20, base=BASE_US + 50_000)
+    write_runtime(
+        root,
+        "run_web_parallel",
+        PARALLEL_ACTUATORS,
+        120,
+        parallel_bindings=PARALLEL_BINDINGS,
+    )
+    write_runtime(
+        root,
+        "run_web_parallel_logical",
+        PARALLEL_ACTUATORS,
+        120,
+        parallel_bindings=PARALLEL_LOGICAL_BINDINGS,
+    )
     write_application(root, "app_run_web", 1200)
     foreign = write_application(root, "app_run_foreign", 20)
     meta = json.loads((foreign / "meta.json").read_text(encoding="utf-8"))

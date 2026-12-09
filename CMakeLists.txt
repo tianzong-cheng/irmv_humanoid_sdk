@@ -92,9 +92,11 @@ target_link_libraries(protocol_test PRIVATE irmv_protocol)
 add_test(NAME protocol_test COMMAND protocol_test)
 set_tests_properties(protocol_test PROPERTIES LABELS core)
 
-add_library(irmv_ankle_kinematics src/hardware/parallel_ankle.cpp)
-target_compile_features(irmv_ankle_kinematics PUBLIC cxx_std_17)
-target_include_directories(irmv_ankle_kinematics PUBLIC "${PROJECT_SOURCE_DIR}/include")
+add_library(irmv_parallel_joint_kinematics src/kinematics/parallel_joint.cpp)
+target_compile_features(irmv_parallel_joint_kinematics PUBLIC cxx_std_17)
+target_include_directories(
+  irmv_parallel_joint_kinematics PUBLIC "${PROJECT_SOURCE_DIR}/include"
+)
 
 add_library(
   irmv_configuration
@@ -111,7 +113,8 @@ target_include_directories(
     "$<INSTALL_INTERFACE:include>"
 )
 target_link_libraries(
-  irmv_configuration PRIVATE nlohmann_json::nlohmann_json irmv_ankle_kinematics
+  irmv_configuration PRIVATE nlohmann_json::nlohmann_json
+    irmv_parallel_joint_kinematics
 )
 
 add_executable(robot_layers_test tests/unit/robot_layers_test.cpp)
@@ -448,7 +451,7 @@ target_include_directories(
 )
 target_link_libraries(
   irmv_hardware PUBLIC irmv_configuration irmv_protocol
-  PRIVATE irmv_ankle_kinematics
+  PRIVATE irmv_parallel_joint_kinematics
 )
 if(IRMV_HAS_REAL_BACKEND)
   target_compile_definitions(irmv_hardware PRIVATE IRMV_HAS_REAL_BACKEND=1)
@@ -457,7 +460,7 @@ endif()
 
 add_executable(parallel_ankle_test tests/unit/parallel_ankle_test.cpp)
 target_include_directories(parallel_ankle_test PRIVATE "${PROJECT_SOURCE_DIR}/tests")
-target_link_libraries(parallel_ankle_test PRIVATE irmv_hardware)
+target_link_libraries(parallel_ankle_test PRIVATE irmv_parallel_joint_kinematics)
 add_test(NAME parallel_ankle_test COMMAND parallel_ankle_test)
 set_tests_properties(parallel_ankle_test PROPERTIES LABELS core)
 
@@ -1281,6 +1284,38 @@ set_tests_properties(
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
 )
 
+# The recorder-bound sample composition lives in the runtime loop's translation
+# unit. This focused test drives that exact composition without DDS, a device or
+# a process, covering the bench-pose validity of a paired Sim sample.
+add_executable(
+  runtime_record_test tests/unit/runtime_record_test.cpp src/runtime/runtime_loop.cpp
+)
+target_compile_features(runtime_record_test PRIVATE cxx_std_17)
+target_include_directories(
+  runtime_record_test
+  PRIVATE
+    "${PROJECT_SOURCE_DIR}/include"
+    "${PROJECT_SOURCE_DIR}/tests"
+)
+target_link_libraries(
+  runtime_record_test
+  PRIVATE
+    irmv_runtime
+    irmv_transport
+    irmv_telemetry
+    irmv_build_identity
+    nlohmann_json::nlohmann_json
+    Threads::Threads
+)
+add_test(NAME runtime_record_test COMMAND runtime_record_test)
+set_tests_properties(
+  runtime_record_test
+  PROPERTIES
+    LABELS core
+    TIMEOUT 120
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+)
+
 add_test(
   NAME runtime_cli_test
   COMMAND
@@ -1352,6 +1387,24 @@ target_link_libraries(
   read_record PRIVATE irmv_telemetry nlohmann_json::nlohmann_json
 )
 irmv_add_build_identity_gate(read_record)
+
+# The operator export path for a version-5 paired run: the reader's per-sample
+# JSON and the NPZ archive must both carry the parallel extension, while a v4
+# run keeps exactly its old output.
+add_test(
+  NAME parallel_record_export_test
+  COMMAND
+    "${Python3_EXECUTABLE}"
+    "${PROJECT_SOURCE_DIR}/tests/unit/parallel_record_export_test.py"
+    "$<TARGET_FILE:read_record>"
+)
+set_tests_properties(
+  parallel_record_export_test
+  PROPERTIES
+    LABELS core
+    TIMEOUT 120
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+)
 
 # The read-only experiment web bridge: a JSONL stdin/stdout process that
 # answers catalog and metadata questions about one records root. It is a pure
@@ -1845,7 +1898,8 @@ target_compile_features(irmv_simulation_drivers PUBLIC cxx_std_17)
 target_include_directories(irmv_simulation_drivers PUBLIC "${PROJECT_SOURCE_DIR}/include")
 target_link_libraries(irmv_simulation_drivers PUBLIC irmv_transport irmv_simulation_endpoint
   irmv_simulation_clock irmv_hardware nlohmann_json::nlohmann_json)
-foreach(target robot_runtime scenario_test real_backend_runtime application)
+foreach(target robot_runtime scenario_test runtime_record_test
+        real_backend_runtime application)
   if(TARGET ${target})
     target_link_libraries(${target} PRIVATE irmv_simulation_drivers)
   endif()

@@ -263,6 +263,133 @@ class ValidationTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_model(model, dict(config, imu_body="missing"))
 
+    def test_shared_converter_uses_model_order_for_reversed_policy(self):
+        """Real CPU converter regression: reversed policy order, nonzero stance."""
+        import hashlib
+        import json
+        import tempfile
+        from unittest.mock import patch
+
+        import mujoco
+        from prepare_simulation_asset import prepare_asset
+
+        inertia = '<inertial><mass value="1"/><inertia ixx=".1" iyy=".1" izz=".1" ixy="0" ixz="0" iyz="0"/></inertial>'
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            urdf = p / "robot.urdf"
+            urdf.write_text(f"""<robot name="reversed-model">
+              <link name="base">{inertia}<collision><origin xyz="0 0 -.1"/><geometry><box size=".2 .2 .1"/></geometry></collision></link>
+              <link name="link0">{inertia}</link>
+              <link name="link1">{inertia}</link>
+              <joint name="j0" type="revolute"><parent link="base"/><child link="link0"/><origin xyz="0 -.1 0"/><axis xyz="0 0 1"/><limit lower="-1" upper="1" effort="21" velocity="11"/></joint>
+              <joint name="j1" type="revolute"><parent link="base"/><child link="link1"/><origin xyz="0 .1 0"/><axis xyz="0 0 1"/><limit lower="-1" upper="1" effort="22" velocity="12"/></joint>
+            </robot>""")
+            policy = p / "policy.onnx"
+            policy.write_bytes(b"reversed policy")
+            contract = dict(
+                source=dict(
+                    asset_revision=hashlib.sha256(urdf.read_bytes()).hexdigest()
+                ),
+                action=dict(
+                    joints=["j1", "j0"],
+                    default_q=[0.3, 0.1],
+                    kp=[10, 10],
+                    kd=[1, 1],
+                ),
+            )
+            reference = p / "model.json"
+            reference.write_text(
+                json.dumps(
+                    dict(
+                        schema_version=1,
+                        joints=[
+                            dict(
+                                name="j0",
+                                position_min=-1,
+                                position_max=1,
+                                velocity_limit=10,
+                                torque_limit=10,
+                            ),
+                            dict(
+                                name="j1",
+                                position_min=-1,
+                                position_max=1,
+                                velocity_limit=10,
+                                torque_limit=10,
+                            ),
+                        ],
+                        parallel_bindings=[dict(name="ankle")],
+                    )
+                )
+            )
+            profile = p / "simulation.json"
+            profile.write_text(
+                json.dumps(
+                    dict(
+                        schema_version=1,
+                        engine="mujoco_warp",
+                        physics_dt_us=1000,
+                        physics=dict(
+                            self_collision=False,
+                            foot_armature=0.01,
+                            leg_armature=0.01,
+                            joint_damping=0,
+                            joint_frictionloss=0,
+                            contact_friction=[1, 0.005, 0.0001],
+                            ground_clearance_m=0.002,
+                        ),
+                    )
+                )
+            )
+            with (
+                patch(
+                    "prepare_simulation_asset.subprocess.check_output",
+                    return_value=json.dumps(contract).encode(),
+                ),
+                patch(
+                    "prepare_simulation_asset.engine_identity",
+                    return_value=("e" * 64, {}),
+                ),
+            ):
+                bundle = prepare_asset(
+                    urdf,
+                    policy,
+                    p / "prepared",
+                    profile,
+                    sys.executable,
+                    reference_model=reference,
+                    imu_link="base",
+                )
+            self.assertEqual(bundle["names"], ["j0", "j1"])
+            self.assertEqual(bundle["physical_limits"], [(11.0, 21.0), (12.0, 22.0)])
+            self.assertEqual(bundle["initial_joint_position"], {"j0": 0.1, "j1": 0.3})
+            self.assertEqual(
+                bundle["joint_mapping"],
+                {
+                    "j0": dict(joint="j0", actuator="j0"),
+                    "j1": dict(joint="j1", actuator="j1"),
+                },
+            )
+            manifest = json.loads(
+                bundle["path"].with_suffix(".manifest.json").read_text()
+            )
+            self.assertEqual(
+                manifest["initial_geometry"]["initial_joint_position"], [0.1, 0.3]
+            )
+            self.assertEqual(
+                manifest["engine_mapping"],
+                [
+                    dict(joint="j0", actuator="j0"),
+                    dict(joint="j1", actuator="j1"),
+                ],
+            )
+            model = mujoco.MjModel.from_xml_path(str(bundle["path"]))
+            actuator_names = [
+                mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_ACTUATOR, index)
+                for index in range(model.nu)
+            ]
+            self.assertEqual(actuator_names, ["j0", "j1"])
+
     def test_launch_snapshot_binds_the_private_prepared_asset(self):
         import hashlib
         import json

@@ -125,12 +125,37 @@ def main() -> int:
     index_limit = limits["additionalProperties"]
     assert set(index_limit["required"]) == {"min", "max"}
     assert index_limit["additionalProperties"] is False
-    spaces = run["properties"]["ankle_control_space"]
+    spaces = run["properties"]["parallel_control_space"]
     assert spaces["propertyNames"] == {"$ref": "#/$defs/jointName"}
-    assert spaces["additionalProperties"] == {"enum": ["ab", "pr"]}
-    skew = run["properties"]["ankle_feedback_skew_us"]
+    assert spaces["additionalProperties"] == {"enum": ["direct_motor", "logical_joint"]}
+    skew = run["properties"]["parallel_feedback_skew_us"]
     assert skew["propertyNames"] == {"$ref": "#/$defs/jointName"}
     assert skew["additionalProperties"] == {"$ref": "#/$defs/positiveTimeUs"}
+    profiles = run["properties"]["parallel_control_profiles"]
+    assert profiles["type"] == "array"
+    entry = profiles["items"]
+    assert entry["additionalProperties"] is False
+    assert set(entry["required"]) == {"selection", "overrides"}
+    assert set(entry["properties"]["selection"]["additionalProperties"]["enum"]) == {
+        "direct_motor",
+        "logical_joint",
+    }
+    overrides = entry["properties"]["overrides"]
+    assert overrides["additionalProperties"] is False
+    assert set(overrides["properties"]) == {
+        "joint_position_limits",
+        "runtime",
+        "application",
+    }
+    assert set(overrides["properties"]["runtime"]["properties"]) == {
+        "damping",
+        "safety",
+        "continuity",
+    }
+    assert set(overrides["properties"]["application"]["properties"]) == {
+        "initialization",
+        "policy",
+    }
 
     # The instance is the only layer that names the backend; a Real unit owns
     # device bindings and encoder zeros, a Sim unit owns only the simulation
@@ -171,8 +196,15 @@ def main() -> int:
     # The model owns the fixed hardware composition: bus definitions without
     # the per-unit device binding, motor assignments without the encoder zero,
     # and only the IMU baud rate.
-    parallel = model["$defs"]["parallelAnkle"]
-    assert set(parallel["required"]) == {"name", "ab", "pr", "geometry"}
+    parallel = model["$defs"]["parallelBinding"]
+    assert set(parallel["required"]) == {
+        "name",
+        "actuators",
+        "logical_joints",
+        "mechanism",
+        "geometry",
+    }
+    assert parallel["properties"]["mechanism"]["enum"] == ["two_rod_ankle"]
     assert "max_feedback_skew_us" not in parallel["properties"]
     bus_schema = model["$defs"]["bus"]
     assert set(bus_schema["required"]) == {
@@ -193,16 +225,22 @@ def main() -> int:
         "reduction_ratio",
         "torque_constant",
     }
+    for key in ("position_min", "position_max", "velocity_limit", "torque_limit"):
+        assert key in actuator["properties"], key
+    limit_fields = {"position_min", "position_max", "velocity_limit", "torque_limit"}
+    assert set(actuator["dependentRequired"]) == limit_fields
+    for key, required in actuator["dependentRequired"].items():
+        assert set(required) == limit_fields - {key}, key
     assert "encoder_offset" not in actuator["properties"]
     assert actuator["properties"]["motor_model"]["minLength"] == 1
     assert model["properties"]["imu"]["required"] == ["baudrate"]
     assert model["properties"]["imu"]["properties"].keys() == {"baudrate"}
-    assert model["dependentRequired"]["parallel_ankles"] == ["buses", "actuators"]
+    assert model["dependentRequired"]["parallel_bindings"] == ["buses", "actuators"]
     assert model["dependentRequired"]["buses"] == ["actuators"]
     assert model["dependentRequired"]["actuators"] == ["buses"]
     assert model["dependentRequired"]["imu"] == ["buses", "actuators"]
     fixture_model = fixtures["model"]
-    for key in ("buses", "actuators", "imu", "parallel_ankles"):
+    for key in ("buses", "actuators", "imu", "parallel_bindings"):
         assert key not in fixture_model
 
     # The simulation document is one flat layer: engine identity, timing,

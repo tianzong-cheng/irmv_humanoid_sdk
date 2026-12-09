@@ -29,6 +29,29 @@ Live launch requires asset-manifest `collision_support_version=1`; older
 declarations must be regenerated with `prepare_simulation_asset.py`, not patched
 or grandfathered. Historical records remain available for offline analysis.
 
+A model that declares `parallel_bindings` can be shared by Real and Simulation.
+The prepared engine stays natively logical: `joint_mapping` is keyed by the
+model's logical joints and every launch spawns the asset at that logical stance,
+regardless of which control space a run selects. `simulation.json` must declare
+one `parallel_channels.<binding>` entry per binding. The shipped socket adapter
+declares `{"feedback": ["logical_joint"], "torque": "logical_joint"}` and keeps
+the existing wire shape; it never advertises an independently supplied motor
+channel it cannot transport. An in-process adapter that truly supplies both
+native sides may advertise `actuator` feedback as well, or make actuator the
+torque space, and the strict loader derives both slot sets from the explicit
+mapping. The Simulation backend preserves each supplied native side for
+observation and converts a command at most once at the SDK/engine boundary. A
+nonzero command that needs missing, singular or non-current geometry is refused
+before queueing; exact zero remains valid. Observation-only projection failure
+never alters a supplied native logical control channel.
+
+Provisioned `parallel_control_profiles` may select different policy bytes while
+reusing one prepared asset. Preparation binds every present profile policy's
+exact SHA-256 in the manifest (in addition to the historical single
+`policy_sha256`), and verification admits only those exact bytes; it never drops
+policy attestation. The active policy layout is exposed to SDK evidence by name,
+while engine evidence and engine ordering keep the native logical names.
+
 The DDS dependency is the matched CycloneDDS 11.0.1 pair (C runtime and C++
 binding, commits recorded in `cmake/Dependencies.cmake`). It carries the upstream
 fix for the listener-argument use-after-free that could crash a process during

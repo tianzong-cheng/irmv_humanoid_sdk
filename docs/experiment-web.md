@@ -223,14 +223,15 @@ Sim Bench readiness are simulated evidence about the simulated robot; they are
 never measured hardware or a physical standby claim.
 
 URDF joint names must match the runtime joint layout exactly. For a parallel
-ankle, the active layout may be AB: the view never relabels AB as PR. When the
-runtime supplies the optional complete trio `bench_pose_joints`,
-`bench_pose_measured_q` and `bench_pose_joint_valid`, those SDK-resolved output
-coordinates are used; an incomplete trio, an unknown name or a missing
-measurement makes the view unavailable. Without the trio, the normal runtime
-`joints`/`measured_q` layout is used. For a PR-configured ankle that is already
-the solved output coordinate; an AB layout whose URDF names PR joints remains
-an explicit unresolved-mapping state.
+ankle, the active layout may be direct motor: the view never relabels
+direct-motor values as logical joints. When the runtime supplies the optional
+complete trio `bench_pose_joints`, `bench_pose_measured_q` and
+`bench_pose_joint_valid`, those SDK-resolved logical-joint coordinates are
+used; an incomplete trio, an unknown name or a missing measurement makes the
+view unavailable. Without the trio, the normal runtime `joints`/`measured_q`
+layout is used. For a logical-joint-configured ankle that is already the solved
+output coordinate; a direct-motor layout whose URDF names logical joints
+remains an explicit unresolved-mapping state.
 
 ## Chart interaction
 
@@ -245,6 +246,22 @@ an explicit unresolved-mapping state.
 - Legends identify each curve by joint/source, signal and unit, using the same
   color and line style as the trace. Hover a legend entry to
   emphasize its trace; use its close button to remove that signal.
+- A run that declares parallel bindings shows each binding as one group with a
+  **Direct motors** subgroup and a **Logical joints** subgroup. Both subgroups
+  always appear; the binding's control mode is a group label, never a filter.
+  Each subgroup has the binding's two ordered axes, and every axis exposes the
+  same **Position** [rad], **Velocity** [rad/s] and **Feedback torque** [Nm]
+  signals with the same invalid-value gap semantics. A source badge in the
+  signal tree and chart legend names where that axis came from: **Real
+  feedback**, **SDK-derived** (estimated by the SDK solver, not measured),
+  **Simulation engine feedback**, or **Simulation engine solved**. A Real run
+  that recorded raw rotor diagnostics exposes them under the direct motor's
+  optional **Raw rotor details**: rotor position [rad], velocity [rad/s] and
+  current [A]. They are a per-motor drill-down, not one of the symmetric axis
+  signals, are committed history only, and an unavailable rotor publishes no
+  values instead of zeros. They are never fabricated as logical-axis fields.
+  Switching between direct-motor and logical-joint control keeps the canonical
+  signal IDs and units but changes the plotted values and source badges.
 - Value axes group signals automatically by physical quantity and unit. The
   unit beside each legend entry identifies its axis. Ctrl-drag adjusts all
   value axes in that chart using the same selected vertical band.

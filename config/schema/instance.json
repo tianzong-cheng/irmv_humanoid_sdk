@@ -4,7 +4,7 @@
   "title": "IRMV robot instance",
   "type": "object",
   "additionalProperties": false,
-  "$comment": "Instance layer of the three-layer configuration: one physical unit. It names the robot model and is the only layer that declares the backend. A Real instance owns the per-unit calibration and device binding; a Sim instance only references the simulation document; a Fake instance is only its model reference. It never contains gains, runtime limits, a control-space choice, motor installation facts or bus bit rates. robot_model and simulation are resolved relative to the directory of this file. Cross-file rules enforced by the loader, not by this schema: the active physical actuator set comes from the model, every physical actuator of the model has exactly one actuators entry and no extra entry, every bus name in the model has exactly one buses entry and no extra entry, each bound (device_type, device_index, channel) is unique, only Real may use parallel ankles, and the instance imu and model imu must be present together.",
+  "$comment": "Instance layer of the three-layer configuration: one physical unit. It names the robot model and is the only layer that declares the backend. A Real instance owns the per-unit calibration and device binding; a Sim instance only references the simulation document; a Fake instance is only its model reference. It never contains gains, runtime limits, a control-space choice, motor installation facts or bus bit rates. robot_model and simulation are resolved relative to the directory of this file. actuators is keyed by motor: an independent joint's one-to-one actuator or a parallel binding's actuator name. Cross-file rules enforced by the loader, not by this schema: the active motor set comes from the model and the run's resolved control space, every such motor has exactly one actuators entry and no extra entry, every bus name in the model has exactly one buses entry and no extra entry, each bound (device_type, device_index, channel) is unique, only Real may use parallel bindings, and the instance imu and model imu must be present together.",
   "required": [
     "schema_version",
     "robot_model",
@@ -59,7 +59,7 @@
       "additionalProperties": {
         "$ref": "#/$defs/actuatorCalibration"
       },
-      "$comment": "Real only. Keyed by the physical actuator logical name: an independent joint's own name, or a parallel pair's AB name. Each entry supplies only the measured encoder zero; bus, motor id, direction, ratio and torque constant are model facts."
+      "$comment": "Real only. Keyed by the model's motor name (an independent joint or a parallel binding actuator); each value is that unit's encoder zero. A bound motor requires its entry even when only the logical side is active; bus, motor id, direction, ratio and torque constant are model facts."
     },
     "imu": {
       "$ref": "#/$defs/imu",

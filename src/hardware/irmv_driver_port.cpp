@@ -80,6 +80,7 @@ class IrmvDriverPort final : public DriverPort {
     protocol::FeedbackSnapshot snapshot;
     snapshot.count = static_cast<std::uint32_t>(joints_.size());
     last_heartbeats_ = HeartbeatEvidence{};
+    last_rotors_ = RotorFeedbackEvidence{};
     if (!opened_) {
       return snapshot;
     }
@@ -92,6 +93,15 @@ class IrmvDriverPort final : public DriverPort {
     for (std::size_t index = 0; index < count; ++index) {
       const configuration::HardwareJointConfig &mapping = joints_[index];
       const upstream::JointSample &sample = raw.joints[index];
+      // Raw rotor diagnostics belong to the same read and are captured before
+      // the conversion below discards them. A never-observed sample stays
+      // unavailable rather than becoming a zero-angle measurement.
+      RotorFeedbackSample &raw_rotor = last_rotors_[index];
+      raw_rotor.available = sample.rx_stamp_us != 0;
+      raw_rotor.position_rad = sample.position_rad;
+      raw_rotor.velocity_rad_s = sample.speed_rad_s;
+      raw_rotor.current_a = sample.current_a;
+      raw_rotor.rx_stamp_us = sample.rx_stamp_us;
       const JointConversion conversion{
           mapping.direction, mapping.reduction_ratio, mapping.encoder_offset,
           mapping.torque_constant};
@@ -120,6 +130,8 @@ class IrmvDriverPort final : public DriverPort {
   HeartbeatEvidence ReadHeartbeatEvidence() override {
     return last_heartbeats_;
   }
+
+  RotorFeedbackEvidence ReadRotorEvidence() override { return last_rotors_; }
 
   WriteResult SendTorque(const TorqueOutput &output) override {
     WriteResult result;
@@ -187,6 +199,7 @@ class IrmvDriverPort final : public DriverPort {
   void Close() noexcept override {
     io_.Close();
     last_heartbeats_ = HeartbeatEvidence{};
+    last_rotors_ = RotorFeedbackEvidence{};
     opened_ = false;
   }
 
@@ -195,6 +208,7 @@ class IrmvDriverPort final : public DriverPort {
   std::vector<configuration::HardwareJointConfig> joints_;
   std::unordered_map<std::string, std::uint32_t> bus_indices_;
   HeartbeatEvidence last_heartbeats_{};
+  RotorFeedbackEvidence last_rotors_{};
   bool opened_{false};
 };
 
