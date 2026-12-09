@@ -1042,7 +1042,7 @@ def main() -> int:
             "queue_capacity": 256,
             "directory": str(killed_runs),
         }
-        killed_config_path = work / "killed.json"
+        killed_config_path = config_path.with_name("killed.json")
         killed_config_path.write_text(json.dumps(killed_config, indent=2))
         killed_log_path = work / "killed-runtime.log"
         with killed_log_path.open("w", encoding="utf-8") as killed_log:
