@@ -4,7 +4,7 @@
   "title": "IRMV robot model",
   "type": "object",
   "additionalProperties": false,
-  "$comment": "Model layer of the three-layer configuration: one revision of a robot model, shared by every unit of that model. `joints` contains logical joints only and `actuators` contains motors only. It owns the logical position/velocity/torque requirements, optional named parallel bindings, and the fixed Real hardware composition: bus definitions (without the per-unit device binding), motor assignments, installation direction, effective reduction ratio, torque constant and optional motor-model metadata. It never contains a serial number, per-unit calibration, bus device indices, an instance's encoded device/channel binding, or user gains. A bound motor carries its own position/velocity/torque limits in its actuator record and those limits, not a logical joint's, are the active bounds when the run selects direct_motor. parallel_bindings, buses and actuators are shared by Real and Sim instances; Sim omits the instance's device and calibration bindings. imu is Real-only, and the loader refuses all of these on Fake. The loader additionally requires unique joint, bus, binding and actuator names, position_min < position_max, positive limits, two distinct actuators and logical joints per binding, no axis or motor shared by two bindings, no name reused between the logical and motor spaces, finite geometry, a branch of exactly -1 or 1, a seed that closes on the configured branch within the motor bounds, exact actuator coverage of the active layout, every model bus bound by the instance, and an instance IMU whenever this model declares imu.",
+  "$comment": "Model layer of the three-layer configuration: one revision of a robot model, shared by every unit of that model. `joints` contains logical joints only and `actuators` contains motors only. It owns the logical position/velocity/torque requirements, optional named parallel bindings, and the fixed Real hardware composition: bus definitions (without the per-unit device binding), motor assignments, installation direction, effective reduction ratio, torque constant and optional motor-model metadata. It never contains a serial number, per-unit calibration, bus device indices, an instance's encoded device/channel binding, or user gains. A bound motor carries its own position/velocity/torque limits in its actuator record and those limits, not a logical joint's, are the active bounds when the run selects direct_motor. parallel_bindings, buses, actuators and imu are shared by Real and Sim documents; a Sim unit may carry the Real wiring and IMU fields, which the loader ignores, while Real requires and validates them. The loader refuses all of these on Fake. The loader additionally requires unique joint, bus, binding and actuator names, position_min < position_max, positive limits, two distinct actuators and logical joints per binding, no axis or motor shared by two bindings, no name reused between the logical and motor spaces, finite geometry, a branch of exactly -1 or 1, a seed that closes on the configured branch within the motor bounds; for Real, exact actuator coverage of the active layout, every model bus bound by the instance, and an instance IMU whenever this model declares imu.",
   "required": [
     "schema_version",
     "model_id",
@@ -13,20 +13,6 @@
     "joints"
   ],
   "dependentRequired": {
-    "buses": [
-      "actuators"
-    ],
-    "actuators": [
-      "buses"
-    ],
-    "imu": [
-      "buses",
-      "actuators"
-    ],
-    "parallel_bindings": [
-      "buses",
-      "actuators"
-    ],
     "urdf_path": [
       "imu_link"
     ],
@@ -87,7 +73,7 @@
       "items": {
         "$ref": "#/$defs/parallelBinding"
       },
-      "$comment": "Real only and optional. Absent means every joint is driven independently; a present array must be nonempty. Each binding names two motors and two logical joints and keeps its own side order."
+      "$comment": "Shared by Real and Sim; optional. Absent means every joint is driven independently; a present array must be nonempty. Each binding names two motors and two logical joints and keeps its own side order. Sim uses the binding-named motors' limits but ignores host wiring."
     },
     "buses": {
       "type": "array",
@@ -95,7 +81,7 @@
       "items": {
         "$ref": "#/$defs/bus"
       },
-      "$comment": "Real only. One entry per physical CAN-FD channel this model uses. Bus names are model-local labels; the instance binds each name to the device_index and channel of one unit."
+      "$comment": "Real hardware wiring; Sim may carry it and ignores it. One entry per physical CAN-FD channel this model uses. Bus names are model-local labels; the instance binds each name to the device_index and channel of one unit."
     },
     "actuators": {
       "type": "object",
@@ -107,7 +93,7 @@
       "additionalProperties": {
         "$ref": "#/$defs/actuator"
       },
-      "$comment": "Real only. Keyed by the motor name: an independent joint's own name (one-to-one actuator) or a parallel binding's actuator name. Values are the fixed hardware composition of that motor; a bound motor additionally carries the position/velocity/torque limits that direct_motor uses. A unit's encoder zero is in the instance, never here."
+      "$comment": "Real hardware wiring; Sim reads only the four limit fields of binding-named motors and ignores every other record and wiring field. Keyed by the motor name: an independent joint's own name (one-to-one actuator) or a parallel binding's actuator name. Values are the fixed hardware composition of that motor; a bound motor additionally carries the position/velocity/torque limits that direct_motor uses. A unit's encoder zero is in the instance, never here."
     },
     "imu": {
       "type": "object",
@@ -123,7 +109,7 @@
           "$comment": "Serial baud rate of the model's IMU. The instance supplies the per-unit hardware_id; the loader requires both together."
         }
       },
-      "$comment": "Real only and optional."
+      "$comment": "Real hardware wiring and optional; Sim may carry it and ignores it."
     },
     "urdf_path": {
       "type": "string",

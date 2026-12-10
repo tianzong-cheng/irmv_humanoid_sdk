@@ -2,9 +2,9 @@
 
 Start with `run.json`, which references `instance.json` through `robot_instance`.
 The instance selects its backend and references `model.json` through
-`robot_model`. A Sim instance also references `simulation.json`; it does not
-need hardware bindings or calibration. Resolve each relative path against the
-file declaring it.
+`robot_model`. A Sim instance also references `simulation.json`; its hardware
+bindings and calibration are optional and ignored, while Real requires and
+validates them. Resolve each relative path against the file declaring it.
 
 | File | Owns |
 | --- | --- |
@@ -324,11 +324,15 @@ The model's `actuators` object defines each motor's `bus`, `motor_id`,
 and optional `motor_model`; a bound motor also carries its four limits. The
 run's `parallel_feedback_skew_us` maps each binding to the maximum receive-stamp
 difference accepted for a pair; it is not geometry or an encoder calibration.
-It is required for a Real run that declares bindings and illegal for Fake and
-Sim.
+It is required for a Real run that declares bindings; a Sim run may carry it,
+and the loader ignores it. Fake rejects it.
 
-A Sim instance specifies `backend: "sim"` and `simulation: "simulation.json"`
-instead of hardware fields. The referenced file owns the XML path and digest,
+The Real bus, motor, calibration and IMU fields are declared in the shared
+model and instance documents. A Sim instance specifies `backend: "sim"` and
+`simulation: "simulation.json"` and may keep those Real-only fields; Simulation
+ignores them (it uses only the limit fields of motors named by a binding),
+while Real requires and validates them. The referenced file owns the XML path
+and digest,
 joint/actuator mapping, body/site/weld names, simulator identity and timing,
 initial scene pose, and optional preparation physics. `model_path` resolves
 against `simulation.json`. Initialization targets and gains remain in `run.json`.

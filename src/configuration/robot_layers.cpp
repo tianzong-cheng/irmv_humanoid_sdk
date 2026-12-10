@@ -405,13 +405,19 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
   const bool sim = result.backend == "sim";
   result.deployment = real ? "real" : sim ? "simulation" : "fake_only";
 
-  // Hardware facts of a non-Real layer are rejected at the layer that carries
-  // them; accepting and ignoring them would let a fixture drift into claiming
-  // wiring that the backend cannot use.
+  // A Sim unit may be launched from the same prepared asset as a Real unit, so
+  // it accepts the Real wiring fields and drops them before validation: without
+  // a host device they have no engine meaning and never reach the effective
+  // configuration. Its run may also carry the Real receive-skew timing, which
+  // is likewise dropped. Fake has no engine-side model facts and stays strict.
   if (!real) {
-    CheckRealOnly(instance, kInstance, "buses");
-    CheckRealOnly(instance, kInstance, "actuators");
-    CheckRealOnly(instance, kInstance, "imu");
+    if (sim) {
+      result.run.erase("parallel_feedback_skew_us");
+    } else {
+      CheckRealOnly(instance, kInstance, "buses");
+      CheckRealOnly(instance, kInstance, "actuators");
+      CheckRealOnly(instance, kInstance, "imu");
+    }
   }
   if (!sim) {
     if (instance.contains("simulation")) {
@@ -457,16 +463,18 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
       Fail("robot_model.actuators", "is required for the Real backend");
     }
   } else if (!sim) {
-    // Fake has no engine-side model facts. Sim shares the model definition
-    // with Real so one prepared asset can serve both: motor records and
-    // parallel bindings stay declarative, while instance calibration and
-    // device bindings remain Real-only.
+    // Fake has no engine-side model facts.
     CheckRealOnly(model, kModel, "buses");
     CheckRealOnly(model, kModel, "actuators");
     CheckRealOnly(model, kModel, "imu");
     CheckRealOnly(model, kModel, "parallel_bindings");
   } else {
-    CheckRealOnly(model, kModel, "imu");
+    // Sim shares the model definition with Real so one prepared asset can
+    // serve both. Bus wiring and the IMU transceiver are host hardware: they
+    // are dropped before validation and never enter the effective identity.
+    // Motor records are pruned to the binding-named limits further below.
+    model.erase("buses");
+    model.erase("imu");
   }
   const auto &joint_specs = Member(model, "joints", kModel);
   if (!joint_specs.is_array() || joint_specs.empty() ||
@@ -581,50 +589,18 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
              "does not name a configured model bus");
       }
     }
-  } else if (sim && model.contains("buses")) {
-    auto &buses = model.at("buses");
-    if (!buses.is_array() || buses.empty()) {
-      Fail("robot_model.buses", "must be a non-empty array");
-    }
-    for (std::size_t index = 0; index < buses.size(); ++index) {
-      const auto field = "robot_model.buses[" + std::to_string(index) + "]";
-      Json &bus = buses[index];
-      CheckKeys(bus, field,
-                {"name", "device_type", "arbitration_bps", "data_bps",
-                 "iso_mode", "resistance_enabled"});
-      const auto name = StringMember(bus, "name", field);
-      if (name.empty() || name.size() > protocol::kMaxNameBytes) {
-        Fail(field + ".name", "must contain 1 to 64 bytes");
-      }
-      if (!model_bus_names.insert(name).second) {
-        Fail(field + ".name", "must be unique");
-      }
-      const auto device_type = PositiveInteger(
-          Member(bus, "device_type", field), field + ".device_type",
-          std::numeric_limits<std::uint32_t>::max());
-      const auto arbitration_bps = PositiveInteger(
-          Member(bus, "arbitration_bps", field), field + ".arbitration_bps",
-          std::numeric_limits<std::uint32_t>::max());
-      const auto data_bps =
-          PositiveInteger(Member(bus, "data_bps", field), field + ".data_bps",
-                          std::numeric_limits<std::uint32_t>::max());
-      const bool iso_mode = BoolMember(bus, "iso_mode", field);
-      const bool resistance_enabled =
-          BoolMember(bus, "resistance_enabled", field);
-      bus = {{"name", name},
-             {"device_type", device_type},
-             {"arbitration_bps", arbitration_bps},
-             {"data_bps", data_bps},
-             {"iso_mode", iso_mode},
-             {"resistance_enabled", resistance_enabled}};
-    }
   }
 
   // Physical motor records. A bound motor additionally carries the
   // position/velocity/torque limits that would otherwise live on a joint
-  // record; an ordinary one-to-one actuator keeps its old shape.
+  // record; an ordinary one-to-one actuator keeps its old shape under Real.
+  // Sim reads only the limits of the motors its bindings name, so its table is
+  // held unvalidated until the bindings are known and every other record is
+  // ignored, including its host wiring.
   Json model_actuators = Json::object();
-  if (real || (sim && model.contains("actuators"))) {
+  if (sim && model.contains("actuators")) {
+    model_actuators = ObjectMember(model, "actuators", kModel);
+  } else if (real) {
     model_actuators = ObjectMember(model, "actuators", kModel);
     if (model_actuators.empty()) {
       Fail("robot_model.actuators", "must not be empty");
@@ -724,6 +700,9 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
 
   std::vector<ParallelBindingConfig> parallel_bindings;
   std::unordered_set<std::string> bound_motors;
+  // The Sim effective model keeps only the limit fields of binding-named
+  // motors; the rest of the table is Real wiring.
+  Json sim_actuators = Json::object();
   std::unordered_map<std::string, std::pair<std::size_t, std::size_t>>
       logical_owner;
   if (model.contains("parallel_bindings")) {
@@ -737,9 +716,6 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
       Fail("parallel_feedback_skew_us",
            "is required when the model declares parallel bindings");
     }
-    if (sim && run.contains("parallel_feedback_skew_us")) {
-      Fail("parallel_feedback_skew_us", "requires the Real backend");
-    }
     if (selections.size() != list.size()) {
       Fail("parallel_control_space",
            "must name exactly the model's parallel bindings");
@@ -747,9 +723,6 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
     if (real && skews.size() != list.size()) {
       Fail("parallel_feedback_skew_us",
            "must name exactly the model's parallel bindings");
-    }
-    if (sim && !skews.empty()) {
-      Fail("parallel_feedback_skew_us", "requires the Real backend");
     }
     std::unordered_set<std::string> binding_names, used_motors;
     std::size_t binding_index = 0;
@@ -810,26 +783,37 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
         }
         bound_motors.insert(motor);
         const Json &record = actuator_it.value();
+        const auto motor_path = "robot_model.actuators." + motor;
         if (!record.contains("position_min")) {
-          Fail("robot_model.actuators." + motor,
+          Fail(motor_path,
                "must declare position, velocity and torque limits for a bound "
                "motor");
         }
-        const double minimum = FiniteMember(record, "position_min",
-                                            "robot_model.actuators." + motor);
-        const double maximum = FiniteMember(record, "position_max",
-                                            "robot_model.actuators." + motor);
+        const double minimum = FiniteMember(record, "position_min", motor_path);
+        const double maximum = FiniteMember(record, "position_max", motor_path);
+        const double velocity =
+            FiniteMember(record, "velocity_limit", motor_path);
+        const double torque = FiniteMember(record, "torque_limit", motor_path);
+        // Real records were fully normalized and checked where the table was
+        // read. For Sim this is the only validation a motor record receives:
+        // its four limits, never its host wiring.
+        if (!(minimum < maximum && velocity > 0.0 && torque > 0.0)) {
+          Fail(motor_path, "invalid motor limits");
+        }
         constexpr double kPi = 3.14159265358979323846;
         if (!(minimum > -kPi && maximum < kPi)) {
-          Fail("robot_model.actuators." + motor,
-               "actuator bounds must stay inside (-pi, pi)");
+          Fail(motor_path, "actuator bounds must stay inside (-pi, pi)");
         }
         config.actuator_min[i] = minimum;
         config.actuator_max[i] = maximum;
-        config.actuator_velocity_limit[i] = FiniteMember(
-            record, "velocity_limit", "robot_model.actuators." + motor);
-        config.actuator_torque_limit[i] = FiniteMember(
-            record, "torque_limit", "robot_model.actuators." + motor);
+        config.actuator_velocity_limit[i] = velocity;
+        config.actuator_torque_limit[i] = torque;
+        if (sim) {
+          sim_actuators[motor] = {{"position_min", minimum},
+                                  {"position_max", maximum},
+                                  {"velocity_limit", velocity},
+                                  {"torque_limit", torque}};
+        }
         config.logical_torque_limit[i] = logical_spec.torque;
         config.geometry.minimum[i] = logical_spec.minimum;
         config.geometry.maximum[i] = logical_spec.maximum;
@@ -871,9 +855,21 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
     ValidateProfileBindingNames(run, std::unordered_set<std::string>{});
   }
 
+  // Only the motors a binding names reach the Sim layout and its effective
+  // identity; every other record belongs to a host wiring layer and is
+  // dropped with it.
+  if (sim) {
+    if (sim_actuators.empty()) {
+      model.erase("actuators");
+    } else {
+      model["actuators"] = std::move(sim_actuators);
+    }
+  }
+
   // A limit block on a motor not named by a binding would be ignored by the
-  // layout, which takes ordinary actuator bounds from the logical joint.
-  if (real || sim) {
+  // layout, which takes ordinary actuator bounds from the logical joint. Only
+  // Real reads ordinary actuator records at all.
+  if (real) {
     for (auto it = model_actuators.begin(); it != model_actuators.end(); ++it) {
       if (bound_motors.count(it.key())) {
         continue;

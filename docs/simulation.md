@@ -30,6 +30,10 @@ declarations must be regenerated with `prepare_simulation_asset.py`, not patched
 or grandfathered. Historical records remain available for offline analysis.
 
 A model that declares `parallel_bindings` can be shared by Real and Simulation.
+The shared model and instance may also declare the Real bus, motor,
+calibration and IMU wiring; Simulation ignores those fields and uses only the
+limit fields of motors named by a binding, while Real requires and validates
+them.
 The prepared engine stays natively logical: `joint_mapping` is keyed by the
 model's logical joints and every launch spawns the asset at that logical stance,
 regardless of which control space a run selects. `simulation.json` must declare
