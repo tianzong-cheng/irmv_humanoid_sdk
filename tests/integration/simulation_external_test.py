@@ -518,7 +518,14 @@ def run(application, runtime, producer_binary, build, work):
                     * runner.coordinator.b.control_dt_us
                     // runner.coordinator.b.physics_dt_us
                 )
-                assert (engine_interval, record["tau"]) in RecordingEngine.applied, (
+                # The engine worker records the completed physics interval
+                # slightly after the coordinator stages the tick, so wait for
+                # the write instead of reading a snapshot that can be one
+                # interval behind.
+                assert wait_until(
+                    lambda: (engine_interval, record["tau"]) in RecordingEngine.applied,
+                    5,
+                ), (
                     "the adopted target torque did not reach the engine at its step",
                     record["step"],
                     engine_interval,
