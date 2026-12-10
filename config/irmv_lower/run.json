@@ -263,10 +263,6 @@
     "policy": {
       "model_path": "../../models/walk_261012_3k.onnx",
       "inference_timeout_us": 100000
-    },
-    "external_producer": {
-      "prepare_timeout_us": 1000000,
-      "registration_timeout_us": 1000000
     }
   },
   "input": {

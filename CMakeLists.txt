@@ -268,7 +268,6 @@ add_library(
   src/application/initialization.cpp
   src/application/input_router.cpp
   src/application/policy_session_record.cpp
-  src/application/producer_supervisor.cpp
   src/application/robot_client.cpp
   src/application/viewer_input.cpp
 )
@@ -356,24 +355,6 @@ target_include_directories(
 # no DDS, no clock and no thread takes part.
 target_link_libraries(
   application_fsm_test PRIVATE irmv_application irmv_configuration
-)
-
-add_executable(producer_supervisor_test tests/unit/producer_supervisor_test.cpp)
-target_compile_features(producer_supervisor_test PRIVATE cxx_std_17)
-target_include_directories(
-  producer_supervisor_test
-  PRIVATE
-    "${PROJECT_SOURCE_DIR}/include"
-    "${PROJECT_SOURCE_DIR}/tests"
-)
-target_link_libraries(producer_supervisor_test PRIVATE irmv_application)
-
-add_test(NAME producer_supervisor_test COMMAND producer_supervisor_test)
-set_tests_properties(
-  producer_supervisor_test
-  PROPERTIES
-    LABELS core
-    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
 )
 
 # The application-side policy session record. It links the application library
@@ -856,15 +837,16 @@ set_tests_properties(
 )
 endif()
 
-# The example external producer: a target generator the application selects,
-# prepares and authorizes, and that then publishes on the execution command
-# topic. It is an example and a test peer, and it links only the frozen protocol
-# pieces - the transport's producer and execution codecs, the configuration
-# loader and the protocol types - never irmv_application, irmv_telemetry or
-# irmv_policy, so nothing of the supervising or ONNX side reaches it and it is
-# installed next to the two processes as part of operating the deployment. Its
-# link libraries are defined later in this file, which is a plain forward
-# reference CMake resolves when it generates.
+# The example external producer: a target generator that publishes an
+# independent external target feed, which the application may later enter
+# External for as one source. It is an example and a test peer, and it links
+# only the frozen protocol pieces - the transport's external target and
+# execution codecs, the configuration loader and the protocol types - never
+# irmv_application, irmv_telemetry or irmv_policy, so nothing of the
+# supervising or ONNX side reaches it and it is installed next to the two
+# processes as part of operating the deployment. Its link libraries are defined
+# later in this file, which is a plain forward reference CMake resolves when it
+# generates.
 if(IRMV_BUILD_APPLICATION)
 add_executable(external_producer examples/external_producer.cpp)
 target_compile_features(external_producer PRIVATE cxx_std_17)
@@ -927,11 +909,11 @@ endif()
 
 # The external producer acceptance: the real application, the real runtime and
 # the real example producer process. It is the only entry that proves the whole
-# external lifecycle - registration, preparation, the confirmation that
-# authorizes the producer, the producer's own frame stream under the identity
-# the runtime granted, and the stop that ends it - and it is a driver rather
+# external path - SDK-first startup, an independent target feed, explicit
+# selection of one source, the producer's frames under the runtime's adopted
+# epoch, and the fallback and refusal rules - and it is a driver rather
 # than a scenario file because the scenario harness drives `runtime_client`,
-# which speaks the supervisor protocol and not a producer lifecycle.
+# which speaks the supervisor protocol and not the external target feed.
 if(NOT TARGET external_producer)
   message(
     FATAL_ERROR
@@ -1157,18 +1139,8 @@ idlcxx_generate(
   FILES "${PROJECT_SOURCE_DIR}/protocol/execution.idl"
   WARNINGS no-implicit-extensibility
 )
-# The producer interface shares the execution module's types (the identity, the
-# bounded texts, JointCommand and StopReason), so it includes execution.idl
-# rather than restating them: one definition of the frame both protocols carry.
-idlcxx_generate(
-  TARGET producer_idl
-  FILES "${PROJECT_SOURCE_DIR}/protocol/producer.idl"
-  INCLUDES "${PROJECT_SOURCE_DIR}/protocol"
-  WARNINGS no-implicit-extensibility
-)
 # The independent external target feed. It shares only the execution type
-# definitions (Id, Text64, JointVector); it is not one of the execution topics
-# and not a lifecycle message of the producer handshake.
+# definitions (Id, Text64, JointVector); it is not one of the execution topics.
 idlcxx_generate(
   TARGET external_target_idl
   FILES "${PROJECT_SOURCE_DIR}/protocol/external_target.idl"
@@ -1182,8 +1154,6 @@ add_library(
   src/transport/codec.cpp
   src/transport/dds_transport.cpp
   src/transport/external_target_transport.cpp
-  src/transport/producer_codec.cpp
-  src/transport/producer_transport.cpp
 )
 target_compile_features(irmv_transport PUBLIC cxx_std_17)
 target_include_directories(
@@ -1200,7 +1170,6 @@ target_link_libraries(
     CycloneDDS-CXX::ddscxx
     execution_idl
     external_target_idl
-    producer_idl
   PRIVATE Threads::Threads
 )
 
@@ -1218,25 +1187,6 @@ add_test(NAME channel_test COMMAND channel_test)
 # The bounded-channel handoff is deterministic: it never needs a peer, so it is
 # part of the core suite and runs under the sanitizers as well.
 set_tests_properties(channel_test PROPERTIES LABELS core)
-
-add_executable(producer_codec_test tests/integration/producer_codec_test.cpp)
-target_compile_features(producer_codec_test PRIVATE cxx_std_17)
-target_include_directories(
-  producer_codec_test
-  PRIVATE
-    "${PROJECT_SOURCE_DIR}/include"
-    "${PROJECT_SOURCE_DIR}/tests"
-)
-target_link_libraries(producer_codec_test PRIVATE irmv_transport)
-
-add_test(NAME producer_codec_test COMMAND producer_codec_test)
-set_tests_properties(
-  producer_codec_test
-  PROPERTIES
-    LABELS integration
-    TIMEOUT 60
-    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
-)
 
 add_executable(external_target_dds_test
                tests/integration/external_target_dds_test.cpp)

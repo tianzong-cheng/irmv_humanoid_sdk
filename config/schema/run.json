@@ -340,8 +340,7 @@
       "required": [
         "initialization",
         "supervision",
-        "policy",
-        "external_producer"
+        "policy"
       ],
       "properties": {
         "initialization": {
@@ -445,24 +444,6 @@
             "$ref": "#/$defs/policyOverrideSet"
           },
           "$comment": "Optional. Each entry records the differences agreed for exactly one model, matched by the complete SHA-256 of the model file and then by joint name; nothing here relaxes a runtime boundary."
-        },
-        "external_producer": {
-          "type": "object",
-          "required": [
-            "prepare_timeout_us",
-            "registration_timeout_us"
-          ],
-          "properties": {
-            "prepare_timeout_us": {
-              "$ref": "#/$defs/positiveTimeUs",
-              "$comment": "microseconds; deadline of one preparation of the external producer, and the age a prepared first frame may reach before it stops being the first frame of an authorization. LoadApplicationConfig requires it to be at least supervision.target_period_us."
-            },
-            "registration_timeout_us": {
-              "$ref": "#/$defs/positiveTimeUs",
-              "$comment": "microseconds; how long the application waits for a producer to announce itself before it reports that the external source has nobody to run it. Diagnostics only: a producer that starts later is still selected."
-            }
-          },
-          "$comment": "Deadlines of the external locomotion source. They are meaningless to a deployment that runs the local model or no source at all, but they are read from every file so that choosing a source never changes the meaning of the configuration."
         }
       }
     },

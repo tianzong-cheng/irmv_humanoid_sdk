@@ -57,8 +57,8 @@ std::uint32_t Domain() {
     return static_cast<std::uint32_t>(
         std::strtoul(override_domain, nullptr, 10));
   }
-  // This test's own band, next to producer_codec_test's fixed 110. It stays
-  // outside the scenario allocator's 190..229 band.
+  // This test's own fixed band. It stays outside the scenario allocator's
+  // 190..229 band.
   return 111;
 }
 

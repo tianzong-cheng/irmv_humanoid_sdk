@@ -2,7 +2,6 @@
 
 #include <cstddef>
 
-#include "irmv/protocol/producer.hpp"
 #include "irmv/protocol/types.hpp"
 
 namespace irmv::protocol {
@@ -22,8 +21,6 @@ const char *FaultReasonName(FaultReason value);
 bool IsValid(FaultCondition value);
 const char *FaultConditionName(FaultCondition value);
 bool IsValid(StopReason value);
-bool IsValid(ProducerStatus value);
-bool IsValid(ProducerFailureReason value);
 
 ValidationResult ValidateCommandShape(const JointCommand &command,
                                       std::size_t expected_count);
