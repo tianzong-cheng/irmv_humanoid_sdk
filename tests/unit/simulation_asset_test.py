@@ -63,9 +63,9 @@ class AssetTest(unittest.TestCase):
             for name in names
         }
         default = [0.25, -0.3]
-        self.assertEqual(initial_stance(names, movable, default, None), default)
+        self.assertEqual(initial_stance(names, movable, None), [0.0, 0.0])
         pose = dict(test_left=0.6, test_right=0.5)
-        self.assertEqual(initial_stance(names, movable, default, pose), [0.6, 0.5])
+        self.assertEqual(initial_stance(names, movable, pose), [0.6, 0.5])
         self.assertEqual(load_initial_pose(json.dumps(pose)), pose)
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "pose.json"
@@ -82,7 +82,7 @@ class AssetTest(unittest.TestCase):
         ]:
             with self.subTest(case=case):
                 with self.assertRaises(ValueError):
-                    initial_stance(names, movable, default, case)
+                    initial_stance(names, movable, case)
         geometry = dict(
             initial_base_position=[0, 0, 0.8],
             initial_base_quaternion=[1, 0, 0, 0],
@@ -191,26 +191,83 @@ class AssetTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "physics|re-prepare"):
                         verify_preparation(changed, p / "simulation.json")
 
-    def test_model_limits_never_guess_from_run_safety(self):
-        import xml.etree.ElementTree as ET
-
+    def test_model_limits_are_authoritative_for_velocity_and_torque(self):
         from prepare_simulation_asset import _model_limits
 
         names = ["a", "b"]
-        movable = {
-            "a": ET.fromstring(
-                '<joint name="a"><limit velocity="3" effort="4"/></joint>'
-            ),
-            "b": ET.fromstring('<joint name="b"><limit velocity="0"/></joint>'),
-        }
-        with self.assertRaisesRegex(ValueError, "pass --model"):
-            _model_limits(names, movable, {})
-        reference = {"b": dict(velocity_limit=5, torque_limit=6)}
-        self.assertEqual(_model_limits(names, movable, reference), [(3, 4), (5, 6)])
-        with self.assertRaisesRegex(ValueError, "positive velocity_limit"):
-            _model_limits(names, movable, {"b": {}})
+        document = dict(
+            joints=[
+                dict(
+                    name="a",
+                    velocity_limit=5,
+                    torque_limit=6,
+                    position_min=-1,
+                    position_max=1,
+                ),
+                dict(
+                    name="b",
+                    velocity_limit="7",
+                    torque_limit=8,
+                    position_min=-2,
+                    position_max=2,
+                ),
+            ]
+        )
+        self.assertEqual(_model_limits(names, document), [(5.0, 6.0), (7.0, 8.0)])
+        for case in (
+            dict(velocity_limit=0, torque_limit=6),
+            dict(velocity_limit=5),
+            dict(velocity_limit=5, torque_limit=-1),
+        ):
+            broken = {"joints": [dict(name="a", **case)]}
+            with self.subTest(case=case):
+                with self.assertRaisesRegex(ValueError, "positive velocity_limit"):
+                    _model_limits(["a"], broken)
+
+    def test_policy_provenance_must_name_the_model_joints(self):
+        import json
+        from unittest.mock import patch
+
+        from prepare_simulation_asset import _model_document, _policy_contract
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            model = root / "model.json"
+            model.write_text(
+                json.dumps(
+                    dict(
+                        schema_version=1,
+                        joints=[dict(name="a"), dict(name="b")],
+                    )
+                )
+            )
+            document = _model_document(model)
+            policy = root / "policy.onnx"
+            policy.write_bytes(b"policy")
+            for joints, accepted in (
+                (["b", "a"], True),
+                (["a"], False),
+                (["a", "b", "c"], False),
+            ):
+                contract = json.dumps(dict(action=dict(joints=joints))).encode()
+                with self.subTest(joints=joints):
+                    with patch(
+                        "prepare_simulation_asset.subprocess.check_output",
+                        return_value=contract,
+                    ):
+                        if accepted:
+                            self.assertEqual(
+                                _policy_contract(policy, document, "/unused"),
+                                json.loads(contract),
+                            )
+                        else:
+                            with self.assertRaisesRegex(
+                                ValueError, "action joints differ"
+                            ):
+                                _policy_contract(policy, document, "/unused")
 
     def test_ascii_mesh_conversion_preserves_vertices(self):
+
         import struct
 
         from simulation.assets import binary_stl
@@ -304,6 +361,47 @@ class AssetTest(unittest.TestCase):
                     verify_binding(dict(normalized, engine_digest="f" * 64))
                 model.write_text('<mujoco model="changed"/>')
                 with self.assertRaisesRegex(ValueError, "asset closure"):
+                    verify_binding(normalized)
+
+    def test_policy_free_asset_refuses_a_selected_local_policy(self):
+        import json
+        from unittest.mock import patch
+
+        from simulation.assets import closure, sha256, verify_binding
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            model = root / "robot.xml"
+            policy = root / "policy.onnx"
+            model.write_text("<mujoco/>")
+            policy.write_bytes(b"policy")
+            prepared = closure(model)
+            model.with_suffix(".manifest.json").write_text(
+                json.dumps(dict(prepared_closure=prepared))
+            )
+            normalized = dict(
+                engine_digest="e" * 64,
+                engine_config=dict(model_path=str(model)),
+                asset_digest=prepared["digest"],
+                policy_path="",
+            )
+            with patch(
+                "simulation.assets.engine_identity", return_value=("e" * 64, {})
+            ):
+                evidence = verify_binding(normalized)
+                self.assertIsNone(evidence["policy_sha256"])
+                self.assertEqual(evidence["admitted_policy_sha256"], [])
+                normalized["policy_path"] = str(policy)
+                with self.assertRaisesRegex(ValueError, "records no policy"):
+                    verify_binding(normalized)
+                model.with_suffix(".manifest.json").write_text(
+                    json.dumps(
+                        dict(prepared_closure=prepared, policy_sha256=sha256(policy))
+                    )
+                )
+                verify_binding(normalized)
+                policy.write_bytes(b"changed policy")
+                with self.assertRaisesRegex(ValueError, "policy digest"):
                     verify_binding(normalized)
 
     def test_assetdir_decoy_never_attested_even_after_loaded_mesh_mutation(self):
@@ -591,20 +689,20 @@ class AssetTest(unittest.TestCase):
             from prepare_simulation_asset import _shared_engine_mapping
 
             self.assertEqual(
-                _shared_engine_mapping(layers.model_path, ("j0", "j1")),
+                _shared_engine_mapping(layers.model, ("j0", "j1")),
                 [
                     dict(joint="j0", actuator="j0"),
                     dict(joint="j1", actuator="j1"),
                 ],
             )
-            self.assertIsNone(_shared_engine_mapping(None, ("j0", "j1")))
+            self.assertIsNone(_shared_engine_mapping(dict(joints=[]), ("j0",)))
 
-    def test_shared_preparation_uses_model_engine_order_for_reversed_policy(self):
+    def test_preparation_uses_model_engine_order(self):
         import json
 
         from prepare_simulation_asset import (
-            _defaults_in_engine_order,
             _engine_joint_order,
+            _model_document,
             _shared_engine_mapping,
         )
 
@@ -614,30 +712,29 @@ class AssetTest(unittest.TestCase):
             model.write_text(
                 json.dumps(
                     dict(
-                        joints=[dict(name="j0"), dict(name="j1")],
+                        schema_version=1,
+                        joints=[dict(name="j1"), dict(name="j0")],
                         parallel_bindings=[dict(name="ankle")],
                     )
                 )
             )
-            policy_names = ["j1", "j0"]
-            engine_names = _engine_joint_order(model, policy_names)
-            self.assertEqual(engine_names, ["j0", "j1"])
+            document = _model_document(model)
+            self.assertEqual(_engine_joint_order(document), ["j1", "j0"])
             self.assertEqual(
-                _defaults_in_engine_order(policy_names, [0.3, 0.1], engine_names),
-                [0.1, 0.3],
-            )
-            self.assertEqual(
-                _shared_engine_mapping(model, engine_names),
+                _shared_engine_mapping(document, ["j1", "j0"]),
                 [
-                    dict(joint="j0", actuator="j0"),
                     dict(joint="j1", actuator="j1"),
+                    dict(joint="j0", actuator="j0"),
                 ],
             )
-            legacy = root / "legacy.json"
-            legacy.write_text(json.dumps(dict(joints=[dict(name="j0")])))
-            self.assertEqual(_engine_joint_order(legacy, ["j0"]), ["j0"])
+            plain = root / "plain.json"
+            plain.write_text(
+                json.dumps(dict(schema_version=1, joints=[dict(name="j0")]))
+            )
+            self.assertEqual(_engine_joint_order(_model_document(plain)), ["j0"])
+            self.assertIsNone(_shared_engine_mapping(_model_document(plain), ["j0"]))
 
-    def test_four_layer_prepare_realigns_policy_arrays_by_joint_name(self):
+    def test_four_layer_prepare_uses_model_order_and_limits(self):
         import json
         from unittest.mock import patch
 
@@ -656,8 +753,32 @@ class AssetTest(unittest.TestCase):
             root = Path(d)
             urdf = root / "robot.urdf"
             urdf.write_text("<robot name='mock'/>")
-            policy = root / "policy.onnx"
-            policy.write_bytes(b"policy")
+            model = root / "model.json"
+            model.write_text(
+                json.dumps(
+                    dict(
+                        schema_version=1,
+                        model_id="mock-model",
+                        revision="7",
+                        joints=[
+                            dict(
+                                name="test_right",
+                                position_min=-2,
+                                position_max=2,
+                                velocity_limit=30,
+                                torque_limit=300,
+                            ),
+                            dict(
+                                name="test_left",
+                                position_min=-3,
+                                position_max=3,
+                                velocity_limit=40,
+                                torque_limit=400,
+                            ),
+                        ],
+                    )
+                )
+            )
             profile = root / "simulation.json"
             profile.write_text(
                 json.dumps(
@@ -671,22 +792,8 @@ class AssetTest(unittest.TestCase):
             )
             run = json.loads((ROOT / "config/fake/run.json").read_text())
             run["application"]["initialization"].pop("target_position")
-            run["application"]["initialization"].pop("gains")
             run_path = root / "run.json"
             run_path.write_text(json.dumps(run))
-            import hashlib
-
-            contract = dict(
-                source=dict(
-                    asset_revision=hashlib.sha256(urdf.read_bytes()).hexdigest()
-                ),
-                action=dict(
-                    joints=["test_right", "test_left"],
-                    default_q=[0.2, 0.1],
-                    kp=[20.0, 10.0],
-                    kd=[2.0, 1.0],
-                ),
-            )
             output = root / "prepared"
 
             def fake_asset(*args, **kwargs):
@@ -695,63 +802,60 @@ class AssetTest(unittest.TestCase):
                 return dict(
                     path=output / "robot.xml",
                     model_id="mock",
-                    names=["test_left", "test_right"],
+                    names=["test_right", "test_left"],
                     urdf_limits={
-                        "test_left": (-1.0, 1.0),
                         "test_right": (-1.0, 1.0),
+                        "test_left": (-1.0, 1.0),
                     },
-                    physical_limits=[(10.0, 100.0), (20.0, 200.0)],
+                    physical_limits=[(30.0, 300.0), (40.0, 400.0)],
                     base_body="base",
                     imu_site="imu",
                     imu_body="base",
                     weld_name="support",
                     initial_base_position=[0, 0, 1],
                     initial_base_quaternion=[1, 0, 0, 0],
-                    initial_joint_position={"test_left": 0.1, "test_right": 0.2},
+                    initial_joint_position={"test_right": 0.0, "test_left": 0.0},
                     joint_mapping={
-                        "test_left": dict(joint="test_left", actuator="test_left"),
                         "test_right": dict(joint="test_right", actuator="test_right"),
+                        "test_left": dict(joint="test_left", actuator="test_left"),
                     },
                     asset_sha256="a" * 64,
                     engine_sha256="e" * 64,
                     manifest=dict(physical_profile=dict(physics, physics_dt_us=1000)),
                 )
 
-            with (
-                patch(
-                    "prepare_simulation_asset.subprocess.check_output",
-                    return_value=json.dumps(contract).encode(),
-                ),
-                patch(
-                    "prepare_simulation_asset._prepare_asset", side_effect=fake_asset
-                ),
-            ):
-                result = prepare(
-                    urdf,
-                    policy,
-                    output,
-                    run_path,
-                    profile,
-                    "/unused",
-                )
+            with patch(
+                "prepare_simulation_asset._prepare_asset", side_effect=fake_asset
+            ) as convert:
+                result = prepare(urdf, output, run_path, profile, model)
+            # No ONNX reader or policy is needed for conversion.
+            self.assertIsNone(convert.call_args.args[6])
             prepared_run = json.loads(Path(result).read_text())
             prepared_model = json.loads((output / "model.json").read_text())
             initialization = prepared_run["application"]["initialization"]
             self.assertEqual(
                 initialization["target_position"],
-                {"test_left": 0.1, "test_right": 0.2},
+                {"test_right": 0.0, "test_left": 0.0},
+            )
+            self.assertEqual(
+                initialization["gains"]["test_right"], dict(kp=10.0, kd=1.0)
             )
             self.assertEqual(
                 initialization["gains"]["test_left"], dict(kp=10.0, kd=1.0)
             )
-            self.assertEqual(
-                initialization["gains"]["test_right"], dict(kp=20.0, kd=2.0)
-            )
+            self.assertEqual(prepared_model["model_id"], "mock-model")
+            self.assertEqual(prepared_model["revision"], "7")
             joints = {joint["name"]: joint for joint in prepared_model["joints"]}
-            self.assertEqual(joints["test_left"]["velocity_limit"], 10.0)
-            self.assertEqual(joints["test_left"]["torque_limit"], 100.0)
-            self.assertEqual(joints["test_right"]["velocity_limit"], 20.0)
-            self.assertEqual(joints["test_right"]["torque_limit"], 200.0)
+            self.assertEqual(joints["test_right"]["velocity_limit"], 30.0)
+            self.assertEqual(joints["test_right"]["torque_limit"], 300.0)
+            self.assertEqual(joints["test_left"]["velocity_limit"], 40.0)
+            self.assertEqual(joints["test_left"]["torque_limit"], 400.0)
+            self.assertEqual(joints["test_left"]["position_min"], -1.0)
+            self.assertEqual(joints["test_left"]["position_max"], 1.0)
+            self.assertEqual(
+                [joint["name"] for joint in prepared_model["joints"]],
+                ["test_right", "test_left"],
+            )
 
     def test_manifest_admits_only_exact_provisioned_policy_digests(self):
         import json
@@ -926,12 +1030,10 @@ class AssetTest(unittest.TestCase):
 
             def convert(
                 source_urdf,
-                source_policy,
                 output,
                 simulation_path,
-                metadata_python,
+                reference_model,
                 *,
-                reference_model=None,
                 imu_link=None,
             ):
                 return dict(
@@ -963,9 +1065,7 @@ class AssetTest(unittest.TestCase):
                     },
                 )
 
-            snapshot = prepare_snapshot(
-                root / "run.json", metadata_python="/unused", converter=convert
-            )
+            snapshot = prepare_snapshot(root / "run.json", converter=convert)
             private_model = json.loads((snapshot.directory / "model.json").read_text())
             private_simulation = json.loads(
                 (snapshot.directory / "simulation.json").read_text()
@@ -1007,9 +1107,7 @@ class AssetTest(unittest.TestCase):
                 },
             )
             (root / "simulation.json").write_text(json.dumps(explicit))
-            staged = prepare_snapshot(
-                root / "run.json", metadata_python="/unused", converter=convert
-            )
+            staged = prepare_snapshot(root / "run.json", converter=convert)
             staged_simulation = json.loads(
                 (staged.directory / "simulation.json").read_text()
             )
@@ -1029,9 +1127,7 @@ class AssetTest(unittest.TestCase):
             )
             (root / "simulation.json").write_text(json.dumps(unsupported))
             with self.assertRaisesRegex(ValueError, "logical feedback"):
-                prepare_snapshot(
-                    root / "run.json", metadata_python="/unused", converter=convert
-                )
+                prepare_snapshot(root / "run.json", converter=convert)
 
     def test_prepared_launch_resolves_selected_profile_policy(self):
         import json
@@ -1112,9 +1208,7 @@ class AssetTest(unittest.TestCase):
                 raise AssertionError("an already prepared asset was converted")
 
             snapshot = prepare_snapshot(
-                root / "run.json",
-                metadata_python="/unused",
-                converter=unexpected_conversion,
+                root / "run.json", converter=unexpected_conversion
             )
             private_run = json.loads(snapshot.config.read_text())
             # The base policy stays absent; the selected exact profile owns the
@@ -1129,8 +1223,8 @@ class AssetTest(unittest.TestCase):
             )
             self.assertTrue((snapshot.directory / "simulation.json").is_file())
 
-            # Conversion still needs the logical base policy for its manifest
-            # attestation even when a selected profile names another file.
+            # A preparation profile converts from the model alone: an absent
+            # base policy no longer blocks the on-demand asset conversion.
             (root / "simulation.json").write_text(
                 json.dumps(
                     dict(
@@ -1140,14 +1234,35 @@ class AssetTest(unittest.TestCase):
                     )
                 )
             )
-            with self.assertRaisesRegex(
-                ValueError, "requires application.policy.model_path"
+            seen = {}
+
+            def convert(
+                urdf, output, simulation_path, reference_model, *, imu_link=None
             ):
-                prepare_snapshot(
-                    root / "run.json",
-                    metadata_python="/unused",
-                    converter=unexpected_conversion,
+                seen.update(reference_model=Path(reference_model), imu_link=imu_link)
+                return dict(
+                    source=dict(engine="mujoco_warp", physics_dt_us=1000, physics={}),
+                    engine_sha256="e" * 64,
+                    asset_sha256="a" * 64,
+                    base_body="base",
+                    imu_site="imu",
+                    imu_body=imu_link,
+                    weld_name="support",
+                    initial_base_position=[0, 0, 1],
+                    initial_base_quaternion=[1, 0, 0, 0],
+                    initial_joint_position={"j0": 0.0},
+                    joint_mapping={"j0": dict(joint="j0", actuator="j0")},
                 )
+
+            converted = prepare_snapshot(root / "run.json", converter=convert)
+            self.assertEqual(seen["reference_model"], (root / "model.json").resolve())
+            self.assertEqual(seen["imu_link"], "base")
+            self.assertEqual(
+                json.loads((converted.directory / "simulation.json").read_text())[
+                    "model_path"
+                ],
+                "asset/robot.xml",
+            )
 
     def test_prepared_launch_without_profiles_uses_base_policy(self):
         import json
@@ -1212,7 +1327,6 @@ class AssetTest(unittest.TestCase):
             # does before it consults any profile.
             snapshot = prepare_snapshot(
                 root / "run.json",
-                metadata_python="/unused",
                 converter=unexpected_conversion,
             )
             private_run = json.loads(snapshot.config.read_text())

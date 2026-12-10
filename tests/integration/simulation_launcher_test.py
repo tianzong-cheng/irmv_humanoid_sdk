@@ -200,18 +200,14 @@ class ModelLaunchTest(unittest.TestCase):
 
         def convert(
             urdf,
-            policy,
             output,
             simulation,
-            metadata_python,
+            reference_model,
             *,
-            reference_model=None,
             imu_link=None,
         ):
             seen.update(
                 urdf=Path(urdf),
-                policy=Path(policy),
-                metadata_python=metadata_python,
                 reference_model=Path(reference_model),
                 imu_link=imu_link,
             )
@@ -256,7 +252,6 @@ class ModelLaunchTest(unittest.TestCase):
             # process working directory.
             snapshot = prepare_snapshot(
                 config,
-                metadata_python="/pinned/metadata-python",
                 converter=self.converter(seen),
             )
             self.assertIsNotNone(snapshot)
@@ -267,8 +262,6 @@ class ModelLaunchTest(unittest.TestCase):
                 seen,
                 dict(
                     urdf=(provisioned / "robot.urdf").resolve(),
-                    policy=(provisioned / "policy.onnx").resolve(),
-                    metadata_python="/pinned/metadata-python",
                     reference_model=(provisioned / "model.json").resolve(),
                     imu_link="torso",
                 ),
@@ -364,9 +357,7 @@ class ModelLaunchTest(unittest.TestCase):
             def convert(*args, **kwargs):
                 raise AssertionError("legacy config must not be converted")
 
-            self.assertIsNone(
-                prepare_snapshot(config, metadata_python="/unused", converter=convert)
-            )
+            self.assertIsNone(prepare_snapshot(config, converter=convert))
             self.assertEqual((provisioned / "model.json").read_bytes(), before)
 
     def test_incomplete_or_ambiguous_description_is_refused(self):
@@ -388,7 +379,6 @@ class ModelLaunchTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, message):
                         prepare_snapshot(
                             config,
-                            metadata_python="/unused",
                             converter=self.converter({}),
                         )
             (provisioned / "model.json").write_text(json.dumps(model))
@@ -398,7 +388,6 @@ class ModelLaunchTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Sim backend"):
                 prepare_snapshot(
                     config,
-                    metadata_python="/unused",
                     converter=self.converter({}),
                 )
 

@@ -157,10 +157,8 @@ class ValidationTest(unittest.TestCase):
                     )
 
     def test_configured_imu_link_mounts_the_site_at_identity(self):
-        import hashlib
         import json
         import tempfile
-        from unittest.mock import patch
 
         import mujoco
         import numpy as np
@@ -181,18 +179,22 @@ class ValidationTest(unittest.TestCase):
               <joint name="waist" type="fixed"><parent link="trunk"/><child link="torso"/><origin xyz="0 0 .2"/></joint>
               <joint name="knee_joint" type="revolute"><parent link="torso"/><child link="leg"/><origin xyz="0 0 -.3"/><axis xyz="0 1 0"/><limit lower="-1" upper="1" effort="10" velocity="10"/></joint>
             </robot>""")
-            policy = p / "policy.onnx"
-            policy.write_bytes(b"metadata boundary fixture")
-            contract = dict(
-                source=dict(
-                    asset_revision=hashlib.sha256(urdf.read_bytes()).hexdigest()
-                ),
-                action=dict(
-                    joints=["knee_joint"],
-                    default_q=[0.1],
-                    kp=[100],
-                    kd=[6],
-                ),
+            model = p / "model.json"
+            model.write_text(
+                json.dumps(
+                    dict(
+                        schema_version=1,
+                        joints=[
+                            dict(
+                                name="knee_joint",
+                                position_min=-1,
+                                position_max=1,
+                                velocity_limit=10,
+                                torque_limit=10,
+                            )
+                        ],
+                    )
+                )
             )
             profile = p / "simulation.json"
             profile.write_text(
@@ -213,23 +215,15 @@ class ValidationTest(unittest.TestCase):
                     )
                 )
             )
-            with patch(
-                "prepare_simulation_asset.subprocess.check_output",
-                return_value=json.dumps(contract).encode(),
-            ):
-                bundle = prepare_asset(
-                    urdf,
-                    policy,
-                    p / "prepared",
-                    profile,
-                    sys.executable,
-                    imu_link="torso",
-                )
+            bundle = prepare_asset(
+                urdf, p / "prepared", profile, model, imu_link="torso"
+            )
             self.assertEqual(bundle["base_body"], "trunk")
             self.assertEqual(bundle["imu_body"], "torso")
             manifest = json.loads(
                 bundle["path"].with_suffix(".manifest.json").read_text()
             )
+            self.assertNotIn("policy_sha256", manifest)
             self.assertEqual(manifest["base_body"], "trunk")
             self.assertEqual(manifest["imu_link"], "torso")
             self.assertEqual(manifest["imu_body"], "torso")
@@ -264,7 +258,7 @@ class ValidationTest(unittest.TestCase):
                 validate_model(model, dict(config, imu_body="missing"))
 
     def test_shared_converter_uses_model_order_for_reversed_policy(self):
-        """Real CPU converter regression: reversed policy order, nonzero stance."""
+        """Real CPU converter regression: reversed policy order, model stance."""
         import hashlib
         import json
         import tempfile
@@ -353,16 +347,16 @@ class ValidationTest(unittest.TestCase):
             ):
                 bundle = prepare_asset(
                     urdf,
-                    policy,
                     p / "prepared",
                     profile,
-                    sys.executable,
-                    reference_model=reference,
+                    reference,
                     imu_link="base",
+                    policy=policy,
+                    metadata_python=sys.executable,
                 )
             self.assertEqual(bundle["names"], ["j0", "j1"])
-            self.assertEqual(bundle["physical_limits"], [(11.0, 21.0), (12.0, 22.0)])
-            self.assertEqual(bundle["initial_joint_position"], {"j0": 0.1, "j1": 0.3})
+            self.assertEqual(bundle["physical_limits"], [(10.0, 10.0), (10.0, 10.0)])
+            self.assertEqual(bundle["initial_joint_position"], {"j0": 0.0, "j1": 0.0})
             self.assertEqual(
                 bundle["joint_mapping"],
                 {
@@ -374,7 +368,7 @@ class ValidationTest(unittest.TestCase):
                 bundle["path"].with_suffix(".manifest.json").read_text()
             )
             self.assertEqual(
-                manifest["initial_geometry"]["initial_joint_position"], [0.1, 0.3]
+                manifest["initial_geometry"]["initial_joint_position"], [0.0, 0.0]
             )
             self.assertEqual(
                 manifest["engine_mapping"],
@@ -391,10 +385,8 @@ class ValidationTest(unittest.TestCase):
             self.assertEqual(actuator_names, ["j0", "j1"])
 
     def test_launch_snapshot_binds_the_private_prepared_asset(self):
-        import hashlib
         import json
         import tempfile
-        from unittest.mock import patch
 
         sys.path.insert(0, str(ROOT / "tools"))
         from simulation.assets import (
@@ -419,17 +411,6 @@ class ValidationTest(unittest.TestCase):
             </robot>""")
             policy = p / "policy.onnx"
             policy.write_bytes(b"metadata boundary fixture")
-            contract = dict(
-                source=dict(
-                    asset_revision=hashlib.sha256(urdf.read_bytes()).hexdigest()
-                ),
-                action=dict(
-                    joints=["knee_joint"],
-                    default_q=[0.1],
-                    kp=[100],
-                    kd=[6],
-                ),
-            )
             model = dict(
                 schema_version=1,
                 model_id="launch-model",
@@ -481,22 +462,25 @@ class ValidationTest(unittest.TestCase):
                 ("run.json", run),
             ):
                 (p / name).write_text(json.dumps(document))
-            with patch(
-                "prepare_simulation_asset.subprocess.check_output",
-                return_value=json.dumps(contract).encode(),
-            ):
-                snapshot = prepare_snapshot(config, metadata_python=sys.executable)
+            snapshot = prepare_snapshot(config)
             layers = resolve(snapshot.config)
             self.assertEqual(
                 layers.simulation_model_path(),
                 (snapshot.directory / "asset/robot.xml").resolve(),
             )
             verify_preparation(layers.simulation, layers.simulation_path)
+            asset_manifest = json.loads(
+                layers.simulation_model_path().with_suffix(".manifest.json").read_text()
+            )
+            self.assertNotIn("policy_sha256", asset_manifest)
+            self.assertEqual(
+                asset_manifest["initial_geometry"]["initial_joint_position"], [0.0]
+            )
             engine_digest, _ = engine_identity()
             normalized = dict(
                 engine_digest=engine_digest,
                 asset_digest=layers.simulation["asset_sha256"],
-                policy_path=str(policy.resolve()),
+                policy_path="",
                 engine_config=dict(
                     model_path=str(layers.simulation_model_path()),
                 ),
@@ -504,9 +488,12 @@ class ValidationTest(unittest.TestCase):
             evidence = verify_binding(normalized)
             self.assertEqual(evidence["asset"]["imu_body"], "torso")
             self.assertEqual(evidence["asset"]["base_body"], "pelvis")
+            # A policy-free asset never silently admits a selected local policy.
+            normalized["policy_path"] = str(policy.resolve())
+            with self.assertRaisesRegex(ValueError, "records no policy"):
+                verify_binding(normalized)
 
     def test_preparation_admits_primitive_feet_not_decoy_mesh(self):
-        import hashlib
         import itertools
         import json
         import math
@@ -544,18 +531,30 @@ class ValidationTest(unittest.TestCase):
               <link name="leg">{inertia}<collision><origin rpy=".6 0 0"/><geometry><cylinder radius=".06" length=".18"/></geometry></collision></link>
               <joint name="test_right" type="revolute"><parent link="pelvis"/><child link="leg"/><origin xyz="-.1 0 -.4"/><axis xyz="0 1 0"/><limit lower="-1" upper="1" effort="10" velocity="10"/></joint>
             </robot>""")
-            policy = p / "policy.onnx"
-            policy.write_bytes(b"metadata boundary fixture")
-            contract = dict(
-                source=dict(
-                    asset_revision=hashlib.sha256(urdf.read_bytes()).hexdigest()
-                ),
-                action=dict(
-                    joints=["left_knee_joint", "test_right"],
-                    default_q=[0.25, -0.3],
-                    kp=[100, 100],
-                    kd=[6, 6],
-                ),
+            model = p / "model.json"
+            model.write_text(
+                json.dumps(
+                    dict(
+                        schema_version=1,
+                        model_id="support-regression",
+                        joints=[
+                            dict(
+                                name="left_knee_joint",
+                                position_min=-1,
+                                position_max=1,
+                                velocity_limit=10,
+                                torque_limit=10,
+                            ),
+                            dict(
+                                name="test_right",
+                                position_min=-1,
+                                position_max=1,
+                                velocity_limit=10,
+                                torque_limit=10,
+                            ),
+                        ],
+                    )
+                )
             )
             profile = p / "simulation.json"
             profile.write_text(
@@ -582,47 +581,40 @@ class ValidationTest(unittest.TestCase):
                 .read_text()
                 .replace('"test_left"', '"left_knee_joint"')
             )
-            # Only ONNX metadata extraction is substituted. URDF import,
-            # mesh conversion, compiled kinematics and preparation are real.
-            with patch(
-                "prepare_simulation_asset.subprocess.check_output",
-                return_value=json.dumps(contract).encode(),
+            # URDF import, mesh conversion, compiled kinematics and
+            # preparation are real; no ONNX metadata reader participates.
+            config = prepare(
+                urdf,
+                p / "prepared",
+                run_template,
+                profile,
+                model,
+            )
+            posed = prepare(
+                urdf,
+                p / "posed",
+                run_template,
+                profile,
+                model,
+                dict(left_knee_joint=0.6, test_right=0.5),
+            )
+            for index, case in enumerate(
+                [
+                    dict(left_knee_joint=True, test_right=0),
+                    dict(left_knee_joint=1.5, test_right=0),
+                ]
             ):
-                config = prepare(
-                    urdf,
-                    policy,
-                    p / "prepared",
-                    run_template,
-                    profile,
-                    sys.executable,
-                )
-                posed = prepare(
-                    urdf,
-                    policy,
-                    p / "posed",
-                    run_template,
-                    profile,
-                    sys.executable,
-                    dict(left_knee_joint=0.6, test_right=0.5),
-                )
-                for index, case in enumerate(
-                    [
-                        dict(left_knee_joint=True, test_right=0),
-                        dict(left_knee_joint=1.5, test_right=0),
-                    ]
-                ):
-                    target = p / f"rejected-{index}"
-                    with self.assertRaises(ValueError):
-                        prepare(
-                            urdf,
-                            policy,
-                            target,
-                            run_template,
-                            profile,
-                            sys.executable,
-                            case,
-                        )
-                    self.assertFalse(target.exists())
+                target = p / f"rejected-{index}"
+                with self.assertRaises(ValueError):
+                    prepare(
+                        urdf,
+                        target,
+                        run_template,
+                        profile,
+                        model,
+                        case,
+                    )
+                self.assertFalse(target.exists())
             layers = resolve_layers(config)
             pose = resolve_bench_model(config)
             self.assertEqual(pose.imu_link, "pelvis")
@@ -645,7 +637,7 @@ class ValidationTest(unittest.TestCase):
             simulation = layers.simulation
             self.assertEqual(
                 simulation["initial_joint_position"],
-                dict(left_knee_joint=0.0, test_right=-0.3),
+                dict(left_knee_joint=0.0, test_right=0.0),
             )
             model_file = layers.simulation_model_path()
             model = mujoco.MjModel.from_xml_path(str(model_file))
