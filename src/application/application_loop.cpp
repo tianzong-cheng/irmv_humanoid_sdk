@@ -1294,6 +1294,15 @@ int RunApplication(const ApplicationOptions &options,
     protocol::TimeUs sends_us = 0;
     for (;;) {
       const InputEvent event = router.TakeEvent();
+      if (event == InputEvent::StartLocomotion &&
+          source == LocomotionSource::None) {
+        // A sourceless deployment has no first frame to arm: the press is an
+        // explicit refusal the operator can see, once per press, rather than a
+        // silent no-op. It is a display fact, never a fault, and it selects or
+        // releases nothing of the independent external mode.
+        std::printf("[application] locomotion=unavailable reason=no-policy\n");
+        std::fflush(stdout);
+      }
       if (event == InputEvent::StartExternal) {
         // Selection happens at the press, on the sources visible at this
         // decision instant: zero or more than one is a refusal of this attempt,

@@ -840,8 +840,11 @@ void BehaviorFsm::OrdinaryRequests(protocol::TimeUs now_us, InputEvent event,
         // locomotion is not restarted - and it only *arms* the source: the
         // request follows once a first frame produced from a fresh state is
         // available, which is what keeps the authorization and its first frame
-        // atomic.
-        if (state_ == BehaviorState::Ready && !pending_external_) {
+        // atomic. A sourceless deployment has nothing that could produce that
+        // first frame, so the key is a refusal, never an arm; the loop prints
+        // the diagnostic the operator can act on.
+        if (state_ == BehaviorState::Ready && !pending_external_ &&
+            locomotion_source_ != LocomotionSource::None) {
           locomotion_armed_ = true;
         }
       } else if (event == InputEvent::StartExternal) {

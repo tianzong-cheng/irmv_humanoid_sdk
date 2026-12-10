@@ -1817,7 +1817,7 @@ JointCommand ExternalFrame(const Harness &h, Id producer, Sequence sequence,
 // Locomotion, and only frames of that very authorization are published
 // afterwards.
 int LocomotionRequest() {
-  Harness h;
+  Harness h(LocomotionSource::Local);
   CHECK(ToStandby(h) == 0);
   CHECK(ToReady(h) == 0);
   const std::size_t requests = h.sink().requests.size();
@@ -1832,7 +1832,7 @@ int LocomotionRequest() {
 
   // A frame offered before the operator asked changes nothing either: the
   // behaviour is not armed.
-  Harness idle;
+  Harness idle(LocomotionSource::Local);
   CHECK(ToStandby(idle) == 0);
   CHECK(ToReady(idle) == 0);
   idle.fsm().OfferLocomotionCandidate(LocomotionFrame(idle, 0.1, 0, kNoId),
@@ -1913,7 +1913,7 @@ int LocomotionRequest() {
 
   // An inference the loop could not complete latches the upper fault and asks
   // for damping.
-  Harness failing;
+  Harness failing(LocomotionSource::Local);
   CHECK(ToStandby(failing) == 0);
   CHECK(ToReady(failing) == 0);
   failing.fsm().OfferLocomotionCandidate(
@@ -1933,7 +1933,7 @@ int LocomotionRequest() {
 
   // A first frame that is older than the local source's deadline is not
   // proposed: it is the first frame of nothing any more.
-  Harness stale;
+  Harness stale(LocomotionSource::Local);
   CHECK(ToStandby(stale) == 0);
   CHECK(ToReady(stale) == 0);
   const std::size_t stale_requests = stale.sink().requests.size();
@@ -1949,7 +1949,7 @@ int LocomotionRequest() {
   // carries names the producer process the runtime would have gated, so a
   // candidate of a process that is no longer selected must not become the first
   // frame of a request. Dropping it leaves the rest of the behaviour alone.
-  Harness dropped;
+  Harness dropped(LocomotionSource::Local);
   CHECK(ToStandby(dropped) == 0);
   CHECK(ToReady(dropped) == 0);
   const std::size_t dropped_requests = dropped.sink().requests.size();
@@ -1960,6 +1960,60 @@ int LocomotionRequest() {
   step = dropped.Step(InputEvent::None, 1);
   CHECK(dropped.sink().requests.size() == dropped_requests);
   CHECK(dropped.fsm().state() == BehaviorState::Ready);
+  return 0;
+}
+
+// A deployment with no local policy: the locomotion key is an explicit,
+// observable refusal. It never arms the source, never proposes a request,
+// never enters Locomotion and never latches a fault - and the independent
+// external mode is untouched by it.
+int LocomotionRefusedWithoutAPolicy() {
+  Harness h;
+  CHECK(ToStandby(h) == 0);
+  CHECK(ToReady(h) == 0);
+  const std::size_t requests = h.sink().requests.size();
+
+  // The key of a sourceless run: the source stays unarmed, the Ready hold
+  // keeps publishing, and nothing was asked of the runtime.
+  BehaviorStep step = h.Step(InputEvent::StartLocomotion);
+  CHECK(step.state == BehaviorState::Ready);
+  CHECK(!step.locomotion_armed);
+  CHECK(step.fault_cause == FaultCause::None);
+  CHECK(h.sink().requests.size() == requests);
+  CHECK(!h.client().request_pending());
+  CHECK(h.fsm().locomotion_epoch() == 0);
+
+  // Even a frame nobody's model produced cannot turn the refusal into a move:
+  // without a source there is no arm for it to become the first frame of.
+  h.fsm().OfferLocomotionCandidate(LocomotionFrame(h, 0.25, 0, kNoId),
+                                   h.now_us());
+  step = h.Step();
+  CHECK(step.state == BehaviorState::Ready);
+  CHECK(!step.locomotion_armed);
+  CHECK(step.fault_cause == FaultCause::None);
+  CHECK(h.sink().requests.size() == requests);
+  CHECK(h.fsm().locomotion_epoch() == 0);
+
+  // Every press is the same refusal: still no arm, no request, no fault.
+  step = h.Step(InputEvent::StartLocomotion);
+  CHECK(step.state == BehaviorState::Ready);
+  CHECK(!step.locomotion_armed);
+  CHECK(step.fault_cause == FaultCause::None);
+  CHECK(h.sink().requests.size() == requests);
+
+  // The external mode is a separate source and remains exactly as reachable:
+  // the refused locomotion press selected nothing and released nothing.
+  const Id producer = MakeId(0x70);
+  h.fsm().OfferExternalCandidate(
+      ExternalFrame(h, producer, 100, h.published().state_seq, 0.3),
+      h.now_us());
+  step = h.Step(InputEvent::StartExternal);
+  CHECK(step.state == BehaviorState::Ready);
+  CHECK(!step.external_refused);
+  CHECK(step.fault_cause == FaultCause::None);
+  CHECK(h.sink().requests.size() == requests + 1);
+  CHECK(h.fsm().external_owned());
+  CHECK(h.fsm().external_producer() == producer);
   return 0;
 }
 
@@ -2264,7 +2318,7 @@ int ExternalPendingDoesNotDelayReadyHold() {
 // inference failure would otherwise latch the whole behaviour after the
 // external context had already been confirmed. Promotion clears any local work.
 int ExternalPendingBlocksLocalArming() {
-  Harness h;
+  Harness h(LocomotionSource::Local);
   CHECK(ToStandby(h) == 0);
   CHECK(ToReady(h) == 0);
 
@@ -2846,6 +2900,7 @@ int main() {
   failures += ResetConfirmationWaitsForTheState();
   failures += HeldConfirmationIsDropped();
   failures += LocomotionRequest();
+  failures += LocomotionRefusedWithoutAPolicy();
   failures += ExternalModeActivation();
   failures += ExternalModeRefusalAndTimeout();
   failures += ExternalModeLaterReentry();

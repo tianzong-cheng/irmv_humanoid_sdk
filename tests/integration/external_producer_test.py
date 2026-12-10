@@ -39,6 +39,7 @@ DOMAIN = 153
 KEYS = {
     "damping": b"d",
     "initialize": b"i",
+    "start_locomotion": b"l",
     "start_external": b"g",
     "exit": b"x",
 }
@@ -333,6 +334,31 @@ def run(application, runtime, producer_binary, source_root, work, failures, fail
         wait_more(
             "the initialization", r"behavior=Ready runtime=Tracking ", ready_count, 25
         )
+
+        # 0. The sourceless run: the locomotion key is an explicit, observable
+        # refusal - one line per press - not a silent no-op. It must not arm a
+        # source, enter Locomotion or latch a fault, and it must leave the
+        # independent external mode exactly as it was for the `g` cases below.
+        refusal = r"\[application\] locomotion=unavailable reason=no-policy"
+        if count(refusal) != 0:
+            fail("a locomotion refusal was reported before the key was pressed")
+        if count(r"behavior=Fault") != 0:
+            fail("the sourceless run faulted before the locomotion key")
+        key("start_locomotion")
+        wait_more("the sourceless locomotion refusal", refusal, 0, 5)
+        time.sleep(0.3)
+        if count(refusal) != 1:
+            fail("one locomotion press was not refused exactly once")
+        if count(r"behavior=Locomotion") != 0:
+            fail("the sourceless run entered Locomotion")
+        if count(r"behavior=Fault") != 0:
+            fail("the sourceless locomotion press latched a fault")
+        if count(r"external=(pending|owned|refused)") != 0:
+            fail("the sourceless locomotion press touched the external mode")
+        if not re.search(
+            r"behavior=Ready runtime=Tracking .* external=-", last_status()
+        ):
+            fail(f"the locomotion refusal left Ready: {last_status()}")
 
         # 1. No producer at all: one press is one attempted selection. It is
         # refused, the Ready hold is untouched, and nothing was armed to retry.
