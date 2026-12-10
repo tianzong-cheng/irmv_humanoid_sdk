@@ -1135,7 +1135,9 @@ int RunApplication(const ApplicationOptions &options,
 
   while (true) {
     if (simulation_driver) {
-      if (worker->ResponseWakeFailed()) {
+      // A sourceless run has no policy worker: there is no response signal to
+      // judge, and no wake failure that could belong to it.
+      if (worker && worker->ResponseWakeFailed()) {
         std::fprintf(stderr, "application: simulation policy wake failed\n");
         return kExitStopUnknown;
       }
