@@ -70,7 +70,6 @@ if(IRMV_BUILD_APPLICATION)
     application_fault
     application_unknown
     application_overspeed
-    application_external_absent
   )
 endif()
 set(_irmv_scenario_application_args)
