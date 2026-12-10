@@ -16,9 +16,8 @@
     "runtime cleanly; a reset with the condition still present would latch it",
     "again on the next tick.",
     "",
-    "`connected: false` with `valid: true` establishes exactly one condition per",
-    "joint (JointDisconnected); a false `valid` would add JointFeedbackInvalid",
-    "observations for the same joint and make the assertion ambiguous.",
+    "A disconnected joint also supplies `valid: false`, but only the",
+    "disconnection is a fault occurrence for that missing sample.",
     "",
     "elapsed_us is monotonic from process start and mandatory; an entry applies",
     "from its time onwards. imu.valid is true so the recorded rows carry the IMU",
@@ -63,7 +62,8 @@
       "feedback": {
         "joints": [
           {
-            "connected": false
+            "connected": false,
+            "valid": false
           },
           {
             "connected": true
@@ -76,10 +76,12 @@
       "feedback": {
         "joints": [
           {
-            "connected": false
+            "connected": false,
+            "valid": false
           },
           {
-            "connected": false
+            "connected": false,
+            "valid": false
           }
         ]
       }
@@ -89,10 +91,12 @@
       "feedback": {
         "joints": [
           {
-            "connected": true
+            "connected": true,
+            "valid": true
           },
           {
-            "connected": true
+            "connected": true,
+            "valid": true
           }
         ]
       }
@@ -102,7 +106,8 @@
       "feedback": {
         "joints": [
           {
-            "connected": false
+            "connected": false,
+            "valid": false
           }
         ]
       }
@@ -112,7 +117,8 @@
       "feedback": {
         "joints": [
           {
-            "connected": true
+            "connected": true,
+            "valid": true
           },
           {
             "connected": true

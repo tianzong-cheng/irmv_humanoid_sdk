@@ -294,10 +294,12 @@ int main() {
   CHECK(invalid_observation != nullptr);
   CHECK(invalid_observation->message.View() == "invalid joint feedback sample");
 
-  // A disconnected sample is its own condition and message, not a generic
-  // invalid feedback sample.
+  // Disconnection explains the missing/unusable sample, not five additional
+  // faults about values that cannot be attributed to a connected joint.
   feedback = HealthyFeedback(config);
-  feedback.joints[0].connected = false;
+  feedback.joints[0] = irmv::protocol::JointFeedback{};
+  feedback.joints[0].q = config.position_max[0] + 1.0;
+  feedback.joints[0].dq = kNaN;
   Check(*report, config, feedback, kNowUs, false);
   CHECK(report->fault);
   CHECK(report->feedback_invalid);
@@ -311,6 +313,20 @@ int main() {
       report->observations, FaultCondition::JointDisconnected, 0);
   CHECK(disconnected != nullptr);
   CHECK(disconnected->message.View() == "joint disconnected");
+
+  // Independent driver and connected-joint limit faults are still reported.
+  feedback.joints[0].error_code = 7;
+  feedback.joints[1].dq = config.joint_velocity_limits[1] + 1.0;
+  Check(*report, config, feedback, kNowUs, false);
+  CHECK(report->reason == FaultReason::FeedbackInvalid);
+  CHECK(!report->damping_eligible);
+  CHECK(report->observations.count == 3);
+  CHECK(FindObservation(report->observations, FaultCondition::JointDisconnected,
+                        0) != nullptr);
+  CHECK(FindObservation(report->observations, FaultCondition::JointDriverError,
+                        0) != nullptr);
+  CHECK(FindObservation(report->observations,
+                        FaultCondition::JointVelocityExceeded, 1) != nullptr);
 
   // A normal connection with a non-finite value is a third, distinct cause.
   feedback = HealthyFeedback(config);
@@ -437,26 +453,24 @@ int main() {
   CHECK(report->feedback_invalid);
   CHECK(!report->awaiting_feedback);
 
-  // A sample that claims absence while carrying values was observed as
-  // something, so it is judged by those values inside the grace window as well:
-  // only the documented default shape is waiting. The other joint stays healthy
-  // and observed, which is why nothing is waiting for it.
+  // Nondefault values are not excused as "never observed" during boot. A
+  // disconnected sample still faults but does not establish a measurement
+  // fault based on unusable position, velocity or frequency.
   feedback = HealthyFeedback(config);
   feedback.joints[0] = irmv::protocol::JointFeedback{};
   feedback.joints[0].q = config.position_max[0] + 1.0;
   Check(*report, config, feedback, kNowUs, true);
   CHECK(report->fault);
-  CHECK(report->position_exceeded);
+  CHECK(!report->position_exceeded);
   CHECK(!report->awaiting_feedback);
-  CHECK(FindDetail(report->details, FaultReason::JointPositionExceeded, 0) !=
-        nullptr);
+  CHECK(report->observations.count == 1);
 
   feedback = HealthyFeedback(config);
   feedback.joints[1] = irmv::protocol::JointFeedback{};
   feedback.joints[1].dq = config.joint_velocity_limits[1] + 1.0;
   Check(*report, config, feedback, kNowUs, true);
   CHECK(report->fault);
-  CHECK(report->velocity_exceeded);
+  CHECK(!report->velocity_exceeded);
   CHECK(!report->awaiting_feedback);
 
   feedback = HealthyFeedback(config);
@@ -464,7 +478,7 @@ int main() {
   feedback.joints[0].freq_hz = config.boot.minimum_frequency_hz - 1.0;
   Check(*report, config, feedback, kNowUs, true);
   CHECK(report->fault);
-  CHECK(report->frequency_low);
+  CHECK(!report->frequency_low);
   CHECK(report->feedback_invalid);
   CHECK(!report->awaiting_feedback);
 
@@ -1060,8 +1074,8 @@ int main() {
                           FaultCondition::JointVelocityExceeded) == kMaxJoints);
 
   // ---- CheckFeedback: every established condition is retained ----
-  // One snapshot with every per-joint condition and every IMU condition
-  // established exceeds the published report many times over. The report stays
+  // One snapshot with every compatible per-joint condition and every IMU
+  // condition exceeds the published report many times over. The report stays
   // bounded at 64 entries while the internal batch carries each established
   // condition separately and never derives an entry from the truncated report
   // itself.
@@ -1071,7 +1085,6 @@ int main() {
   for (std::size_t i = 0; i < kMaxJoints; ++i) {
     irmv::protocol::JointFeedback &joint = all_conditions.joints[i];
     joint.valid = false;
-    joint.connected = false;
     joint.q = 5.0;
     joint.dq = 20.0;
     joint.tau_est = kNaN;
@@ -1085,10 +1098,8 @@ int main() {
   Check(*report, all_conditions_config, all_conditions, kNowUs, false);
   CHECK(report->fault);
   CHECK(report->details.count == kMaxJoints);
-  CHECK(report->observations.count == kMaxJoints * 8 + 3);
+  CHECK(report->observations.count == kMaxJoints * 7 + 3);
   CHECK(report->observations.dropped == 0);
-  CHECK(CountObservations(report->observations,
-                          FaultCondition::JointDisconnected) == kMaxJoints);
   CHECK(CountObservations(report->observations,
                           FaultCondition::JointFeedbackInvalid) == kMaxJoints);
   CHECK(CountObservations(report->observations,
@@ -1117,8 +1128,9 @@ int main() {
         nullptr);
   CHECK(report->details.details[0].reason == FaultReason::FeedbackInvalid);
   CHECK(report->details.details[0].condition ==
-        FaultCondition::JointDisconnected);
-  CHECK(report->details.details[0].message.View() == "joint disconnected");
+        FaultCondition::JointFeedbackInvalid);
+  CHECK(report->details.details[0].message.View() ==
+        "invalid joint feedback sample");
 
   // Diagnostic values survive in the complete batch.
   const FaultDetail *wide_driver = FindObservation(

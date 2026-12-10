@@ -3004,7 +3004,7 @@ int CheckWriteFailureObservations() {
 // proves that new_faults carries the complete SafetyReport observations rather
 // than a copy of report.details.
 RuntimeConfig MakeWideFaultConfig() {
-  constexpr std::size_t kWideJoints = 11;
+  constexpr std::size_t kWideJoints = 13;
   RuntimeConfig config = RuntimeFixture::LoadFixtureConfig();
   config.joint_names.clear();
   for (std::size_t index = 0; index < kWideJoints; ++index) {
@@ -3023,8 +3023,8 @@ RuntimeConfig MakeWideFaultConfig() {
 }
 
 int CheckCompleteObservationBatchBeyondPublishedCapacity() {
-  constexpr std::size_t kWideJoints = 11;
-  constexpr std::size_t kFiniteFaultJoints = 9;
+  constexpr std::size_t kWideJoints = 13;
+  constexpr std::size_t kFiniteFaultJoints = 11;
   RuntimeConfig config = MakeWideFaultConfig();
   config.hardware.emplace();
   ScriptedWriteBackend backend;
@@ -3042,11 +3042,10 @@ int CheckCompleteObservationBatchBeyondPublishedCapacity() {
   CHECK(waiting.new_faults->count == 0);
   CHECK(fsm.execution_state() == kBoot);
 
-  // Tick 2 is outside the boot grace window and every joint establishes seven
-  // conditions: the first nine are finite but invalid, stale, slow,
-  // driver-faulty, out of position and over velocity; the last two are
-  // non-finite. 9 * 6 + 2 * 5 = 64 published details and 11 * 7 = 77 complete
-  // observations.
+  // Tick 2 is outside the boot grace window. All joints are connected but
+  // invalid, stale, slow, driver-faulty and over velocity. The first eleven
+  // are also out of position; the last two are non-finite. Both produce six
+  // observations, for 78 in total, exceeding the wire report's capacity.
   now += config.boot.frequency_grace_us + 1;
   irmv::protocol::FeedbackSnapshot faulty;
   faulty.count = static_cast<std::uint32_t>(kWideJoints);
@@ -3054,7 +3053,7 @@ int CheckCompleteObservationBatchBeyondPublishedCapacity() {
   for (std::size_t index = 0; index < kWideJoints; ++index) {
     irmv::protocol::JointFeedback &joint = faulty.joints[index];
     joint.valid = false;
-    joint.connected = false;
+    joint.connected = true;
     joint.error_code = 7;
     joint.rx_stamp_us = 0;
     joint.freq_hz = 0.0;
@@ -3072,13 +3071,14 @@ int CheckCompleteObservationBatchBeyondPublishedCapacity() {
   CHECK(fsm.execution_state() == kFault);
   CHECK(ticked.state.faults.count == irmv::protocol::kMaxJoints);
   CHECK(ticked.new_faults != nullptr);
-  CHECK(ticked.new_faults->count == kWideJoints * 7);
+  CHECK(ticked.new_faults->count == kWideJoints * 6);
   CHECK(ticked.new_faults->count > ticked.state.faults.count);
   CHECK(ticked.new_faults->dropped == 0);
   // The last joint is beyond the truncated published report but present in the
   // complete batch.
-  CHECK(FindNewFault(ticked, FaultCondition::JointDisconnected, 10) != nullptr);
-  CHECK(FindNewFault(ticked, FaultCondition::JointFeedbackNonFinite, 10) !=
+  CHECK(FindNewFault(ticked, FaultCondition::JointFeedbackInvalid, 12) !=
+        nullptr);
+  CHECK(FindNewFault(ticked, FaultCondition::JointFeedbackNonFinite, 12) !=
         nullptr);
   for (std::uint32_t i = 0; i < ticked.new_faults->count; ++i) {
     const auto condition = ticked.new_faults->details[i].condition;

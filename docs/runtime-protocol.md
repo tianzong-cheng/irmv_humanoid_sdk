@@ -315,9 +315,9 @@ all** - no receive stamp, no driver error, and the documented default zeros -
 keeps the machine in `BOOT` commanding zero torque and publishing
 `healthy=false` until the first frame arrives. Waiting for a first frame is
 neither health nor a fault: the runtime never fabricates a valid zero
-measurement, and a frame that merely *claims* absence while carrying values is
-judged by those values like any other observation. Observed driver errors,
-non-finite values, an observed disconnection and overspeed fault immediately,
+measurement. A disconnected sample with nondefault values is not excused as
+never observed. Driver errors, non-finite values on connected joints,
+observed disconnections and overspeed on connected joints fault immediately,
 inside the window as well, and a machine that never receives a frame faults when
 the grace or the boot deadline expires.
 
@@ -646,6 +646,9 @@ history of every distinct condition established by the safety checks:
 * it is an occurrence stream, not a level: the first appearance of a key is a
   line; a sustained condition is not repeated on later ticks; after it
   disappears for at least one tick, a recurrence is a new line;
+* a disconnected joint contributes `JointDisconnected`, not additional faults
+  for the missing sample's validity, age, frequency, position, or velocity.
+  Independent driver errors and faults on other joints are still reported;
 * the key is `{condition, joint_index}`; driver-error and write-failure keys
   additionally include `error_code`, so a different driver error is a new
   occurrence while the same one persists;

@@ -50,13 +50,9 @@ bool IsJointSampleFinite(const protocol::JointFeedback &joint) {
 // A sample carries no observation at all when the backend has never delivered
 // a frame for it: unobserved and unconnected, no receive stamp, no driver
 // status, and the documented default shape the backend contract asks for - the
-// zeros an untouched sample holds. Requiring that shape is what keeps a frame
-// that merely *claims*
-// absence while carrying values a measurement: it is judged by those values
-// like any other observation instead of being excused by the grace window, and
-// garbage is never read as absence. Zero-valued defaults therefore stay
-// distinguishable from a measurement of zero, which is why absence is neither
-// healthy nor faulty.
+// zeros an untouched sample holds. The shape distinguishes a never-seen
+// sample from a disconnection with nondefault values, which faults even
+// inside the boot grace window.
 bool IsJointSampleAbsent(const protocol::JointFeedback &joint) {
   return !joint.valid && !joint.connected && joint.rx_stamp_us == 0 &&
          joint.error_code == 0 && joint.q == 0.0 && joint.dq == 0.0 &&
@@ -289,52 +285,37 @@ void CheckFeedback(const configuration::RuntimeConfig &config,
     }
 
     const bool disconnected = !joint.connected;
-    const bool invalid = !joint.valid;
-    const bool non_finite = !IsJointSampleFinite(joint);
+    // A disconnect explains missing or invalid measurements. Driver status
+    // is independent and is checked even when the joint is disconnected.
+    const bool invalid = !disconnected && !joint.valid;
+    const bool non_finite = !disconnected && !IsJointSampleFinite(joint);
     if (disconnected || invalid || non_finite) {
       report.feedback_invalid = true;
       fault = true;
       RaiseReason(&reason, protocol::FaultReason::FeedbackInvalid);
-      // The published report keeps one combined entry per joint, named after
-      // the first established cause. The complete diagnostic records every
-      // established cause separately, so a disconnected sample and a
-      // non-finite value on a healthy connection stay distinguishable.
-      protocol::FaultCondition first_condition =
-          protocol::FaultCondition::JointDisconnected;
-      std::string_view first_message = "joint disconnected";
-      if (!disconnected && invalid) {
-        first_condition = protocol::FaultCondition::JointFeedbackInvalid;
-        first_message = "invalid joint feedback sample";
-      } else if (!disconnected) {
-        first_condition = protocol::FaultCondition::JointFeedbackNonFinite;
-        first_message = "non-finite joint feedback sample";
-      }
-      AppendDetail(&report.details,
-                   MakeFaultDetail(protocol::FaultReason::FeedbackInvalid,
-                                   first_condition, joint_index, 0, 0.0, 0.0,
-                                   joint.rx_stamp_us, first_message));
-      if (disconnected) {
-        AppendFaultObservation(
-            report.observations,
-            MakeFaultDetail(protocol::FaultReason::FeedbackInvalid,
-                            protocol::FaultCondition::JointDisconnected,
-                            joint_index, 0, 0.0, 0.0, joint.rx_stamp_us,
-                            "joint disconnected"));
-      }
+      auto condition = protocol::FaultCondition::JointDisconnected;
+      std::string_view message = "joint disconnected";
       if (invalid) {
-        AppendFaultObservation(
-            report.observations,
-            MakeFaultDetail(protocol::FaultReason::FeedbackInvalid,
-                            protocol::FaultCondition::JointFeedbackInvalid,
-                            joint_index, 0, 0.0, 0.0, joint.rx_stamp_us,
-                            "invalid joint feedback sample"));
+        condition = protocol::FaultCondition::JointFeedbackInvalid;
+        message = "invalid joint feedback sample";
+      } else if (non_finite) {
+        condition = protocol::FaultCondition::JointFeedbackNonFinite;
+        message = "non-finite joint feedback sample";
+      }
+      const protocol::FaultDetail detail = MakeFaultDetail(
+          protocol::FaultReason::FeedbackInvalid, condition, joint_index, 0,
+          0.0, 0.0, joint.rx_stamp_us, message);
+      AppendDetail(&report.details, detail);
+      if (disconnected || invalid) {
+        AppendFaultObservation(report.observations, detail);
       }
       if (non_finite) {
         AppendFaultObservation(report.observations,
                                JointNonFiniteDetail(joint, joint_index));
       }
     }
-    if (IsStale(joint.rx_stamp_us, now_us, config.timeouts.feedback_us)) {
+    if (!disconnected &&
+        IsStale(joint.rx_stamp_us, now_us, config.timeouts.feedback_us)) {
       report.stale_feedback = true;
       if (!boot_grace) {
         fault = true;
@@ -361,7 +342,7 @@ void CheckFeedback(const configuration::RuntimeConfig &config,
       AppendDetail(&report.details, driver);
       AppendFaultObservation(report.observations, driver);
     }
-    if (joint.freq_hz < config.boot.minimum_frequency_hz) {
+    if (!disconnected && joint.freq_hz < config.boot.minimum_frequency_hz) {
       report.frequency_low = true;
       if (!boot_grace) {
         report.feedback_invalid = true;
@@ -381,7 +362,7 @@ void CheckFeedback(const configuration::RuntimeConfig &config,
   // Pass B: position limits.
   for (std::size_t index = 0; index < joint_count; ++index) {
     const protocol::JointFeedback &joint = feedback.joints[index];
-    if (boot_grace && !observed.joints[index] && IsJointSampleAbsent(joint)) {
+    if (!joint.connected) {
       continue;
     }
     if (joint.q < config.position_min[index] ||
@@ -403,10 +384,10 @@ void CheckFeedback(const configuration::RuntimeConfig &config,
   }
 
   // Pass C: velocity limits. Equality is within limit; invalid or stale
-  // velocities are still compared instead of being treated as zero.
+  // velocities on connected joints are still compared.
   for (std::size_t index = 0; index < joint_count; ++index) {
     const protocol::JointFeedback &joint = feedback.joints[index];
-    if (boot_grace && !observed.joints[index] && IsJointSampleAbsent(joint)) {
+    if (!joint.connected) {
       continue;
     }
     const double limit = config.joint_velocity_limits[index];
