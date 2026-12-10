@@ -248,6 +248,8 @@ const char *OperationName(Operation operation) {
       return "Reset";
     case Operation::EnterBench:
       return "EnterBench";
+    case Operation::EnterExternal:
+      return "EnterExternal";
   }
   return "Unknown";
 }
@@ -685,7 +687,8 @@ ExecutionRequest RequestFromJson(const json &record) {
   const std::string operation = record.at("operation").get<std::string>();
   for (const Operation candidate :
        {Operation::AcquireSession, Operation::Damping, Operation::ZeroTorque,
-        Operation::Tracking, Operation::Reset, Operation::EnterBench}) {
+        Operation::Tracking, Operation::Reset, Operation::EnterBench,
+        Operation::EnterExternal}) {
     if (operation == OperationName(candidate)) {
       request.operation = candidate;
       break;
@@ -1202,11 +1205,11 @@ ExecutionRequest Client::MakeRequest(Operation operation, Sequence request_id) {
   request.producer_id = irmv::protocol::kNoId;
   request.fault_id = 0;
   request.operation = operation;
-  // Only Tracking consumes the nested frame, so only Tracking builds one; the
-  // codec accepts an empty first_command for every other operation and the
-  // runtime never reads it, so inventing a target for a stop or a bootstrap
-  // would be dead weight the sender has to keep well formed.
-  if (operation == irmv::protocol::Operation::Tracking) {
+  // Tracking and EnterExternal consume the nested frame. The ordinary runtime
+  // ignores an external candidate, but the Sim runtime adopts it and the codec
+  // rejects an empty one, so the sender always provides it.
+  if (operation == irmv::protocol::Operation::Tracking ||
+      operation == irmv::protocol::Operation::EnterExternal) {
     request.first_command.protocol_version = irmv::protocol::kProtocolVersion;
     request.first_command.runtime_id = request.runtime_id;
     request.first_command.session_id = request.session_id;

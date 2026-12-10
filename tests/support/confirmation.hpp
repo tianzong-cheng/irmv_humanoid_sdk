@@ -213,7 +213,7 @@ class ConfirmationLog {
 
   // Field by field: ExecutionRequest is not comparable as a whole, and a retry
   // is defined as the same operation and header, with the same command only for
-  // tracking.
+  // operations that carry a candidate frame (Tracking and EnterExternal).
   static bool SamePayload(const protocol::ExecutionRequest &left,
                           const protocol::ExecutionRequest &right) {
     if (left.operation != right.operation ||
@@ -226,7 +226,8 @@ class ConfirmationLog {
         left.fault_id != right.fault_id) {
       return false;
     }
-    if (left.operation != protocol::Operation::Tracking) {
+    if (left.operation != protocol::Operation::Tracking &&
+        left.operation != protocol::Operation::EnterExternal) {
       return true;
     }
     return SameCommand(left.first_command, right.first_command);

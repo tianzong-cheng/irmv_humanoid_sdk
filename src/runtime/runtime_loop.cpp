@@ -40,6 +40,7 @@
 #include "irmv/telemetry/recorder.hpp"
 #include "irmv/transport/bounded_channel.hpp"
 #include "irmv/transport/dds_transport.hpp"
+#include "irmv/transport/external_target_transport.hpp"
 
 namespace irmv::runtime {
 namespace {
@@ -2331,6 +2332,14 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
   }
 
   transport::DdsTransport transport(config);
+  // The independent target feed is read directly by the ordinary runtime. The
+  // Sim runtime has no raw listener: its staged frames travel with the phase
+  // request/command envelope instead.
+  std::unique_ptr<transport::ExternalTargetTransport> external_transport;
+  if (!config.simulation) {
+    external_transport =
+        std::make_unique<transport::ExternalTargetTransport>(config);
+  }
   std::unique_ptr<simulation::RuntimeDriver> simulation_driver;
   if (simulation_clock) {
     if (!transport.ConfigureSimulation(*simulation_clock))
@@ -2340,6 +2349,7 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
   }
   try {
     transport.Start();
+    if (external_transport) external_transport->Start();
     if (simulation_driver) simulation_driver->Start();
   } catch (const std::exception &error) {
     StderrFormat("robot_runtime: transport start failed: %s\n", error.what());
@@ -2361,6 +2371,7 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
       });
     }
     const auto abort_arming = [&]() {
+      if (external_transport) external_transport->Stop();
       transport.Stop();
       if (recorder) {
         static_cast<void>(recorder->Stop());
@@ -2404,6 +2415,11 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
   const protocol::TimeUs period_us =
       config.control_period_us == 0 ? 1 : config.control_period_us;
   LoopCounters counters;
+  // Reused handoff storage for one drain; the transport writes only the first
+  // `count` entries, so the tick never constructs or copies the whole batch.
+  std::array<transport::ExternalTargetSample,
+             protocol::kExternalTargetDdsCapacity>
+      external_samples{};
   protocol::TimeUs next_status_us = process_start_us + kStatusIntervalUs;
   auto deadline = Clock::now();
   ShutdownPlanner shutdown;
@@ -2419,6 +2435,7 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
           StderrLine(
               "robot_runtime: simulation stopped-unproven (peer failure or raw "
               "signal)\n");
+          if (external_transport) external_transport->Stop();
           transport.Stop();
           logger.Stop();
           if (recorder) recorder->Stop();
@@ -2455,6 +2472,19 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
     const protocol::FeedbackSnapshot feedback = backend->Read(read_started_us);
     const protocol::TimeUs now =
         simulation_clock ? simulation_clock->NowUs() : MonotonicUs();
+    if (external_transport) {
+      const transport::ExternalTargetBatch external_batch =
+          external_transport->TakeSamples(external_samples.data(),
+                                          external_samples.size());
+      if (external_batch.discovery_incomplete) {
+        fsm.MarkExternalDiscoveryIncomplete();
+      }
+      for (std::size_t index = 0; index < external_batch.count; ++index) {
+        static_cast<void>(
+            fsm.OfferExternalTarget(external_samples[index].target,
+                                    external_samples[index].received_us));
+      }
+    }
     const bool record_due =
         recorder && record_ratio != 0 &&
         (simulation_clock ? simulation_record_schedule.Due(now)
@@ -2643,6 +2673,7 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
       }
       LogSummary(logger, fault_shutdown ? "fault shutdown" : "shutdown", fsm,
                  counters, transport, logger.Dropped(), now);
+      if (external_transport) external_transport->Stop();
       transport.Stop();
       logger.Stop();
       // The trace writer owns its counters until it is joined: stop it first,

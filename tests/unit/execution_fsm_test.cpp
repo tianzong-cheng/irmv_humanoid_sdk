@@ -3352,6 +3352,322 @@ int CheckBenchReadinessIsTheBackendsContinuouslyDerivedEvidence() {
   return 0;
 }
 
+// ---- external target authorization --------------------------------------
+//
+// The runtime does not select a source: the application names one full producer
+// identity in EnterExternal. These cases pin the runtime half of that
+// contract - admission only from an established Tracking context, entry
+// freshness through the bounded raw catalog, exclusive owner continuation and
+// the normal stop/timeout/watermark rules.
+
+using irmv::protocol::ExternalOfferResult;
+using irmv::protocol::ExternalTarget;
+using irmv::test::FixtureProducerId;
+using irmv::test::FixtureSecondProducerId;
+
+int ReachLocalTracking(RuntimeFixture &f) {
+  f.BootToZeroTorque();
+  f.Acquire();
+  f.Request(Operation::Damping);
+  CHECK(f.StartTracking().applied());
+  return 0;
+}
+
+int CheckExternalRequiresTrackingAndPriorTarget() {
+  RuntimeFixture f;
+  f.BootToZeroTorque();
+  f.Acquire();
+  const ExternalTarget target =
+      f.MakeExternalTarget(FixtureSecondProducerId(), 1);
+  CHECK(f.OfferExternalTarget(target) == ExternalOfferResult::Accepted);
+  // ZeroTorque has no motion context to replace.
+  const FixtureResult refused = f.StartExternal();
+  CHECK(refused.rejected());
+  CHECK(refused.reason == RejectReason::InvalidTransition);
+  CHECK(f.state().execution_state == kZeroTorque);
+  CHECK(!f.fsm().external_active());
+
+  // Damping is still not a Tracking context.
+  CHECK(f.Request(Operation::Damping).applied());
+  CHECK(f.StartExternal().rejected());
+  CHECK(f.state().execution_state == kDamping);
+
+  // An established local Tracking target is the only admissible context.
+  CHECK(f.StartTracking().applied());
+  CHECK(f.state().execution_state == kTracking);
+  const FixtureResult external = f.StartExternal();
+  CHECK(external.applied());
+  CHECK(f.state().execution_state == kTracking);
+  CHECK(f.state().output_action == kActionTracking);
+  CHECK(f.fsm().external_active());
+  CHECK(f.state().producer_id == FixtureSecondProducerId());
+  CHECK(f.state().epoch == external.epoch);
+  CHECK(f.fsm().external_first_command_seq() == 1);
+  CHECK(f.fsm().current_target().command_seq == 1);
+  return 0;
+}
+
+int CheckExternalEntryRejectionsKeepTheOldContext() {
+  RuntimeFixture f;
+  CHECK(ReachLocalTracking(f) == 0);
+  // The fixture's automatic local feed would otherwise advance the target on
+  // every tick and hide whether a refusal disturbed the old context.
+  f.SetCommandEnabled(false);
+  const Id local_producer = f.state().producer_id;
+  const Sequence local_epoch = f.state().epoch;
+  const Sequence local_seq = f.fsm().current_target().command_seq;
+
+  // No cached sample for the named identity.
+  const FixtureResult unsampled =
+      f.StartExternal(irmv::test::FixtureForeignId());
+  CHECK(unsampled.rejected());
+  CHECK(unsampled.reason == RejectReason::StaleSource);
+  CHECK(f.state().producer_id == local_producer);
+  CHECK(f.state().epoch == local_epoch);
+  CHECK(f.fsm().current_target().command_seq == local_seq);
+
+  // A fresh sample that points at a state sequence this runtime never
+  // published cannot authorize.
+  ExternalTarget bad_source =
+      f.MakeExternalTarget(FixtureSecondProducerId(), 1);
+  bad_source.source_state_seq = f.state().state_seq + 1000;
+  CHECK(f.OfferExternalTarget(bad_source) == ExternalOfferResult::Accepted);
+  const FixtureResult stale = f.StartExternal();
+  CHECK(stale.rejected());
+  CHECK(stale.reason == RejectReason::StaleSource);
+
+  // A discontinuous frame is refused before the authorization changes. Each
+  // case uses its own producer identity so one rejected frame cannot hide the
+  // next under the catalog's per-source ordering.
+  const Id jump_producer = irmv::test::MakeId(0x66);
+  ExternalTarget jump = f.MakeExternalTarget(jump_producer, 1);
+  jump.joints.q[0] += 0.11;
+  CHECK(f.OfferExternalTarget(jump) == ExternalOfferResult::Accepted);
+  const FixtureResult discontinuous = f.StartExternal(jump_producer);
+  CHECK(discontinuous.rejected());
+  CHECK(discontinuous.reason == RejectReason::Discontinuity);
+
+  // A frame outside the configured command limits is invalid, not a
+  // discontinuity.
+  const Id unbounded_producer = irmv::test::MakeId(0x67);
+  ExternalTarget unbounded = f.MakeExternalTarget(unbounded_producer, 1);
+  unbounded.joints.q[0] = 1'000.0;
+  CHECK(f.OfferExternalTarget(unbounded) == ExternalOfferResult::Accepted);
+  const FixtureResult invalid = f.StartExternal(unbounded_producer);
+  CHECK(invalid.rejected());
+  CHECK(invalid.reason == RejectReason::InvalidCommand);
+
+  // The epoch pair is still the authorization gate.
+  const Id epoch_producer = irmv::test::MakeId(0x68);
+  CHECK(f.OfferExternalTarget(f.MakeExternalTarget(epoch_producer, 1)) ==
+        ExternalOfferResult::Accepted);
+  const ExecutionRequest wrong_epoch = f.MakeRequest(
+      Operation::EnterExternal, irmv::test::kAutoSequence, epoch_producer,
+      irmv::test::FixtureSupervisorId(), f.state().epoch + 1);
+  const FixtureResult epoch = f.Send(wrong_epoch);
+  CHECK(epoch.rejected());
+  CHECK(epoch.reason == RejectReason::EpochMismatch);
+
+  // Every refusal preserved the local owner, epoch and target: Ready/local
+  // output was never disturbed.
+  CHECK(f.state().execution_state == kTracking);
+  CHECK(f.state().producer_id == local_producer);
+  CHECK(f.state().epoch == local_epoch);
+  CHECK(f.fsm().current_target().command_seq == local_seq);
+  CHECK(!f.fsm().external_active());
+  return 0;
+}
+
+int CheckExternalExpiredCandidateCannotActivate() {
+  RuntimeFixture f;
+  CHECK(ReachLocalTracking(f) == 0);
+  CHECK(f.OfferExternalTarget(f.MakeExternalTarget(
+            FixtureSecondProducerId(), 1)) == ExternalOfferResult::Accepted);
+  // The local auto command keeps local Tracking alive while the raw sample
+  // ages out of both clocks.
+  f.Advance(f.config.timeouts.command_us + f.ControlPeriodUs());
+  const FixtureResult expired = f.StartExternal();
+  CHECK(expired.rejected());
+  CHECK(expired.reason == RejectReason::StaleSource);
+  CHECK(f.state().execution_state == kTracking);
+  CHECK(!f.fsm().external_active());
+  return 0;
+}
+
+int CheckExternalStopWinsInTheSameTick() {
+  RuntimeFixture f;
+  CHECK(ReachLocalTracking(f) == 0);
+  CHECK(f.OfferExternalTarget(f.MakeExternalTarget(
+            FixtureSecondProducerId(), 1)) == ExternalOfferResult::Accepted);
+  // The stop is issued first, so its request id is lower; the start that
+  // follows in the same tick would otherwise be rejected as a stale replay
+  // before the state guard could run. The dedicated stop lane still processes
+  // the stop before the ordinary lane.
+  const ExecutionRequest stop = f.MakeRequest(Operation::Damping);
+  const ExecutionRequest enter =
+      f.MakeRequest(Operation::EnterExternal, irmv::test::kAutoSequence,
+                    FixtureSecondProducerId());
+  f.QueueRequest(stop, 0, true);
+  f.QueueRequest(enter);
+  const TickResult tick = f.Step();
+  const FixtureResult result =
+      RuntimeFixture::ResultFor(tick, enter.request_id);
+  CHECK(result.rejected());
+  CHECK(result.reason == RejectReason::InvalidTransition);
+  CHECK(f.state().execution_state == kDamping);
+  CHECK(!f.fsm().external_active());
+  return 0;
+}
+
+int CheckExternalRefusesAStaleSupervisionLease() {
+  RuntimeFixture f;
+  CHECK(ReachLocalTracking(f) == 0);
+  CHECK(f.OfferExternalTarget(f.MakeExternalTarget(
+            FixtureSecondProducerId(), 1)) == ExternalOfferResult::Accepted);
+  f.SetHeartbeatEnabled(false);
+  // The lease has already run out before this tick starts; a heartbeat that
+  // might arrive in the same batch cannot make the authorization retroactive.
+  f.AdvanceClock(f.config.timeouts.supervisor_us + f.ControlPeriodUs());
+  const ExecutionRequest enter =
+      f.MakeRequest(Operation::EnterExternal, irmv::test::kAutoSequence,
+                    FixtureSecondProducerId());
+  f.QueueRequest(enter);
+  const TickResult tick = f.Step();
+  const FixtureResult result =
+      RuntimeFixture::ResultFor(tick, enter.request_id);
+  CHECK(result.rejected());
+  CHECK(result.reason == RejectReason::StaleRequest);
+  CHECK(!f.fsm().external_active());
+  // The ordinary supervision timeout then ends the expired session.
+  CHECK(f.state().execution_state == kDamping);
+  CHECK(f.state().stop_reason == StopReason::SupervisorTimeout);
+  return 0;
+}
+
+int CheckExternalOwnerContinuationAndForeignFrames() {
+  RuntimeFixture f;
+  CHECK(ReachLocalTracking(f) == 0);
+  CHECK(f.OfferExternalTarget(f.MakeExternalTarget(
+            FixtureSecondProducerId(), 1)) == ExternalOfferResult::Accepted);
+  CHECK(f.StartExternal().applied());
+  CHECK(f.fsm().current_target().command_seq == 1);
+
+  // A newer frame of the pinned producer advances the accepted target.
+  ExternalTarget second = f.MakeExternalTarget(FixtureSecondProducerId(), 2);
+  second.joints.q[0] += 0.05;
+  CHECK(f.OfferExternalTarget(second) == ExternalOfferResult::Replaced);
+  f.Step();
+  CHECK(f.fsm().current_target().command_seq == 2);
+
+  // A legacy-lane frame that copies the public identity is ignored while the
+  // direct raw feed owns the context.
+  JointCommand forged = f.fsm().current_target();
+  forged.command_seq += 100;
+  forged.joints.q[0] += 0.2;
+  f.QueueCommand(forged);
+  f.Step();
+  CHECK(f.fsm().current_target().command_seq == 2);
+
+  // A different producer's fresh raw frames cannot change the active output.
+  ExternalTarget foreign = f.MakeExternalTarget(FixtureProducerId(), 50);
+  foreign.joints.q[0] += 0.2;
+  CHECK(f.OfferExternalTarget(foreign) == ExternalOfferResult::Accepted);
+  f.Step();
+  CHECK(f.fsm().current_target().command_seq == 2);
+  CHECK(f.state().producer_id == FixtureSecondProducerId());
+
+  // A duplicate of the owner's adopted sequence cannot refresh the deadline:
+  // without a newer frame the owner times out through the ordinary path.
+  ExternalTarget duplicate = second;
+  duplicate.stamp_us = f.now_us();
+  CHECK(f.OfferExternalTarget(duplicate) == ExternalOfferResult::Duplicate);
+  f.Advance(f.config.timeouts.command_us + f.ControlPeriodUs());
+  CHECK(f.state().execution_state == kDamping);
+  CHECK(f.state().stop_reason == StopReason::CommandTimeout);
+  CHECK(!f.fsm().external_active());
+  CHECK(f.state().producer_id == irmv::protocol::kNoId);
+  return 0;
+}
+
+int CheckExternalSequenceWatermarkSurvivesStop() {
+  RuntimeFixture f;
+  CHECK(ReachLocalTracking(f) == 0);
+  CHECK(f.OfferExternalTarget(f.MakeExternalTarget(
+            FixtureSecondProducerId(), 7)) == ExternalOfferResult::Accepted);
+  CHECK(f.StartExternal().applied());
+  CHECK(f.fsm().external_first_command_seq() == 7);
+
+  CHECK(f.StopRequest(Operation::Damping).applied());
+  CHECK(!f.fsm().external_active());
+  // Back to an established local context, as a second attempt would be.
+  CHECK(f.StartTracking().applied());
+
+  // The cached frame is still inside the active freshness window, but its
+  // sequence was already adopted: it cannot authorize a new epoch.
+  const FixtureResult replay = f.StartExternal();
+  CHECK(replay.rejected());
+  CHECK(replay.reason == RejectReason::StaleSource);
+  CHECK(!f.fsm().external_active());
+
+  // A newer frame of the same producer is a new authorization.
+  CHECK(f.OfferExternalTarget(f.MakeExternalTarget(
+            FixtureSecondProducerId(), 8)) == ExternalOfferResult::Replaced);
+  const FixtureResult reentered = f.StartExternal();
+  CHECK(reentered.applied());
+  CHECK(f.fsm().external_first_command_seq() == 8);
+  CHECK(f.state().producer_id == FixtureSecondProducerId());
+  return 0;
+}
+
+int CheckExternalSecondProducerAfterFirstExits() {
+  RuntimeFixture f;
+  CHECK(ReachLocalTracking(f) == 0);
+  CHECK(f.OfferExternalTarget(f.MakeExternalTarget(
+            FixtureSecondProducerId(), 1)) == ExternalOfferResult::Accepted);
+  const FixtureResult first = f.StartExternal();
+  CHECK(first.applied());
+  const Sequence first_epoch = f.state().epoch;
+  CHECK(f.StopRequest(Operation::Damping).applied());
+  CHECK(f.StartTracking().applied());
+
+  const Id third = irmv::test::MakeId(0x66);
+  CHECK(f.OfferExternalTarget(f.MakeExternalTarget(third, 1)) ==
+        ExternalOfferResult::Accepted);
+  const FixtureResult second = f.StartExternal(third);
+  CHECK(second.applied());
+  CHECK(f.state().producer_id == third);
+  CHECK(f.state().epoch > first_epoch);
+  CHECK(f.fsm().external_first_command_seq() == 1);
+  return 0;
+}
+
+int CheckExternalSimCandidateUsesTheStagedFrame() {
+  RuntimeConfig config = RuntimeFixture::LoadFixtureConfig();
+  // The effective source is a runtime configuration fact: the Sim runtime has
+  // no direct raw listener and adopts the candidate carried by the request.
+  config.simulation = irmv::configuration::SimulationConfig{};
+  RuntimeFixture f(config);
+  CHECK(ReachLocalTracking(f) == 0);
+
+  const ExecutionRequest candidate =
+      f.MakeRequest(Operation::EnterExternal, irmv::test::kAutoSequence,
+                    FixtureSecondProducerId());
+  CHECK(f.Send(candidate).applied());
+  CHECK(f.fsm().external_active());
+  CHECK(f.fsm().external_first_command_seq() ==
+        candidate.first_command.command_seq);
+  CHECK(f.fsm().current_target().command_seq ==
+        candidate.first_command.command_seq);
+
+  // The staged continuation arrives on the ordinary command lane and advances
+  // the accepted target with the same owner and epoch.
+  const Sequence before = f.fsm().current_target().command_seq;
+  f.Step();
+  CHECK(f.fsm().current_target().command_seq > before);
+  CHECK(f.state().producer_id == FixtureSecondProducerId());
+  return 0;
+}
+
 int main() {
   CHECK(CheckPlanExample() == 0);
   CHECK(CheckIncompleteSnapshotFaults() == 0);
@@ -3413,5 +3729,14 @@ int main() {
   CHECK(CheckBenchIsPermanentAndWritesNothing() == 0);
   CHECK(CheckBenchDisableRefusalIsReported() == 0);
   CHECK(CheckBenchReadinessIsTheBackendsContinuouslyDerivedEvidence() == 0);
+  CHECK(CheckExternalRequiresTrackingAndPriorTarget() == 0);
+  CHECK(CheckExternalEntryRejectionsKeepTheOldContext() == 0);
+  CHECK(CheckExternalExpiredCandidateCannotActivate() == 0);
+  CHECK(CheckExternalStopWinsInTheSameTick() == 0);
+  CHECK(CheckExternalRefusesAStaleSupervisionLease() == 0);
+  CHECK(CheckExternalOwnerContinuationAndForeignFrames() == 0);
+  CHECK(CheckExternalSequenceWatermarkSurvivesStop() == 0);
+  CHECK(CheckExternalSecondProducerAfterFirstExits() == 0);
+  CHECK(CheckExternalSimCandidateUsesTheStagedFrame() == 0);
   return 0;
 }

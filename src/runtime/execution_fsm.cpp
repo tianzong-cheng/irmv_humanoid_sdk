@@ -22,11 +22,22 @@ std::random_device &SessionEntropy() {
   return device;
 }
 
+protocol::Text64 ExternalLayoutText(
+    const configuration::RuntimeConfig &config) {
+  protocol::Text64 layout;
+  static_cast<void>(layout.Assign(config.layout_id));
+  return layout;
+}
+
 }  // namespace
 
 ExecutionFsm::ExecutionFsm(const configuration::RuntimeConfig &config,
                            protocol::Id runtime_id)
-    : config_(config), runtime_id_(runtime_id), gate_(config) {}
+    : config_(config),
+      runtime_id_(runtime_id),
+      gate_(config),
+      external_catalog_(runtime_id, ExternalLayoutText(config),
+                        config.timeouts.command_us) {}
 
 TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
                               const protocol::FeedbackSnapshot &feedback,
@@ -152,6 +163,12 @@ TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
     fault_tracker_.NoteDropped(report.observations.dropped);
   }
   gate_.RecordState(published_seq, now_us);
+  // A producer that stops publishing must vanish from the bounded cache; an
+  // expired entry can neither be selected nor block a restarted source once
+  // the freshness window has passed.
+  if (ExternalFromCatalog()) {
+    external_catalog_.Reap(now_us);
+  }
 
   // 3. Safety decision first: an observed fault is latched before any request
   // is
@@ -173,8 +190,16 @@ TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
   ProcessRequests(scope, input);
 
   // 6b. Joint commands only feed the gate while a motion epoch is authorized.
+  // A direct external context consumes only the pinned producer's raw feed: the
+  // legacy command lane is ignored even when a packet copies the public
+  // identity. The Sim runtime keeps the command lane because its staged frames
+  // arrive as ordinary commands.
   if (state_ == protocol::ExecutionState::Tracking) {
-    ProcessCommands(scope, input);
+    if (external_active_ && ExternalFromCatalog()) {
+      ProcessExternalContinuation(scope);
+    } else {
+      ProcessCommands(scope, input);
+    }
   }
 
   // 7. Tracking deadlines.
@@ -286,6 +311,14 @@ void ExecutionFsm::ProcessCommands(TickScope &scope, const TickInput &input) {
         gate_.Accept(input.commands[index], scope.now_us, scope.feedback);
     if (gate_result.accepted()) {
       last_applied_command_seq_ = input.commands[index].value.command_seq;
+      if (external_active_) {
+        // The Sim runtime's external continuation travels on the ordinary
+        // command lane, so the adopted watermark advances here as it does for
+        // the direct feed.
+        RecordExternalSequence(producer_id_,
+                               input.commands[index].value.command_seq,
+                               scope.now_us);
+      }
       continue;
     }
     // Only the authorized owner can produce an invalid owner command; a foreign
@@ -557,6 +590,9 @@ void ExecutionFsm::HandleRequest(
     case protocol::Operation::Tracking:
       HandleTracking(scope, packet);
       return;
+    case protocol::Operation::EnterExternal:
+      HandleEnterExternal(scope, packet);
+      return;
     case protocol::Operation::EnterBench:
       HandleBench(scope, packet);
       return;
@@ -766,6 +802,9 @@ void ExecutionFsm::HandleTracking(
   producer_id_ = request.producer_id;
   epoch_ = request.proposed_epoch;
   last_applied_command_seq_ = first.command_seq;
+  // A local Tracking authorization replaces any external ownership; the raw
+  // feed of the previous pinned producer must not keep writing that context.
+  ClearExternalOwnership();
   stop_reason_ = protocol::StopReason::None;
   const protocol::ExecutionState previous = state_;
   SetState(protocol::ExecutionState::Tracking, scope, EventCode::None);
@@ -774,6 +813,258 @@ void ExecutionFsm::HandleTracking(
             protocol::FaultReason::None, protocol::StopReason::None,
             request.request_id);
   QueueApplied(scope, request);
+}
+
+void ExecutionFsm::HandleEnterExternal(
+    TickScope &scope, const Received<protocol::ExecutionRequest> &packet) {
+  const protocol::ExecutionRequest &request = packet.value;
+  const protocol::RejectReason allowed =
+      CheckStateAllows(state_, protocol::Operation::EnterExternal);
+  if (allowed != protocol::RejectReason::None) {
+    QueueRejected(scope, request, allowed);
+    return;
+  }
+  if (request.producer_id == protocol::kNoId) {
+    QueueRejected(scope, request, protocol::RejectReason::Malformed);
+    return;
+  }
+  // Only a normal (non-external) Tracking context may be replaced. Re-entering
+  // External needs a Stop and a new local context first.
+  if (external_active_ || !gate_.authorized() || !gate_.has_target()) {
+    QueueRejected(scope, request, protocol::RejectReason::InvalidTransition);
+    return;
+  }
+  // A lease that already ran out cannot authorize a new owner, even if this
+  // tick's heartbeat would only expire it later.
+  if (!LeaseValid(scope.now_us)) {
+    QueueRejected(scope, request, protocol::RejectReason::StaleRequest);
+    return;
+  }
+  if (request.expected_epoch != epoch_ || request.proposed_epoch <= epoch_) {
+    QueueRejected(scope, request, protocol::RejectReason::EpochMismatch);
+    return;
+  }
+  if (stop_applied_this_tick_) {
+    QueueRejected(scope, request, protocol::RejectReason::InvalidTransition);
+    return;
+  }
+
+  protocol::JointCommand first;
+  protocol::TimeUs rx_us = packet.rx_us;
+  if (ExternalFromCatalog()) {
+    // The ordinary runtime never trusts the nested candidate: it samples the
+    // exact producer's newest host-fresh raw frame and preserves that frame's
+    // sequence, source state and publisher stamp.
+    protocol::ExternalSourceView view;
+    if (!external_catalog_.LatestFor(request.producer_id, scope.now_us,
+                                     &view)) {
+      QueueRejected(scope, request, protocol::RejectReason::StaleSource);
+      return;
+    }
+    if (!ExternalSequenceAdoptable(request.producer_id, view.target.sequence,
+                                   scope.now_us)) {
+      QueueRejected(scope, request, protocol::RejectReason::StaleSource);
+      return;
+    }
+    if (!BuildExternalCommand(view.target, request.proposed_epoch, &first)) {
+      QueueRejected(scope, request, protocol::RejectReason::Malformed);
+      return;
+    }
+    rx_us = view.received_us;
+  } else {
+    // The Sim runtime adopts the staged candidate, preserving the lineage the
+    // phase bridge proved, in the runtime's own logical command/state window.
+    first = request.first_command;
+    if (first.runtime_id != runtime_id_ || first.session_id != session_id_ ||
+        first.producer_id != request.producer_id ||
+        first.epoch != request.proposed_epoch || first.command_seq == 0 ||
+        first.joints.count == 0) {
+      QueueRejected(scope, request, protocol::RejectReason::Malformed);
+      return;
+    }
+    if (!ExternalSequenceAdoptable(request.producer_id, first.command_seq,
+                                   scope.now_us)) {
+      QueueRejected(scope, request, protocol::RejectReason::StaleSource);
+      return;
+    }
+  }
+
+  const protocol::ValidationResult validation =
+      ValidateTrackingCommand(config_, first);
+  if (!validation.ok) {
+    QueueRejected(scope, request, validation.reason);
+    return;
+  }
+  protocol::TimeUs generation_us = 0;
+  if (!gate_.GenerationOf(first.source_state_seq, &generation_us) ||
+      scope.now_us - generation_us > config_.timeouts.source_state_us) {
+    QueueRejected(scope, request, protocol::RejectReason::StaleSource);
+    return;
+  }
+  if (!CheckContinuity(scope, first)) {
+    QueueRejected(scope, request, protocol::RejectReason::Discontinuity);
+    return;
+  }
+
+  // Every guard passed before the authorization change: commit the producer,
+  // the epoch, the gate context and the accepted target atomically.
+  gate_.Authorize(runtime_id_, session_id_, request.producer_id,
+                  request.proposed_epoch);
+  const GateResult gate_result =
+      gate_.Accept({first, rx_us}, scope.now_us, scope.feedback);
+  if (!gate_result.accepted()) {
+    ClearMotion(scope);
+    QueueRejected(scope, request, gate_result.reason);
+    return;
+  }
+  producer_id_ = request.producer_id;
+  epoch_ = request.proposed_epoch;
+  last_applied_command_seq_ = first.command_seq;
+  external_active_ = true;
+  external_first_command_seq_ = first.command_seq;
+  RecordExternalSequence(request.producer_id, first.command_seq, scope.now_us);
+  stop_reason_ = protocol::StopReason::None;
+  const protocol::ExecutionState previous = state_;
+  SetState(protocol::ExecutionState::Tracking, scope, EventCode::None);
+  EmitEvent(scope, EventCode::AuthorizationGranted, previous,
+            protocol::ExecutionState::Tracking, protocol::RejectReason::None,
+            protocol::FaultReason::None, protocol::StopReason::None,
+            request.request_id);
+  QueueApplied(scope, request);
+}
+
+void ExecutionFsm::ProcessExternalContinuation(TickScope &scope) {
+  gate_.BeginCommandBatch();
+  protocol::ExternalSourceView view;
+  if (!external_catalog_.LatestFor(producer_id_, scope.now_us, &view)) {
+    return;
+  }
+  // Duplicates and delayed frames are rejected before touching the gate, so a
+  // cached rewrap cannot refresh the watchdog.
+  if (!ExternalSequenceAdoptable(producer_id_, view.target.sequence,
+                                 scope.now_us)) {
+    return;
+  }
+  protocol::JointCommand command;
+  if (!BuildExternalCommand(view.target, epoch_, &command)) {
+    const protocol::FaultReport report = MakeFaultReport(
+        protocol::FaultReason::CommandInvalid,
+        protocol::FaultCondition::CommandInvalid, scope.now_us, 0,
+        "external target does not match the authorized context");
+    ObserveFault(scope, report.details[0]);
+    LatchFault(scope, protocol::FaultReason::CommandInvalid,
+               EventCode::FaultLatched, report);
+    return;
+  }
+  const GateResult gate_result =
+      gate_.Accept({command, view.received_us}, scope.now_us, scope.feedback);
+  if (gate_result.accepted()) {
+    last_applied_command_seq_ = command.command_seq;
+    RecordExternalSequence(producer_id_, view.target.sequence, scope.now_us);
+    return;
+  }
+  // Only the pinned owner can produce an invalid owner command; a foreign or
+  // stale packet is dropped by the gate without a fault.
+  if (gate_result.invalid_owner_command()) {
+    const protocol::FaultReport report =
+        MakeFaultReport(protocol::FaultReason::CommandInvalid,
+                        protocol::FaultCondition::CommandInvalid, scope.now_us,
+                        0, "external target rejected");
+    ObserveFault(scope, report.details[0]);
+    LatchFault(scope, protocol::FaultReason::CommandInvalid,
+               EventCode::FaultLatched, report);
+  }
+}
+
+protocol::ExternalOfferResult ExecutionFsm::OfferExternalTarget(
+    const protocol::ExternalTarget &target, protocol::TimeUs received_us) {
+  if (!ExternalFromCatalog()) {
+    // The Sim runtime has no direct raw listener; its staged frames travel on
+    // the protected execution lane.
+    return protocol::ExternalOfferResult::Invalid;
+  }
+  return external_catalog_.Offer(target, received_us);
+}
+
+bool ExecutionFsm::BuildExternalCommand(const protocol::ExternalTarget &target,
+                                        protocol::Sequence epoch,
+                                        protocol::JointCommand *command) const {
+  if (command == nullptr || target.runtime_id != runtime_id_ ||
+      target.producer_id == protocol::kNoId ||
+      target.layout_id.View() != config_.layout_id ||
+      target.joints.count != config_.joint_count()) {
+    return false;
+  }
+  command->protocol_version = protocol::kProtocolVersion;
+  command->runtime_id = runtime_id_;
+  command->session_id = session_id_;
+  command->producer_id = target.producer_id;
+  command->epoch = epoch;
+  command->command_seq = target.sequence;
+  command->source_state_seq = target.source_state_seq;
+  command->stamp_us = target.stamp_us;
+  command->layout_id = target.layout_id;
+  command->joints = target.joints;
+  return true;
+}
+
+bool ExecutionFsm::ExternalSequenceAdoptable(const protocol::Id &producer_id,
+                                             protocol::Sequence sequence,
+                                             protocol::TimeUs now_us) const {
+  if (sequence == 0) {
+    return false;
+  }
+  for (const ExternalWatermark &watermark : external_watermarks_) {
+    if (!watermark.valid || watermark.producer_id != producer_id) {
+      continue;
+    }
+    // The watermark is only meaningful while its producer is still inside the
+    // same freshness window. An expired source may restart from any sequence.
+    if (now_us < watermark.adopted_us ||
+        now_us - watermark.adopted_us > config_.timeouts.command_us) {
+      return true;
+    }
+    return sequence > watermark.sequence;
+  }
+  return true;
+}
+
+void ExecutionFsm::RecordExternalSequence(const protocol::Id &producer_id,
+                                          protocol::Sequence sequence,
+                                          protocol::TimeUs now_us) {
+  for (ExternalWatermark &watermark : external_watermarks_) {
+    if (watermark.valid && watermark.producer_id == producer_id) {
+      if (now_us < watermark.adopted_us ||
+          now_us - watermark.adopted_us > config_.timeouts.command_us) {
+        watermark.sequence = sequence;
+      } else if (sequence > watermark.sequence) {
+        watermark.sequence = sequence;
+      }
+      watermark.adopted_us = now_us;
+      return;
+    }
+  }
+  for (ExternalWatermark &watermark : external_watermarks_) {
+    const bool expired = watermark.valid && (now_us < watermark.adopted_us ||
+                                             now_us - watermark.adopted_us >
+                                                 config_.timeouts.command_us);
+    if (!watermark.valid || expired) {
+      watermark.valid = true;
+      watermark.producer_id = producer_id;
+      watermark.sequence = sequence;
+      watermark.adopted_us = now_us;
+      return;
+    }
+  }
+  // The table has the same capacity as the catalog, and an expired identity
+  // releases its slot above, so every live source has room. A full table of
+  // live sources is a caller bug; failing closed (recording nothing) keeps the
+  // existing stricter watermark rather than lowering it.
+}
+
+void ExecutionFsm::ClearExternalOwnership() {
+  external_active_ = false;
+  external_first_command_seq_ = 0;
 }
 
 void ExecutionFsm::HandleBench(
@@ -904,7 +1195,8 @@ void ExecutionFsm::StageRequestAnswer(const protocol::ExecutionRequest &request,
   staged_record_.producer_id = request.producer_id;
   staged_record_.fault_id = request.fault_id;
   staged_record_.has_command =
-      request.operation == protocol::Operation::Tracking;
+      request.operation == protocol::Operation::Tracking ||
+      request.operation == protocol::Operation::EnterExternal;
   if (staged_record_.has_command) {
     staged_record_.first_command = request.first_command;
   }
@@ -921,7 +1213,8 @@ bool ExecutionFsm::PayloadMatches(const protocol::ExecutionRequest &request,
       request.fault_id != record.fault_id) {
     return false;
   }
-  if (request.operation != protocol::Operation::Tracking) {
+  if (request.operation != protocol::Operation::Tracking &&
+      request.operation != protocol::Operation::EnterExternal) {
     return true;
   }
   if (!record.has_command) {
@@ -1153,6 +1446,7 @@ protocol::RejectReason ExecutionFsm::CheckStateAllows(
 void ExecutionFsm::ClearMotion(TickScope &scope) {
   const bool authorized = gate_.authorized();
   gate_.Revoke();
+  ClearExternalOwnership();
   producer_id_ = protocol::kNoId;
   if (authorized) {
     EmitEvent(scope, EventCode::AuthorizationRevoked, state_, state_);
@@ -1345,6 +1639,7 @@ protocol::RejectReason ExecutionFsm::BenchAllows(
     case protocol::Operation::Damping:
     case protocol::Operation::ZeroTorque:
     case protocol::Operation::Tracking:
+    case protocol::Operation::EnterExternal:
     case protocol::Operation::Reset:
     case protocol::Operation::EnterBench:
       return protocol::RejectReason::InvalidTransition;

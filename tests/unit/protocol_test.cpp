@@ -88,9 +88,13 @@ int main() {
   CHECK(IsValid(OutputAction::ZeroTorque));
   CHECK(IsValid(OutputAction::Tracking));
   CHECK(!IsValid(static_cast<OutputAction>(99)));
+  CHECK(kProtocolVersion == 4);
   CHECK(IsValid(Operation::AcquireSession));
   CHECK(IsValid(Operation::Reset));
+  CHECK(IsValid(Operation::EnterExternal));
+  CHECK(static_cast<std::uint32_t>(Operation::EnterExternal) == 6);
   CHECK(!IsValid(static_cast<Operation>(99)));
+  CHECK(!IsValid(static_cast<Operation>(6 + 1)));
   CHECK(IsValid(ResultStatus::Applied));
   CHECK(IsValid(ResultStatus::Rejected));
   CHECK(!IsValid(static_cast<ResultStatus>(99)));

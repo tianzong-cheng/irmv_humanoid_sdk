@@ -105,6 +105,7 @@ protocol::RejectReason ExecutionFsm::BootAllows(
     case protocol::Operation::ZeroTorque:
     case protocol::Operation::Tracking:
     case protocol::Operation::Reset:
+    case protocol::Operation::EnterExternal:
       return protocol::RejectReason::InvalidTransition;
   }
   return protocol::RejectReason::InvalidTransition;

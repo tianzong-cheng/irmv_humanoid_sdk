@@ -58,6 +58,10 @@ protocol::RejectReason ExecutionFsm::TrackingAllows(
       // Switching the source is a guarded, atomic authorization; the guards run
       // in HandleTracking.
       return protocol::RejectReason::None;
+    case protocol::Operation::EnterExternal:
+      // External admission is only possible from an established Tracking
+      // context; the remaining guards run in HandleEnterExternal.
+      return protocol::RejectReason::None;
     case protocol::Operation::Reset:
       return protocol::RejectReason::InvalidTransition;
   }

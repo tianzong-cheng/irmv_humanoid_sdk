@@ -1790,6 +1790,28 @@ JointCommand LocomotionFrame(const Harness &h, double q, Sequence epoch,
   return frame;
 }
 
+// One raw external target, as the loop converts a unique catalog selection:
+// the producer's own sequence and stamp, the source state it was computed from,
+// and the joint values. The runtime fills only routing/epoch from the request.
+JointCommand ExternalFrame(const Harness &h, Id producer, Sequence sequence,
+                           Sequence source_state_seq, double q) {
+  JointCommand frame{};
+  frame.layout_id.Assign(h.config().layout_id());
+  frame.producer_id = producer;
+  frame.command_seq = sequence;
+  frame.source_state_seq = source_state_seq;
+  frame.stamp_us = h.now_us() - kStateAgeUs;
+  frame.joints.count = static_cast<std::uint32_t>(h.config().joint_count());
+  for (std::size_t index = 0; index < h.config().joint_count(); ++index) {
+    frame.joints.q[index] = q;
+    frame.joints.dq[index] = 0.0;
+    frame.joints.tau_ff[index] = 0.0;
+    frame.joints.kp[index] = 10.0;
+    frame.joints.kd[index] = 1.0;
+  }
+  return frame;
+}
+
 // The local locomotion source: the key arms it, the first frame the loop offers
 // becomes the first frame of the Tracking request, the confirmed context enters
 // Locomotion, and only frames of that very authorization are published
@@ -1927,7 +1949,7 @@ int LocomotionRequest() {
   // carries names the producer process the runtime would have gated, so a
   // candidate of a process that is no longer selected must not become the first
   // frame of a request. Dropping it leaves the rest of the behaviour alone.
-  Harness dropped(LocomotionSource::External);
+  Harness dropped;
   CHECK(ToStandby(dropped) == 0);
   CHECK(ToReady(dropped) == 0);
   const std::size_t dropped_requests = dropped.sink().requests.size();
@@ -1941,131 +1963,282 @@ int LocomotionRequest() {
   return 0;
 }
 
-// The external locomotion source. The frame it proposes belongs to the producer
-// process the runtime will gate - not to this application - the first sequence
-// the runtime adopted is reported for the notice that tells the producer where
-// to continue, and this behaviour publishes no frame of that context at all,
-// because the producer publishes the stream itself.
-int ExternalLocomotion() {
-  Harness h(LocomotionSource::External);
+// The external mode: no source is armed before the key, one unique candidate
+// becomes one EnterExternal request, the Ready hold keeps publishing until the
+// runtime applies it, and only then does External own the output. The pinned
+// owner and the first raw sequence are reported for the phase/record layers.
+int ExternalModeActivation() {
+  Harness h;
   CHECK(ToStandby(h) == 0);
   CHECK(ToReady(h) == 0);
+  const Id producer = MakeId(0x70);
   const std::size_t requests = h.sink().requests.size();
+  const Id hold_producer = h.lower.producer;
+  const Sequence hold_epoch = h.lower.epoch;
 
-  // A prepared frame that names the producer process: the supervisor stamps the
-  // identity it registered, and the behaviour authorizes exactly that one.
-  const Id external_producer = MakeId(0x70);
-  CHECK(h.Step(InputEvent::StartLocomotion).locomotion_armed);
-  h.fsm().OfferLocomotionCandidate(
-      LocomotionFrame(h, 0.25, 0, external_producer), h.now_us());
+  // Offering a candidate is not arming: without the key nothing is proposed.
+  h.fsm().OfferExternalCandidate(
+      ExternalFrame(h, producer, 100, h.published().state_seq, 0.3),
+      h.now_us());
   BehaviorStep step = h.Step();
+  CHECK(step.state == BehaviorState::Ready);
+  CHECK(!h.fsm().external_owned());
+  CHECK(h.sink().requests.size() == requests);
+  h.fsm().DropExternalCandidate();
+
+  // No eligible source at the press: a refusal, no request, no fault.
+  step = h.Step(InputEvent::StartExternal);
+  CHECK(step.state == BehaviorState::Ready);
+  CHECK(step.external_refused);
+  CHECK(step.fault_cause == FaultCause::None);
+  CHECK(h.sink().requests.size() == requests);
+  CHECK(h.fsm().external_producer() == kNoId);
+  CHECK(h.fsm().external_epoch() == 0);
+
+  // One unique candidate: exactly one EnterExternal request for that full
+  // producer identity, with the raw sequence and source state preserved.
+  const Sequence source_state = h.published().state_seq;
+  const TimeUs offered_us = h.now_us();
+  h.fsm().OfferExternalCandidate(
+      ExternalFrame(h, producer, 100, source_state, 0.3), offered_us);
+  step = h.Step(InputEvent::StartExternal);
   CHECK(h.sink().requests.size() == requests + 1);
   const ExecutionRequest *request = h.last_request();
+  CHECK(request != nullptr);
   if (request == nullptr) {
     return 1;
   }
-  CHECK(request->operation == Operation::Tracking);
-  CHECK(request->producer_id == external_producer);
-  CHECK(request->first_command.producer_id == external_producer);
+  CHECK(request->operation == Operation::EnterExternal);
+  CHECK(request->producer_id == producer);
+  CHECK(request->proposed_epoch > request->expected_epoch);
+  CHECK(request->first_command.producer_id == producer);
+  CHECK(request->first_command.command_seq == 100);
+  CHECK(request->first_command.source_state_seq == source_state);
   CHECK(request->first_command.epoch == request->proposed_epoch);
-  CHECK(request->first_command.command_seq == 1);
-  // The sequence the producer is told to continue from.
-  CHECK(h.fsm().locomotion_first_command_seq() == 1);
+  CHECK(request->first_command.stamp_us == offered_us - kStateAgeUs);
+  CHECK(step.state == BehaviorState::Ready);
+  CHECK(!step.external_refused);
+  CHECK(h.fsm().external_owned());
+  CHECK(h.fsm().external_producer() == producer);
+  CHECK(h.fsm().external_epoch() == request->proposed_epoch);
+  CHECK(h.fsm().external_first_command_seq() == 0);  // not applied yet
 
-  // The runtime applied the context under the producer the request named.
+  // The Ready hold is still the authorized context: its frames keep leaving
+  // while the request waits for an answer.
+  step = h.Step(InputEvent::None, h.config().supervision.target_period_us);
+  CHECK(step.state == BehaviorState::Ready);
+  CHECK(step.send_command);
+  CHECK(step.command.producer_id == hold_producer);
+  CHECK(step.command.epoch == hold_epoch);
+  CHECK(step.command.joints.q[0] == h.config().initialization.target_q[0]);
+
+  // The runtime applied it under the selected producer and epoch.
   h.EnterTracking();
   CHECK(h.Answer());
   step = h.Step();
-  CHECK(step.state == BehaviorState::Locomotion);
-  CHECK(h.fsm().locomotion_producer() == external_producer);
-  CHECK(h.fsm().locomotion_first_command_seq() == 1);
+  CHECK(step.state == BehaviorState::External);
+  CHECK(step.fault_cause == FaultCause::None);
+  CHECK(h.fsm().external_producer() == producer);
+  CHECK(h.fsm().external_epoch() == request->proposed_epoch);
+  CHECK(h.fsm().external_first_command_seq() == 100);
 
-  // Not one frame of it leaves this process. The producer publishes the stream
-  // itself, under the identity the runtime granted, and a second sequence
-  // interleaved into it is exactly the discontinuity the runtime's command gate
-  // refuses.
+  // External owns the output: neither the old Ready hold nor a local frame
+  // leaves this process, and a second producer cannot alter the pinned source.
   const std::size_t commands = h.sink().commands.size();
+  const Id other = MakeId(0x71);
   for (int tick = 0; tick < 40; ++tick) {
+    h.fsm().OfferExternalCandidate(
+        ExternalFrame(h, other, 200, h.published().state_seq, 0.9), h.now_us());
     step = h.Step(InputEvent::None, h.config().supervision.target_period_us);
-    CHECK(step.state == BehaviorState::Locomotion);
-    CHECK(step.locomotion_armed);
+    CHECK(step.state == BehaviorState::External);
     CHECK(!step.send_command);
   }
   CHECK(h.sink().commands.size() == commands);
+  CHECK(h.fsm().external_producer() == producer);
 
-  // The same authorization under the local source does publish: the difference
-  // is the source, never the context.
-  {
-    Harness local;
-    CHECK(ToStandby(local) == 0);
-    CHECK(ToReady(local) == 0);
-    static_cast<void>(local.Step(InputEvent::StartLocomotion));
-    local.fsm().OfferLocomotionCandidate(LocomotionFrame(local, 0.25, 0, kNoId),
-                                         local.now_us());
-    const ExecutionRequest *local_request = nullptr;
-    static_cast<void>(local.Step());
-    local_request = local.last_request();
-    CHECK(local_request != nullptr);
-    local.EnterTracking();
-    CHECK(local.Answer());
-    CHECK(local.Step().state == BehaviorState::Locomotion);
-    local.fsm().OfferLocomotionTarget(
-        LocomotionFrame(local, 0.5, local.fsm().locomotion_epoch(),
-                        local.fsm().locomotion_producer()),
-        local.now_us());
-    BehaviorStep local_step = local.Step(
-        InputEvent::None, local.config().supervision.target_period_us);
-    CHECK(local_step.send_command);
-    CHECK(local_step.command.joints.q[0] == 0.5);
-  }
-
-  // A first frame of an external source is usable for the preparation deadline,
-  // which is a deadline of the producer and not of the local model: the same
-  // frame is refused under the local source and proposed under this one.
-  {
-    Harness external(LocomotionSource::External);
-    CHECK(ToStandby(external) == 0);
-    CHECK(ToReady(external) == 0);
-    const std::size_t before = external.sink().requests.size();
-    static_cast<void>(external.Step(InputEvent::StartLocomotion));
-    external.fsm().OfferLocomotionCandidate(
-        LocomotionFrame(external, 0.25, 0, external_producer),
-        external.now_us());
-    const TimeUs older_than_the_model = 200000;  // 200 ms
-    BehaviorStep external_step =
-        external.Step(InputEvent::None, older_than_the_model);
-    CHECK(external.config().policy.inference_timeout_us < older_than_the_model);
-    CHECK(external.config().external_producer.prepare_timeout_us >
-          older_than_the_model);
-    CHECK(external.sink().requests.size() == before + 1);
-    CHECK(external_step.state == BehaviorState::Ready);
-
-    Harness starved(LocomotionSource::External);
-    CHECK(ToStandby(starved) == 0);
-    CHECK(ToReady(starved) == 0);
-    const std::size_t starved_before = starved.sink().requests.size();
-    static_cast<void>(starved.Step(InputEvent::StartLocomotion));
-    starved.fsm().OfferLocomotionCandidate(
-        LocomotionFrame(starved, 0.25, 0, external_producer), starved.now_us());
-    BehaviorStep starved_step =
-        starved.Step(InputEvent::None,
-                     starved.config().external_producer.prepare_timeout_us + 1);
-    CHECK(starved.sink().requests.size() == starved_before);
-    CHECK(starved_step.state == BehaviorState::Ready);
-  }
-
-  // The runtime leaving the context on its own - a producer that stopped
-  // publishing, a withdrawn authorization - ends the source here as well, so
-  // the loop can revoke it and nothing of it prepares the next authorization.
+  // A stop withdraws the mode; the runtime's Damping fallback clears the pinned
+  // owner and never selects the other streaming producer on its own.
+  step = h.Step(InputEvent::Damping, h.config().supervision.target_period_us);
+  CHECK(h.last_request_of(Operation::Damping) != nullptr);
   h.lower.state = ExecutionState::Damping;
   h.lower.output = OutputAction::Damping;
   h.lower.producer = kNoId;
   h.lower.epoch = 0;
+  CHECK(h.Answer());
   step = h.Step();
   CHECK(step.state == BehaviorState::Damping);
-  CHECK(!step.locomotion_armed);
-  CHECK(h.fsm().locomotion_epoch() == 0);
-  CHECK(h.fsm().locomotion_first_command_seq() == 0);
+  CHECK(!step.external_refused);
+  CHECK(!h.fsm().external_owned());
+  CHECK(h.fsm().external_producer() == kNoId);
+  CHECK(h.fsm().external_first_command_seq() == 0);
+  return 0;
+}
+
+// Refusals and failures of the external mode: a rejected takeover keeps the
+// Ready hold, a stale candidate never becomes a request, a timed-out request
+// keeps the existing fail-closed latch, and a same-tick stop wins.
+int ExternalModeRefusalAndTimeout() {
+  // Rejection: the runtime keeps the old context and the Ready hold continues.
+  {
+    Harness h;
+    CHECK(ToStandby(h) == 0);
+    CHECK(ToReady(h) == 0);
+    const Id producer = MakeId(0x70);
+    const std::size_t requests = h.sink().requests.size();
+    h.fsm().OfferExternalCandidate(
+        ExternalFrame(h, producer, 100, h.published().state_seq, 0.3),
+        h.now_us());
+    static_cast<void>(h.Step(InputEvent::StartExternal));
+    CHECK(h.Reject(RejectReason::Discontinuity));
+    BehaviorStep step = h.Step();
+    CHECK(step.state == BehaviorState::Ready);
+    CHECK(step.last_reject_reason == RejectReason::Discontinuity);
+    CHECK(!h.fsm().external_owned());
+    CHECK(!h.client().request_pending());
+    CHECK(h.sink().requests.size() == requests + 1);
+    // The old Ready context is emitted again.
+    step = h.Step(InputEvent::None, h.config().supervision.target_period_us);
+    CHECK(step.state == BehaviorState::Ready);
+    CHECK(step.send_command);
+    CHECK(step.command.producer_id == h.lower.producer);
+  }
+
+  // A candidate older than the runtime's command freshness window is refused
+  // before a request exists.
+  {
+    Harness h;
+    CHECK(ToStandby(h) == 0);
+    CHECK(ToReady(h) == 0);
+    const std::size_t requests = h.sink().requests.size();
+    h.fsm().OfferExternalCandidate(
+        ExternalFrame(h, MakeId(0x70), 100, h.published().state_seq, 0.3),
+        h.now_us());
+    const BehaviorStep step = h.Step(
+        InputEvent::StartExternal, h.config().runtime.timeouts.command_us + 1);
+    CHECK(step.state == BehaviorState::Ready);
+    CHECK(step.external_refused);
+    CHECK(h.sink().requests.size() == requests);
+  }
+
+  // A source-state reference the runtime has not published is refused.
+  {
+    Harness h;
+    CHECK(ToStandby(h) == 0);
+    CHECK(ToReady(h) == 0);
+    const std::size_t requests = h.sink().requests.size();
+    h.fsm().OfferExternalCandidate(
+        ExternalFrame(h, MakeId(0x70), 100, h.published().state_seq + 100, 0.3),
+        h.now_us());
+    const BehaviorStep step = h.Step(InputEvent::StartExternal);
+    CHECK(step.state == BehaviorState::Ready);
+    CHECK(step.external_refused);
+    CHECK(h.sink().requests.size() == requests);
+  }
+
+  // An unanswered request keeps the existing fail-closed safety: a latched
+  // RequestTimeout and a ZeroTorque stop, never a silent Ready.
+  {
+    Harness h;
+    CHECK(ToStandby(h) == 0);
+    CHECK(ToReady(h) == 0);
+    h.fsm().OfferExternalCandidate(
+        ExternalFrame(h, MakeId(0x70), 100, h.published().state_seq, 0.3),
+        h.now_us());
+    static_cast<void>(h.Step(InputEvent::StartExternal));
+    const BehaviorStep step = h.Step(
+        InputEvent::None, h.config().supervision.request_deadline_us + 1);
+    CHECK(step.state == BehaviorState::Fault);
+    CHECK(step.fault_cause == FaultCause::RequestTimeout);
+    CHECK(h.last_request_of(Operation::ZeroTorque) != nullptr);
+    CHECK(!h.fsm().external_owned());
+  }
+
+  // A stop in the same iteration preempts the activation request.
+  {
+    Harness h;
+    CHECK(ToStandby(h) == 0);
+    CHECK(ToReady(h) == 0);
+    h.fsm().OfferExternalCandidate(
+        ExternalFrame(h, MakeId(0x70), 100, h.published().state_seq, 0.3),
+        h.now_us());
+    static_cast<void>(h.Step(InputEvent::StartExternal));
+    const BehaviorStep stop = h.Step(InputEvent::EmergencyStop);
+    CHECK(stop.state == BehaviorState::Fault);
+    CHECK(stop.fault_cause == FaultCause::OperatorEmergencyStop);
+    const BehaviorStep after = h.Step(InputEvent::StartExternal);
+    CHECK(after.state == BehaviorState::Fault);
+    CHECK(!h.fsm().external_owned());
+    CHECK(h.last_request_of(Operation::ZeroTorque) != nullptr);
+  }
+  return 0;
+}
+
+// After A's context ends, only a fresh key press may take over another source,
+// and it does so with a new epoch.
+int ExternalModeLaterReentry() {
+  Harness h;
+  CHECK(ToStandby(h) == 0);
+  CHECK(ToReady(h) == 0);
+  const Id first = MakeId(0x70);
+  h.fsm().OfferExternalCandidate(
+      ExternalFrame(h, first, 100, h.published().state_seq, 0.3), h.now_us());
+  static_cast<void>(h.Step(InputEvent::StartExternal));
+  const Sequence first_epoch = h.fsm().external_epoch();
+  h.EnterTracking();
+  CHECK(h.Answer());
+  CHECK(h.Step().state == BehaviorState::External);
+
+  // A leaves: the runtime falls back to Damping, and no other source is taken.
+  h.lower.state = ExecutionState::Damping;
+  h.lower.output = OutputAction::Damping;
+  h.lower.producer = kNoId;
+  h.lower.epoch = 0;
+  CHECK(h.Step().state == BehaviorState::Damping);
+  CHECK(!h.fsm().external_owned());
+
+  // Return to Ready through the ordinary initialization path.
+  BehaviorStep step = h.Step(InputEvent::Initialize);
+  CHECK(step.state == BehaviorState::Damping);
+  const ExecutionRequest *request = h.last_request();
+  CHECK(request != nullptr);
+  if (request == nullptr) {
+    return 1;
+  }
+  CHECK(request->operation == Operation::Tracking);
+  h.EnterTracking();
+  CHECK(h.Answer());
+  step = h.Step();
+  CHECK(step.state == BehaviorState::Initializing);
+  const TimeUs period = h.config().supervision.target_period_us;
+  const TimeUs duration = h.config().initialization.trajectory.duration_us;
+  const TimeUs window = h.config().initialization.trajectory.stable_window_us;
+  const int limit = static_cast<int>(duration / period + window / period) + 8;
+  for (int index = 0; index < limit; ++index) {
+    if (static_cast<TimeUs>(index) * period >= duration) {
+      h.lower.q = h.config().initialization.target_q[0];
+    }
+    step = h.Step(InputEvent::None, period);
+    if (step.state == BehaviorState::Ready) {
+      break;
+    }
+    CHECK(step.state == BehaviorState::Initializing);
+  }
+  CHECK(h.fsm().state() == BehaviorState::Ready);
+
+  // A second source is selected only by a new press and gets a new epoch.
+  const Id second = MakeId(0x71);
+  h.fsm().OfferExternalCandidate(
+      ExternalFrame(h, second, 200, h.published().state_seq, 0.6), h.now_us());
+  step = h.Step(InputEvent::StartExternal);
+  CHECK(step.state == BehaviorState::Ready);
+  const ExecutionRequest *reentry = h.last_request();
+  CHECK(reentry != nullptr);
+  if (reentry == nullptr) {
+    return 1;
+  }
+  CHECK(reentry->operation == Operation::EnterExternal);
+  CHECK(reentry->producer_id == second);
+  CHECK(reentry->proposed_epoch > first_epoch);
   return 0;
 }
 
@@ -2077,9 +2250,8 @@ int ExternalLocomotion() {
 // (the local model and an external producer) do every time they are started
 // from Ready.
 int LocomotionRequestToleratesTheReplacedContext() {
-  for (const LocomotionSource source :
-       {LocomotionSource::Local, LocomotionSource::External}) {
-    Harness h(source);
+  {
+    Harness h(LocomotionSource::Local);
     CHECK(ToStandby(h) == 0);
     CHECK(ToReady(h) == 0);
     const ExecutionRequest *hold = h.last_request_of(Operation::Tracking);
@@ -2091,11 +2263,8 @@ int LocomotionRequestToleratesTheReplacedContext() {
     const Sequence hold_epoch = hold->proposed_epoch;
 
     static_cast<void>(h.Step(InputEvent::StartLocomotion));
-    h.fsm().OfferLocomotionCandidate(
-        LocomotionFrame(
-            h, 0.25, 0,
-            source == LocomotionSource::External ? MakeId(0x70) : kNoId),
-        h.now_us());
+    h.fsm().OfferLocomotionCandidate(LocomotionFrame(h, 0.25, 0, kNoId),
+                                     h.now_us());
     BehaviorStep step = h.Step();
     CHECK(h.last_request_of(Operation::Tracking) != hold);
     CHECK(step.state == BehaviorState::Ready);
@@ -2134,9 +2303,8 @@ int LocomotionRequestToleratesTheReplacedContext() {
   // costs is the hold's target stream, which is the pre-existing rule that a
   // rejected request does not restart the move; what it may never cost is a
   // fault on a legal state.
-  for (const LocomotionSource source :
-       {LocomotionSource::Local, LocomotionSource::External}) {
-    Harness refused(source);
+  {
+    Harness refused(LocomotionSource::Local);
     CHECK(ToStandby(refused) == 0);
     CHECK(ToReady(refused) == 0);
     const ExecutionRequest *live = refused.last_request_of(Operation::Tracking);
@@ -2149,10 +2317,7 @@ int LocomotionRequestToleratesTheReplacedContext() {
 
     static_cast<void>(refused.Step(InputEvent::StartLocomotion));
     refused.fsm().OfferLocomotionCandidate(
-        LocomotionFrame(
-            refused, 0.25, 0,
-            source == LocomotionSource::External ? MakeId(0x70) : kNoId),
-        refused.now_us());
+        LocomotionFrame(refused, 0.25, 0, kNoId), refused.now_us());
     static_cast<void>(refused.Step());
     CHECK(refused.Reject(RejectReason::RequestConflict));
     BehaviorStep refused_step = refused.Step();
@@ -2163,10 +2328,7 @@ int LocomotionRequestToleratesTheReplacedContext() {
     // the loop does by itself - it re-offers the candidate the supervisor
     // produced, so the behaviour proposes again after a refusal.
     refused.fsm().OfferLocomotionCandidate(
-        LocomotionFrame(
-            refused, 0.3, 0,
-            source == LocomotionSource::External ? MakeId(0x70) : kNoId),
-        refused.now_us());
+        LocomotionFrame(refused, 0.3, 0, kNoId), refused.now_us());
     const std::size_t before = refused.sink().requests.size();
     static_cast<void>(refused.Step(InputEvent::StartLocomotion));
     CHECK(refused.sink().requests.size() > before);
@@ -2184,7 +2346,7 @@ int LocomotionRequestToleratesTheReplacedContext() {
   // After the replacement, the context that was replaced is no longer expected:
   // a state of it that arrives later is the stale authorization the guard
   // exists for.
-  Harness stale(LocomotionSource::External);
+  Harness stale(LocomotionSource::Local);
   CHECK(ToStandby(stale) == 0);
   CHECK(ToReady(stale) == 0);
   const ExecutionRequest *stale_hold =
@@ -2402,15 +2564,13 @@ int HeldConfirmationIsDropped() {
 }
 
 int RejectedLocomotionPreservesReadyHold() {
-  for (const auto source :
-       {LocomotionSource::Local, LocomotionSource::External}) {
-    Harness h(source);
+  {
+    Harness h(LocomotionSource::Local);
     CHECK(ToStandby(h) == 0);
     CHECK(ToReady(h) == 0);
     const Id hold_producer = h.lower.producer;
     const Sequence hold_epoch = h.lower.epoch;
-    const Id candidate_producer =
-        source == LocomotionSource::External ? MakeId(0x70) : kNoId;
+    const Id candidate_producer = kNoId;
     h.fsm().OfferLocomotionCandidate(
         LocomotionFrame(h, 0.25, 0, candidate_producer), h.now_us());
     CHECK(h.Step(InputEvent::StartLocomotion).locomotion_armed);
@@ -2512,7 +2672,9 @@ int main() {
   failures += ResetConfirmationWaitsForTheState();
   failures += HeldConfirmationIsDropped();
   failures += LocomotionRequest();
-  failures += ExternalLocomotion();
+  failures += ExternalModeActivation();
+  failures += ExternalModeRefusalAndTimeout();
+  failures += ExternalModeLaterReentry();
   failures += LocomotionRequestToleratesTheReplacedContext();
   failures += RejectedLocomotionPreservesReadyHold();
   failures += BenchRequiresFreshBackendZeroTorqueAndCannotBeReversed();

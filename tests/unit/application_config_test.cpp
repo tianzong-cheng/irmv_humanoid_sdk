@@ -251,7 +251,7 @@ const DigestMutation kDigestMutations[] = {
      false},
     {"\"intent_timeout_us\": 500000", "\"intent_timeout_us\": 600000", true},
     {"\"repeat_guard_us\": 250000", "\"repeat_guard_us\": 300000", true},
-    {"\"velocity_left\": \"a\"", "\"velocity_left\": \"g\"", true},
+    {"\"velocity_left\": \"a\"", "\"velocity_left\": \"h\"", true},
     // The external producer section is part of the application digest like
     // every other application parameter: choosing a source does not change the
     // runtime identity, and the two deadlines are what the digest names.
@@ -395,6 +395,7 @@ int main() {
   CHECK(config.input.actions['f'] == InputAction::VelocityRight);
   CHECK(config.input.actions['q'] == InputAction::VelocityYawLeft);
   CHECK(config.input.actions['e'] == InputAction::VelocityYawRight);
+  CHECK(config.input.actions['g'] == InputAction::StartExternal);
   CHECK(config.input.actions['j'] == InputAction::None);
   CHECK(config.application_config_id.size() == 64);
 
@@ -425,6 +426,8 @@ int main() {
   CHECK(fixture.input.repeat_guard_us == 250000);
   CHECK(fixture.input.actions[' '] == InputAction::EmergencyStop);
   CHECK(fixture.input.actions['e'] == InputAction::VelocityYawRight);
+  CHECK(fixture.input.actions['g'] == InputAction::StartExternal);
+  CHECK(fixture.input.actions['l'] == InputAction::StartLocomotion);
   CHECK(fixture.application_config_id.size() == 64);
 
   // The application digest is canonical: a file that only reorders the
@@ -505,11 +508,12 @@ int main() {
   CHECK(retuned_config.runtime_config_id() == config.runtime_config_id());
 
   const TemporaryConfig rebound(ValidBindingsAfter("\"velocity_left\": \"a\"",
-                                                   "\"velocity_left\": \"g\""));
+                                                   "\"velocity_left\": \"h\""));
   const ApplicationConfig rebound_config =
       LoadApplicationConfig(rebound.path());
-  CHECK(rebound_config.input.actions['g'] == InputAction::VelocityLeft);
+  CHECK(rebound_config.input.actions['h'] == InputAction::VelocityLeft);
   CHECK(rebound_config.input.actions['a'] == InputAction::None);
+  CHECK(rebound_config.input.actions['g'] == InputAction::StartExternal);
   CHECK(rebound_config.application_config_id != config.application_config_id);
   CHECK(rebound_config.runtime_config_id() == config.runtime_config_id());
 
@@ -757,6 +761,33 @@ int main() {
                  bindings + ".emergency_stop"));
   CHECK(ThrowsAt(ValidBindingsAfter("\"velocity_left\": \"a\"",
                                     "\"velocity_left\": \"w\""),
+                 bindings + ".velocity_left"));
+  // `start_external` is optional in the file but has the Bench-style default
+  // key g: a prepared document without the field still exposes the external
+  // mode, an explicit remap wins, and a document that gave g to another action
+  // is refused rather than silently carrying two meanings for one byte.
+  const TemporaryConfig start_external_remapped(ValidBindingsAfter(
+      "\"velocity_yaw_right\": \"e\"",
+      "\"velocity_yaw_right\": \"e\", \"start_external\": \"G\""));
+  const ApplicationConfig start_external_remapped_config =
+      LoadApplicationConfig(start_external_remapped.path());
+  CHECK(start_external_remapped_config.input.actions['G'] ==
+        InputAction::StartExternal);
+  CHECK(start_external_remapped_config.input.actions['g'] == InputAction::None);
+  CHECK(start_external_remapped_config.application_config_id !=
+        config.application_config_id);
+  CHECK(ThrowsWithMessage(ValidBindingsAfter("\"velocity_left\": \"a\"",
+                                             "\"velocity_left\": \"g\""),
+                          bindings + ".start_external",
+                          "already bound to velocity_left"));
+  CHECK(ThrowsWithMessage(ValidBindingsAfter("\"velocity_yaw_right\": \"e\"",
+                                             "\"velocity_yaw_right\": \"e\", "
+                                             "\"bench\": \"g\""),
+                          bindings + ".start_external",
+                          "already bound to bench"));
+  CHECK(ThrowsAt(ValidBindingsAfter("\"velocity_left\": \"a\"",
+                                    "\"velocity_left\": \"g\", "
+                                    "\"start_external\": \"g\""),
                  bindings + ".velocity_left"));
   CHECK(ThrowsAt(ValidBindingsAfter("    \"exit\": \"x\",\n", ""),
                  bindings + ".exit"));

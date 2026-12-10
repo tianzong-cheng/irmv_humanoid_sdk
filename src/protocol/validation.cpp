@@ -36,6 +36,7 @@ bool IsValid(Operation value) {
     case Operation::Tracking:
     case Operation::Reset:
     case Operation::EnterBench:
+    case Operation::EnterExternal:
       return true;
   }
   return false;

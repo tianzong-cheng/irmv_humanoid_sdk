@@ -39,6 +39,7 @@ protocol::RejectReason ExecutionFsm::FaultAllows(
       // A latched fault is left only through Reset.
       return protocol::RejectReason::InvalidTransition;
     case protocol::Operation::Tracking:
+    case protocol::Operation::EnterExternal:
       return protocol::RejectReason::InvalidTransition;
   }
   return protocol::RejectReason::InvalidTransition;

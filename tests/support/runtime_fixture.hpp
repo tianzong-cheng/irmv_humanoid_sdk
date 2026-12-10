@@ -8,6 +8,7 @@
 
 #include "irmv/configuration/config.hpp"
 #include "irmv/hardware/fake_backend.hpp"
+#include "irmv/protocol/external_target.hpp"
 #include "irmv/protocol/types.hpp"
 #include "irmv/runtime/execution_fsm.hpp"
 
@@ -17,6 +18,7 @@ using configuration::RuntimeConfig;
 using protocol::ExecutionRequest;
 using protocol::ExecutionResult;
 using protocol::ExecutionState;
+using protocol::ExternalTarget;
 using protocol::Id;
 using protocol::JointCommand;
 using protocol::Operation;
@@ -150,6 +152,11 @@ class RuntimeFixture {
   // request. Every received request of that tick is still answered.
   void RequestLocalStop() { local_stop_pending_ = true; }
 
+  // Moves the simulated clock without ticking. A test uses it to age a lease or
+  // a target between two explicit Tick calls while keeping the measured
+  // feedback fresh when the next tick runs.
+  void AdvanceClock(TimeUs duration_us) { now_us_ += duration_us; }
+
   // Steps Tick in control_period_us increments until the requested duration has
   // elapsed. The simulated clock never moves backwards.
   void Advance(TimeUs duration_us) {
@@ -200,6 +207,13 @@ class RuntimeFixture {
       pending_commands_[pending_command_count_++] = {
           command, rx_us == 0 ? now_us_ : rx_us};
     }
+  }
+
+  // Offers one raw external target sample with the fixture's trusted local
+  // receive stamp. The state machine owns the bounded source catalog.
+  protocol::ExternalOfferResult OfferExternalTarget(
+      const ExternalTarget &target, TimeUs rx_us = 0) {
+    return fsm_.OfferExternalTarget(target, rx_us == 0 ? now_us_ : rx_us);
   }
 
   // Queues one supervised heartbeat for the next tick. kAutoSequence uses the
@@ -282,6 +296,34 @@ class RuntimeFixture {
     return command;
   }
 
+  // Builds one raw external target sitting on the current measured state, so
+  // its frame is a legal continuity candidate unless the caller changes it.
+  // Zero source_state_seq and stamp mean "the newest published state" and
+  // "now".
+  ExternalTarget MakeExternalTarget(Id producer_id, Sequence sequence,
+                                    Sequence source_state_seq = kAutoSequence,
+                                    TimeUs stamp_us = 0) const {
+    ExternalTarget target;
+    target.protocol_version = protocol::kExternalTargetProtocolVersion;
+    target.runtime_id = FixtureRuntimeId();
+    target.producer_id = producer_id;
+    target.sequence = sequence;
+    target.source_state_seq = source_state_seq == kAutoSequence
+                                  ? LatestSourceStateSeq()
+                                  : source_state_seq;
+    target.stamp_us = stamp_us == 0 ? now_us_ : stamp_us;
+    static_cast<void>(target.layout_id.Assign(config.layout_id));
+    target.joints.count = static_cast<std::uint32_t>(config.joint_count());
+    for (std::size_t index = 0; index < config.joint_count(); ++index) {
+      target.joints.q[index] = feedback_.joints[index].q;
+      target.joints.dq[index] = 0.0;
+      target.joints.tau_ff[index] = 0.0;
+      target.joints.kp[index] = 1.0;
+      target.joints.kd[index] = 0.5;
+    }
+    return target;
+  }
+
   // Builds a complete request for the current context. Zero epochs mean "the
   // current watermark" and "the next epoch"; request_id 0 means "the next
   // request id".
@@ -308,17 +350,25 @@ class RuntimeFixture {
     request.producer_id = producer_id;
     request.fault_id = state().fault_id;
     request.operation = operation;
-    if (operation == Operation::Tracking) {
+    if (ConsumesCandidateFrame(operation)) {
       request.first_command =
           MakeFirstFrame(producer_id, request.proposed_epoch);
     }
     next_request_id_ = request.request_id;
-    if (operation == Operation::Tracking) {
+    if (ConsumesCandidateFrame(operation)) {
       last_frame_ = request.first_command;
       has_frame_ = true;
       next_command_seq_ = request.first_command.command_seq;
     }
     return request;
+  }
+
+  // Both Tracking and EnterExternal carry the full candidate frame. For
+  // EnterExternal the ordinary runtime ignores it and samples the raw catalog;
+  // the Sim runtime adopts it as the staged proof.
+  static bool ConsumesCandidateFrame(Operation operation) {
+    return operation == Operation::Tracking ||
+           operation == Operation::EnterExternal;
   }
 
   // ---- single tick conveniences -----------------------------------------
@@ -352,6 +402,11 @@ class RuntimeFixture {
     return Send(MakeRequest(Operation::Tracking, request_id, producer_id));
   }
 
+  FixtureResult StartExternal(Id producer_id = FixtureSecondProducerId(),
+                              Sequence request_id = kAutoSequence) {
+    return Send(MakeRequest(Operation::EnterExternal, request_id, producer_id));
+  }
+
   FixtureResult ResetRequest(Sequence request_id = kAutoSequence,
                              Sequence fault_id = kAutoSequence) {
     ExecutionRequest request = MakeRequest(Operation::Reset, request_id);
@@ -365,7 +420,8 @@ class RuntimeFixture {
   // operations and Reset travel in the dedicated stop lane.
   static bool IsNormalOperation(Operation operation) {
     return operation == Operation::AcquireSession ||
-           operation == Operation::Tracking;
+           operation == Operation::Tracking ||
+           operation == Operation::EnterExternal;
   }
 
   // Slices the result answering one request out of a tick. The returned value

@@ -44,6 +44,11 @@ InputEvent InputRouter::OnKey(char key, bool pressed, protocol::TimeUs now_us) {
       // A mode request: one event per press, like Initialize. Whether it can be
       // honoured is the behaviour's decision, not the router's.
       return OneShot(byte, pressed, now_us, InputEvent::StartLocomotion);
+    case InputAction::StartExternal:
+      // The independent external mode request has the same one-shot rule. The
+      // selection of a producer is the behaviour's and the loop's decision:
+      // the router only reports the press.
+      return OneShot(byte, pressed, now_us, InputEvent::StartExternal);
     case InputAction::VelocityForward:
     case InputAction::VelocityBackward:
     case InputAction::VelocityLeft:
@@ -295,6 +300,7 @@ std::size_t InputRouter::Priority(InputEvent event) {
     // the velocity intent: a key that asks for a behaviour must not be held
     // behind the axis keys it would then be driven by.
     case InputEvent::StartLocomotion:
+    case InputEvent::StartExternal:
       return 7;
     case InputEvent::VelocityIntent:
       return 8;

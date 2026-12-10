@@ -43,6 +43,7 @@ constexpr InputBinding kInputBindings[] = {
     {"reset", InputAction::Reset, true},
     {"exit", InputAction::Exit, true},
     {"start_locomotion", InputAction::StartLocomotion, false},
+    {"start_external", InputAction::StartExternal, false},
     {"velocity_forward", InputAction::VelocityForward, false},
     {"velocity_backward", InputAction::VelocityBackward, false},
     {"velocity_left", InputAction::VelocityLeft, false},
@@ -54,6 +55,12 @@ constexpr InputBinding kInputBindings[] = {
 // Emergency stop is the reserved space bar: the terminal and every scripted
 // stop path must reach it without knowing the rest of the map.
 constexpr char kEmergencyStopKey = ' ';
+
+// The external mode key when the document does not bind `start_external`. It is
+// the shipped convention, like the Bench key's own default, and it is applied
+// by the loader so a prepared configuration written before the mode existed
+// still advertises the key every entry point expects.
+constexpr char kStartExternalKey = 'g';
 
 // Initialization gains are read through the same joint-map completeness rules
 // as every runtime joint map. kp must hold position at the initialization
@@ -202,6 +209,7 @@ void ReadInput(const Json &object, const std::string &path, char bench_key,
     Fail(path + ".bindings", "must be an object keyed by action name");
   }
   std::array<const char *, 256> owners{};
+  bool have_start_external = false;
   for (const InputBinding &binding : kInputBindings) {
     const std::string binding_path = path + ".bindings." + binding.name;
     const auto value = bindings.find(binding.name);
@@ -210,6 +218,9 @@ void ReadInput(const Json &object, const std::string &path, char bench_key,
         Fail(binding_path, "is required");
       }
       continue;
+    }
+    if (binding.action == InputAction::StartExternal) {
+      have_start_external = true;
     }
     if (!value->is_string()) {
       Fail(binding_path, "must be a one-character string");
@@ -235,6 +246,20 @@ void ReadInput(const Json &object, const std::string &path, char bench_key,
     input.actions[byte] = binding.action;
   }
   input.actions[static_cast<unsigned char>(bench_key)] = InputAction::Bench;
+  if (!have_start_external) {
+    const std::size_t byte =
+        static_cast<std::size_t>(static_cast<unsigned char>(kStartExternalKey));
+    if (input.actions[byte] != InputAction::None) {
+      // The Bench key's collision rule, applied to this default: a document
+      // that gave g to another action keeps that action and is refused instead
+      // of silently gaining a second meaning for the same byte. An explicit
+      // `start_external` may still name any free key.
+      const char *owner = owners[byte] != nullptr ? owners[byte] : "bench";
+      Fail(path + ".bindings.start_external",
+           std::string("default key \"g\" is already bound to ") + owner);
+    }
+    input.actions[byte] = InputAction::StartExternal;
+  }
   for (auto item = bindings.begin(); item != bindings.end(); ++item) {
     bool known = false;
     for (const InputBinding &binding : kInputBindings) {

@@ -22,7 +22,6 @@
 #include "irmv/application/behavior_fsm.hpp"
 #include "irmv/application/input_router.hpp"
 #include "irmv/application/policy_session_record.hpp"
-#include "irmv/application/producer_supervisor.hpp"
 #include "irmv/application/robot_client.hpp"
 #include "irmv/application/viewer_input.hpp"
 #include "irmv/build_identity.hpp"
@@ -31,12 +30,13 @@
 #include "irmv/policy/inference.hpp"
 #include "irmv/policy/observation.hpp"
 #include "irmv/policy/onnx_model.hpp"
+#include "irmv/protocol/external_source_catalog.hpp"
 #include "irmv/protocol/validation.hpp"
 #include "irmv/simulation/application_driver.hpp"
 #include "irmv/telemetry/record_context.hpp"
 #include "irmv/telemetry/velocity_record.hpp"
 #include "irmv/transport/client_transport.hpp"
-#include "irmv/transport/producer_transport.hpp"
+#include "irmv/transport/external_target_transport.hpp"
 
 namespace irmv::application {
 
@@ -68,6 +68,8 @@ const char *BehaviorName(BehaviorState state) {
       return "Ready";
     case BehaviorState::Locomotion:
       return "Locomotion";
+    case BehaviorState::External:
+      return "External";
     case BehaviorState::Fault:
       return "Fault";
     case BehaviorState::Bench:
@@ -210,26 +212,51 @@ const char *RejectName(protocol::RejectReason reason) {
 }
 
 // ---------------------------------------------------------------------------
-// The external producer source
+// The external target source
 // ---------------------------------------------------------------------------
 
-// Why a producer stopped being the selected one, as the line reports it.
-const char *ProducerStopName(ProducerStop stop) {
-  switch (stop) {
-    case ProducerStop::None:
-      return "-";
-    case ProducerStop::Stopped:
-      return "Stopped";
-    case ProducerStop::PrepareFailed:
-      return "PrepareFailed";
-    case ProducerStop::PrepareTimeout:
-      return "PrepareTimeout";
-    case ProducerStop::Replaced:
-      return "Replaced";
-    case ProducerStop::Incompatible:
-      return "Incompatible";
+// Whether one selected source can support an EnterExternal activation at this
+// instant. Presence in the catalog is not eligibility: the target must still
+// describe this runtime's layout and size, and its source-state reference must
+// name a state the runtime has published and still retains. Exact continuity
+// and freshness of that referenced state remain the runtime's own checks.
+bool ExternalSourceEligible(const configuration::ApplicationConfig &config,
+                            const ClientView &view,
+                            const protocol::ExternalSourceView &source) {
+  if (!(view.state_known && view.state_fresh) ||
+      view.state.execution_state != protocol::ExecutionState::Tracking) {
+    return false;
   }
-  return "-";
+  const protocol::ExternalTarget &target = source.target;
+  if (!protocol::IsValidExternalTarget(target)) {
+    return false;
+  }
+  if (target.layout_id.View() != config.layout_id() ||
+      target.joints.count != config.joint_count()) {
+    return false;
+  }
+  if (target.source_state_seq == 0 ||
+      target.source_state_seq > view.state.state_seq) {
+    return false;
+  }
+  return view.state.state_seq - target.source_state_seq <
+         config.runtime.state_window_capacity;
+}
+
+// One raw external target as the candidate proof of an EnterExternal request.
+// The producer identity, raw source sequence, source state reference and
+// producer stamp are carried unchanged; the runtime fills only the routing and
+// authorization context from the request envelope.
+void ExternalCandidateFrame(const protocol::ExternalSourceView &source,
+                            protocol::JointCommand *frame) {
+  const protocol::ExternalTarget &target = source.target;
+  *frame = protocol::JointCommand{};
+  frame->layout_id = target.layout_id;
+  frame->producer_id = target.producer_id;
+  frame->command_seq = target.sequence;
+  frame->source_state_seq = target.source_state_seq;
+  frame->stamp_us = target.stamp_us;
+  frame->joints = target.joints;
 }
 
 // The lower-case hexadecimal rendering of one protocol identity. The operator
@@ -421,6 +448,12 @@ struct StatusFields {
   // unreachable runtime, or a lower command timeout from a supervisor timeout.
   const char *cause{"-"};
   const char *stop{"-"};
+  // The external mode of this iteration: "-" none, "refused" an attempt that
+  // did not become a request, "pending" an EnterExternal on the wire, "owned"
+  // the confirmed pinned source.
+  const char *external{"-"};
+  // The pinned identity, only while pending/owned.
+  std::array<char, 96> external_context{};
   protocol::Id fault_runtime{};
   protocol::Sequence fault_id{0};
   std::uint32_t fault_reasons{0};
@@ -437,6 +470,9 @@ bool SameFields(const StatusFields &left, const StatusFields &right) {
          std::strcmp(left.init, right.init) == 0 &&
          std::strcmp(left.cause, right.cause) == 0 &&
          std::strcmp(left.stop, right.stop) == 0 &&
+         std::strcmp(left.external, right.external) == 0 &&
+         std::strcmp(left.external_context.data(),
+                     right.external_context.data()) == 0 &&
          left.fault_runtime == right.fault_runtime &&
          left.fault_id == right.fault_id &&
          left.fault_reasons == right.fault_reasons;
@@ -464,10 +500,13 @@ void PrintStatus(const StatusFields &fields) {
   const int written = std::snprintf(
       line.data(), line.size(),
       "[application] behavior=%s runtime=%s output=%s session=%s pending=%s "
-      "reject=%s fresh=%s init=%s cause=%s stop=%s fault=%s\n",
+      "reject=%s fresh=%s init=%s cause=%s stop=%s external=%s context=%s "
+      "fault=%s\n",
       fields.behavior, fields.runtime, fields.output, fields.session,
       fields.pending, fields.reject, fields.fresh, fields.init, fields.cause,
-      fields.stop, reason_length != 0 ? reasons.data() : "-");
+      fields.stop, fields.external,
+      fields.external_context[0] != '\0' ? fields.external_context.data() : "-",
+      reason_length != 0 ? reasons.data() : "-");
   if (written <= 0) {
     return;
   }
@@ -551,10 +590,7 @@ std::string BuildVelocityMetadata(
   metadata["loop_period_us"] = loop_period_us;
   metadata["sampling"] = {
       {"paced_by_deadline", loop_period_us > sample_period_us}};
-  metadata["source"] =
-      source == LocomotionSource::Local
-          ? "local"
-          : (source == LocomotionSource::External ? "external" : "none");
+  metadata["source"] = source == LocomotionSource::Local ? "local" : "none";
   metadata["clock"] = json::parse(telemetry::EncodeRecordClock(clock));
   if (!clock.available) {
     metadata["clock"]["diagnostic"] = clock_error;
@@ -573,9 +609,10 @@ std::string BuildVelocityMetadata(
     model_info["sha256"] = model->sha256();
     model_info["contract_sha256"] = model->contract_sha256();
   } else {
-    // An external source is its own producer and this application loaded no
-    // model; a sourceless run has none either. Both are explicit states with no
-    // fabricated name or digest.
+    // A sourceless run loaded no model. The external behaviour is requested at
+    // runtime and is not a configured policy source, so this metadata names the
+    // local policy of the run and never invents a model for an external
+    // session.
     model_info["status"] = source == LocomotionSource::Local
                                ? "unloaded"
                                : metadata["source"].get<std::string>();
@@ -593,13 +630,14 @@ std::string BuildVelocityMetadata(
   return metadata.dump(1);
 }
 
-// One line of the session sidecar, written the moment a locomotion context is
-// confirmed - the point at which the model, the gains and the identity the
+// One line of the session sidecar, written the moment a context is confirmed -
+// the point at which the model or producer, the gains and the identity the
 // runtime granted are all known at once. An external context is recorded from
-// the first frame the runtime adopted, because the source declared the gains of
-// that frame and this application overrode none of them.
+// the candidate proof that entered the authorization (the runtime may adopt a
+// newer raw sample of the same source); the gains are the ones that proof
+// declared, and this application overrode none of them.
 void RecordPolicySession(application::PolicySessionRecorder *recorder,
-                         LocomotionSource source, const RobotClient &client,
+                         bool external, const RobotClient &client,
                          const BehaviorFsm &fsm,
                          const policy::ResolvedGains &resolved_gains,
                          const policy::OnnxModel *model,
@@ -612,10 +650,10 @@ void RecordPolicySession(application::PolicySessionRecorder *recorder,
   application::PolicySessionEvent event;
   event.runtime_id = client.runtime_id();
   event.session_id = client.session_id();
-  event.epoch = fsm.locomotion_epoch();
-  event.external = source == LocomotionSource::External;
+  event.epoch = external ? fsm.external_epoch() : fsm.locomotion_epoch();
+  event.external = external;
   if (event.external) {
-    event.producer_process_id = fsm.locomotion_producer();
+    event.producer_process_id = fsm.external_producer();
     application::FillFrameGains(first_frame, config.joint_names(),
                                 &event.gains);
   } else if (model != nullptr) {
@@ -656,10 +694,7 @@ int RunApplication(const ApplicationOptions &options,
                                        : LocomotionSource::Local);
   try {
     configuration::ValidateRealLocomotionImu(
-        config,
-        source == LocomotionSource::Local
-            ? "local"
-            : (source == LocomotionSource::External ? "external" : "none"));
+        config, source == LocomotionSource::Local ? "local" : "none");
   } catch (const std::exception &error) {
     std::fprintf(stderr, "application: %s\n", error.what());
     return kExitStartupError;
@@ -763,10 +798,7 @@ int RunApplication(const ApplicationOptions &options,
   if (simulation_clock) {
     try {
       configuration::ValidateSimulationPolicy(
-          config,
-          source == LocomotionSource::Local
-              ? "local"
-              : (source == LocomotionSource::External ? "external" : "none"),
+          config, source == LocomotionSource::Local ? "local" : "none",
           model ? model->contract().policy_period_us : 0);
     } catch (const std::exception &error) {
       std::fprintf(stderr, "application: %s\n", error.what());
@@ -867,33 +899,28 @@ int RunApplication(const ApplicationOptions &options,
       return kExitStartupError;
     }
   }
-  // The external source: a producer process that registers over DDS. The
-  // transport of that interface exists only in this mode, so a local or
-  // sourceless run opens no producer endpoint at all. A producer that never
-  // arrives is not a startup error: the application supervises its link as
-  // always and reports that the configured source has nobody to run it.
-  ProducerSupervisor supervisor(config);
-  std::unique_ptr<transport::ProducerTransport> producer_transport;
-  if (source == LocomotionSource::External) {
-    producer_transport = std::make_unique<transport::ProducerTransport>(config);
-    try {
-      producer_transport->Start();
-    } catch (const std::exception &error) {
-      std::fprintf(stderr,
-                   "application: the producer transport did not start: %s\n",
-                   error.what());
-      transport.Stop();
-      return kExitStartupError;
-    }
-    std::printf(
-        "[application] policy=none source=external prepare_timeout_us=%llu "
-        "registration_timeout_us=%llu\n",
-        static_cast<unsigned long long>(
-            config.external_producer.prepare_timeout_us),
-        static_cast<unsigned long long>(
-            config.external_producer.registration_timeout_us));
-    std::fflush(stdout);
-  } else if (source == LocomotionSource::None) {
+  // The independent external target feed is read by every run: a producer may
+  // start long after this process, and the operator requests its source with
+  // the external key from Ready. Reading the feed grants nothing - the runtime
+  // authorizes the selected identity through EnterExternal. A feed that cannot
+  // be opened is reported and costs only the external mode; the local and
+  // sourceless paths keep supervising as before.
+  std::unique_ptr<transport::ExternalTargetTransport> external_transport;
+  try {
+    external_transport =
+        std::make_unique<transport::ExternalTargetTransport>(config);
+    external_transport->Start();
+    std::printf("[application] external_feed=ready topic=%.*s\n",
+                static_cast<int>(protocol::kExternalTargetTopic.name.size()),
+                protocol::kExternalTargetTopic.name.data());
+  } catch (const std::exception &error) {
+    std::fprintf(stderr, "application: external feed unavailable: %s\n",
+                 error.what());
+    external_transport.reset();
+    external_transport = nullptr;
+  }
+  std::fflush(stdout);
+  if (source == LocomotionSource::None) {
     std::printf("[application] policy=none source=none\n");
     std::fflush(stdout);
   }
@@ -1006,25 +1033,28 @@ int RunApplication(const ApplicationOptions &options,
   protocol::TimeUs last_submit_us = 0;
   std::array<float, protocol::kMaxJoints> last_action{};
 
-  // The external source's own state across iterations: when this loop started
-  // waiting for a producer, when the candidate it holds was produced, the last
-  // velocity intent it published, whether the report of a producer that never
-  // arrived was already made, and the authorization edge the notice follows.
-  protocol::TimeUs producer_wait_start_us = 0;
-  bool have_candidate_us = false;
-  protocol::TimeUs candidate_us = 0;
-  bool have_intent = false;
-  policy::VelocityCommand last_intent;
-  protocol::Sequence intent_seq = 0;
-  protocol::TimeUs last_intent_us = 0;
-  bool registration_reported = false;
-  bool authorized_previously = false;
-  bool supervised_armed_previously = false;
+  // The external source's own state across iterations. The catalog exists once
+  // the runtime instance this client is bound to is known, and is rebuilt for a
+  // new instance: targets are only eligible for the instance they name. The
+  // drain buffer is fixed and reused; no iteration allocates for the feed.
+  std::optional<protocol::ExternalSourceCatalog> external_catalog;
+  std::array<transport::ExternalTargetSample, protocol::kExternalSourceCapacity>
+      external_samples{};
+  // The freshness window of the raw feed is the runtime's own command deadline:
+  // an older sample could not be adopted by the runtime either, so selecting it
+  // would only produce a refusal. Source-state usability is the runtime's exact
+  // check; the application only rejects a reference it already knows is stale.
+  const protocol::TimeUs external_freshness_us =
+      config.runtime.timeouts.command_us;
+  // A phase-staged selection is Task 4's; until then the non-Sim path selects
+  // at the keyboard press and the simulation path refuses the mode without
+  // touching the phase lane.
+  const bool external_selection_enabled =
+      external_transport != nullptr && simulation_driver == nullptr;
   // The locomotion context the previous iteration observed, for either source:
-  // the session record is written on the transition into one, and the local
-  // source has no authorization notice to hang that off.
+  // the session record is written on the transition into one.
   bool locomotion_previously = false;
-  protocol::Id announced_producer = protocol::kNoId;
+  bool external_previously = false;
 
   std::array<char, kReadChunk> bytes{};
 
@@ -1134,9 +1164,53 @@ int RunApplication(const ApplicationOptions &options,
         newest_rx_us = events.state_rx_us;
       }
     }
+    // The independent external feed is host-stamped, exactly like the client
+    // lane on a non-Sim run. Its samples are drained here and offered to the
+    // bounded catalog below; the decision instant is raised to their receive
+    // stamps too, so no sample is judged fresh against an earlier instant.
+    std::size_t external_sample_count = 0;
+    bool external_discovery_incomplete = false;
+    if (external_transport && !simulation_clock) {
+      const transport::ExternalTargetBatch batch =
+          external_transport->TakeSamples(external_samples.data(),
+                                          external_samples.size());
+      external_sample_count = batch.count;
+      external_discovery_incomplete = batch.discovery_incomplete;
+      for (std::size_t index = 0; index < external_sample_count; ++index) {
+        if (external_samples[index].received_us > newest_rx_us) {
+          newest_rx_us = external_samples[index].received_us;
+        }
+      }
+    }
     const protocol::TimeUs decision_now = DecisionInstant(
         simulation_clock ? simulation_clock->NowUs() : MonotonicUs(),
         newest_rx_us);
+    // The catalog is bound to the runtime instance the client talks to; a new
+    // instance starts from an empty cache. It is created after the client
+    // observed this iteration's state, so a first sample can already be
+    // offered for the instance it names.
+    if (external_transport && !simulation_clock) {
+      if (client.runtime_id() == protocol::kNoId) {
+        external_catalog.reset();
+      } else if (!external_catalog ||
+                 external_catalog->runtime_id() != client.runtime_id()) {
+        protocol::Text64 layout;
+        static_cast<void>(layout.Assign(config.layout_id()));
+        external_catalog.emplace(client.runtime_id(), layout,
+                                 external_freshness_us);
+      }
+      if (external_catalog) {
+        if (external_discovery_incomplete) {
+          external_catalog->MarkDiscoveryIncomplete();
+        }
+        for (std::size_t index = 0; index < external_sample_count; ++index) {
+          static_cast<void>(
+              external_catalog->Offer(external_samples[index].target,
+                                      external_samples[index].received_us));
+        }
+        external_catalog->Reap(decision_now);
+      }
+    }
     ++iterations;
     if (previous_start_us != 0) {
       const protocol::TimeUs gap =
@@ -1176,13 +1250,40 @@ int RunApplication(const ApplicationOptions &options,
     // because a Step's target belongs to the iteration that produced it.
     BehaviorStep behavior{};
     bool initialization_refused = false;
+    bool external_refused = false;
     protocol::TimeUs sends_us = 0;
     for (;;) {
       const InputEvent event = router.TakeEvent();
+      if (event == InputEvent::StartExternal) {
+        // Selection happens at the press, on the sources visible at this
+        // decision instant: zero or more than one is a refusal of this attempt,
+        // and a unique source is offered as the one candidate the behaviour may
+        // propose. Nothing is armed in the background and no stale candidate
+        // survives to the next press.
+        fsm.DropExternalCandidate();
+        if (external_selection_enabled && external_catalog) {
+          const protocol::ExternalSelection selection =
+              external_catalog->Select(decision_now);
+          if (selection.kind == protocol::ExternalSelectionKind::Unique &&
+              ExternalSourceEligible(config, view, selection.source)) {
+            protocol::JointCommand candidate;
+            ExternalCandidateFrame(selection.source, &candidate);
+            fsm.OfferExternalCandidate(candidate, decision_now);
+          }
+        }
+      }
       behavior =
           fsm.Step(decision_now, event, view, simulation_driver != nullptr);
       if (behavior.initialization_refused) {
         initialization_refused = true;
+      }
+      if (behavior.external_refused) {
+        external_refused = true;
+      }
+      if (event == InputEvent::StartExternal) {
+        // An attempt that the state or the presence of another request did not
+        // consume must not become a candidate for a later press.
+        fsm.DropExternalCandidate();
       }
       if (behavior.send_command) {
         const protocol::TimeUs send_start_us = MonotonicUs();
@@ -1444,224 +1545,37 @@ int RunApplication(const ApplicationOptions &options,
         client.SendCommand(&behavior.command, decision_now);
       if (behavior.send_heartbeat) client.SendHeartbeat(decision_now);
     }
-    // (5c) The external producer source. The behaviour above decided whether a
-    // source is wanted and the runtime is the only thing that authorizes an
-    // execution context; this is the one place that talks to a producer
-    // process. It selects the producer that announced itself, asks it to
-    // prepare a first frame, offers the frame it produced to the behaviour as
-    // the candidate of the next authorization, tells it when that
-    // authorization became live, keeps it supplied with the operator's velocity
-    // intent, and tells it to stop when the authorization ends.
-    //
-    // Nothing of a preparation reaches the execution topic: the frame a
-    // producer prepared travels inside the Tracking request, which is the
-    // runtime's decision, and only the producer of an authorized context
-    // publishes a frame stream - which is why the behaviour publishes none in
-    // this mode.
-    if (producer_transport) {
-      if (producer_wait_start_us == 0) {
-        producer_wait_start_us = decision_now;
-      }
-      const transport::ProducerEvents &producer_events =
-          producer_transport->TakeEvents();
-      for (std::size_t index = 0; index < producer_events.announcement_count;
-           ++index) {
-        const protocol::ProducerAnnouncement &announcement =
-            producer_events.announcements[index];
-        // A registration is taken only while the application is idle: Ready,
-        // with no locomotion authorization armed or in flight. That is the
-        // state a context is asked from, so a new process cannot take anything
-        // away from a producer whose frames a live context is made of - the
-        // runtime gates a context against the process whose frame it adopted,
-        // and replacing that process mid-context would tell it to stop while
-        // the machine is still following it. A producer that is not accepted
-        // announces itself again on its own cadence, so this delays a selection
-        // instead of losing one.
-        if (behavior.state != BehaviorState::Ready ||
-            behavior.locomotion_armed) {
-          continue;
-        }
-        const bool was_selected = supervisor.selected();
-        const protocol::Id selected_producer = supervisor.producer_process_id();
-        if (!supervisor.Select(announcement)) {
-          // An announcement this deployment cannot use: another protocol
-          // version, another layout, another target period or a producer that
-          // is not ready. Nothing is prepared for it, so nothing of it can
-          // become a target.
-          continue;
-        }
-        if (was_selected &&
-            !(selected_producer == announcement.producer_process_id)) {
-          // The selection moved from one process to another: a candidate the
-          // behaviour still holds was produced by the process that is no longer
-          // selected, and the first frame of the next request must name the
-          // process whose frames the runtime will gate. The candidate goes with
-          // the selection it was offered for, and the new producer is prepared
-          // for the context the operator asks for next.
-          fsm.DropLocomotionCandidate();
-          have_candidate_us = false;
-        }
-        if (!(announcement.producer_process_id == announced_producer)) {
-          announced_producer = announcement.producer_process_id;
-          const std::array<char, 33> producer_text =
-              IdText(announcement.producer_process_id);
-          std::printf(
-              "[application] producer=selected id=%s period_us=%llu\n",
-              producer_text.data(),
-              static_cast<unsigned long long>(announcement.target_period_us));
-          std::fflush(stdout);
-        }
-      }
-      for (std::size_t index = 0; index < producer_events.prepare_result_count;
-           ++index) {
-        const ProducerOutcome outcome = supervisor.Observe(
-            producer_events.prepare_results[index], view.state, decision_now);
-        if (outcome == ProducerOutcome::Candidate) {
-          fsm.OfferLocomotionCandidate(supervisor.candidate(), decision_now);
-          have_candidate_us = true;
-          candidate_us = decision_now;
-          std::printf("[application] producer=prepared prepare_id=%llu\n",
-                      static_cast<unsigned long long>(supervisor.prepare_id()));
-          std::fflush(stdout);
-        } else if (outcome == ProducerOutcome::Failed) {
-          have_candidate_us = false;
-          std::printf("[application] producer=failed reason=%s\n",
-                      ProducerStopName(supervisor.failure()));
-          std::fflush(stdout);
-        }
-      }
-      protocol::StopNotice stop_notice;
-      if (supervisor.TakeStopNotice(&stop_notice)) {
-        static_cast<void>(producer_transport->PublishStop(stop_notice));
-      }
-      if (supervisor.ExpirePreparation(decision_now)) {
-        // A preparation the producer did not answer inside its deadline: the
-        // frame of it is not a first frame any more. The producer stays
-        // registered, and the next preparation is a new request.
-        have_candidate_us = false;
-        std::printf("[application] producer=failed reason=%s\n",
-                    ProducerStopName(supervisor.failure()));
-        std::fflush(stdout);
-      }
-
-      // The velocity intent the producer should track, at this source's own
-      // cadence: the newest one the operator holds, republished when it changes
-      // and otherwise once per target period, so the producer never has to
-      // guess whether a stale intent still holds. An intent the active source
-      // expired or released is a zero command like any other, and it is
-      // published the same way.
-      const VelocityIntent &intent = effective_intent();
-      policy::VelocityCommand current_intent;
-      current_intent.forward = intent.forward;
-      current_intent.lateral = intent.lateral;
-      current_intent.yaw = intent.yaw;
-      const bool intent_changed =
-          !have_intent || current_intent.forward != last_intent.forward ||
-          current_intent.lateral != last_intent.lateral ||
-          current_intent.yaw != last_intent.yaw;
-      protocol::VelocityIntentMessage intent_message;
-      intent_message.producer_process_id = supervisor.producer_process_id();
-      intent_message.seq = intent_seq + 1;
-      intent_message.forward = current_intent.forward;
-      intent_message.lateral = current_intent.lateral;
-      intent_message.yaw = current_intent.yaw;
-      intent_message.send_stamp_us = decision_now;
-      intent_message.valid_for_us = config.input.intent_timeout_us;
-      if (supervisor.selected() &&
-          (intent_changed || decision_now - last_intent_us >=
-                                 config.supervision.target_period_us)) {
-        static_cast<void>(
-            producer_transport->PublishVelocityIntent(intent_message));
-        have_intent = true;
-        last_intent = current_intent;
-        last_intent_us = decision_now;
-        intent_seq = intent_message.seq;
-      }
-
-      // One preparation at a time, and only from the state a locomotion
-      // authorization can be asked from. A candidate that is already usable is
-      // not replaced; one that outlived the preparation deadline is not a first
-      // frame any more, so a new preparation takes its place.
-      const bool candidate_usable =
-          have_candidate_us && decision_now - candidate_us <=
-                                   config.external_producer.prepare_timeout_us;
-      if (supervisor.selected() && view.session_owned &&
-          behavior.state == BehaviorState::Ready && !supervisor.preparing() &&
-          !candidate_usable) {
-        protocol::PrepareRequest request;
-        if (supervisor.Prepare(client.runtime_id(), client.session_id(),
-                               intent_message, decision_now,
-                               config.external_producer.prepare_timeout_us,
-                               &request)) {
-          // A request the outbound lane refuses is a preparation the producer
-          // never hears of; its deadline is what ends it, and the transport
-          // counts the loss.
-          static_cast<void>(producer_transport->PublishPrepareRequest(request));
-          have_candidate_us = false;
-        }
-      }
-
-      // The runtime applied the context this request asked for: the producer
-      // may publish. The notice carries the identity the runtime granted and
-      // the sequence of the first frame the request carried, so the producer
-      // continues the one stream instead of restarting a numbering of its own
-      // that the runtime's command gate would refuse. The identity is the one
-      // the behaviour stamped on the request - the process whose frame the
-      // runtime adopted - and not the producer that happens to be selected
-      // now: a notice that named another process would authorize a stream the
-      // runtime refuses.
-      const bool authorized = behavior.state == BehaviorState::Locomotion;
-      if (authorized && !authorized_previously) {
-        const protocol::AuthorizationNotice notice = supervisor.Authorized(
-            client.runtime_id(), client.session_id(), fsm.locomotion_producer(),
-            fsm.locomotion_epoch(), fsm.locomotion_first_command_seq());
-        static_cast<void>(producer_transport->PublishAuthorization(notice));
-        std::printf(
-            "[application] producer=authorized epoch=%llu first_seq=%llu\n",
-            static_cast<unsigned long long>(notice.epoch),
-            static_cast<unsigned long long>(notice.first_command_seq));
-        std::fflush(stdout);
-      }
-      authorized_previously = authorized;
-
-      // The authorization ended - a stop, a fault, the exit, or the runtime
-      // withdrawing the context on its own: the producer is told to stop, and
-      // the preparation and its candidate are dropped so that nothing of a
-      // withdrawn context can prepare the next one.
-      if (!behavior.locomotion_armed && supervised_armed_previously) {
-        static_cast<void>(supervisor.Revoke(ProducerStop::Stopped));
-        have_candidate_us = false;
-      }
-      supervised_armed_previously = behavior.locomotion_armed;
-
-      // A producer that never announced itself inside the configured window:
-      // reported once, and never fatal. The loop keeps supervising the link, so
-      // a producer that starts later is still selected, prepared and
-      // authorized.
-      if (!supervisor.selected() && !registration_reported &&
-          decision_now - producer_wait_start_us >=
-              config.external_producer.registration_timeout_us) {
-        registration_reported = true;
-        std::printf("[application] producer=missing timeout_us=%llu\n",
-                    static_cast<unsigned long long>(
-                        config.external_producer.registration_timeout_us));
-        std::fflush(stdout);
-      }
-    }
-
     // (5c) The session record: one line per confirmed locomotion context,
-    // whichever source produced it. The local source publishes its own stream
-    // and the external one hands the stream to a producer, but what produced
-    // the context - the model and the gains, or the process and the gains its
-    // first frame declared - is the same record, and this is the iteration in
-    // which the runtime applied the request and the identity it granted is
+    // whichever source produced it. A local context names the model and the
+    // gains it declared; an external one names the pinned process and the gains
+    // of the first raw frame the runtime adopted. Both are written in the
+    // iteration the runtime applied the request and the granted identity is
     // known.
     if (behavior.state == BehaviorState::Locomotion && !locomotion_previously) {
-      RecordPolicySession(session_recorder.get(), source, client, fsm, gains,
-                          model.get(), config, supervisor.candidate(),
+      RecordPolicySession(session_recorder.get(), /*external=*/false, client,
+                          fsm, gains, model.get(), config,
+                          protocol::JointCommand{},
                           simulation_clock ? decision_now : 0);
     }
     locomotion_previously = behavior.state == BehaviorState::Locomotion;
+    if (behavior.state == BehaviorState::External && !external_previously) {
+      // An external context is recorded from the first candidate proof this
+      // behaviour retained; the runtime may have adopted a newer raw sample of
+      // the same source, which it reports through its own state.
+      RecordPolicySession(session_recorder.get(), /*external=*/true, client,
+                          fsm, gains, model.get(), config,
+                          fsm.external_first_frame(),
+                          simulation_clock ? decision_now : 0);
+      const std::array<char, 33> producer_text =
+          IdText(fsm.external_producer());
+      std::printf(
+          "[application] external=owned id=%s epoch=%llu first_seq=%llu\n",
+          producer_text.data(),
+          static_cast<unsigned long long>(fsm.external_epoch()),
+          static_cast<unsigned long long>(fsm.external_first_command_seq()));
+      std::fflush(stdout);
+    }
+    external_previously = behavior.state == BehaviorState::External;
 
     // (6) The display: only when a field changes, so a mode request, a
     // transition, a refusal or a lost session is reported exactly once and an
@@ -1691,6 +1605,21 @@ int RunApplication(const ApplicationOptions &options,
     fields.stop = behavior.runtime_state_known
                       ? StopReasonName(behavior.runtime_stop_reason)
                       : "-";
+    if (external_refused) {
+      fields.external = "refused";
+    } else if (fsm.external_owned()) {
+      fields.external =
+          behavior.state == BehaviorState::External ? "owned" : "pending";
+      const protocol::Id producer = fsm.external_producer();
+      if (producer != protocol::kNoId) {
+        const std::array<char, 33> producer_text = IdText(producer);
+        static_cast<void>(std::snprintf(
+            fields.external_context.data(), fields.external_context.size(),
+            "id=%s epoch=%llu first_seq=%llu", producer_text.data(),
+            static_cast<unsigned long long>(fsm.external_epoch()),
+            static_cast<unsigned long long>(fsm.external_first_command_seq())));
+      }
+    }
     if (view.state_known && view.state_fresh &&
         view.state.execution_state == protocol::ExecutionState::Fault) {
       fields.fault_runtime = view.state.runtime_id;
@@ -1866,19 +1795,10 @@ int RunApplication(const ApplicationOptions &options,
       if (worker) {
         worker->Stop();
       }
-      if (producer_transport) {
-        // The producer is told the context is over before the endpoint that
-        // tells it is closed. It is a notice, not a revocation: the runtime
-        // withdrew the epoch on its own when the ordered stop was applied. The
-        // revocation is asked for here as well, because an exit that completed
-        // in the same iteration the authorization ended may not have reached
-        // the block that does it on the way.
-        static_cast<void>(supervisor.Revoke(ProducerStop::Stopped));
-        protocol::StopNotice stop_notice;
-        if (supervisor.TakeStopNotice(&stop_notice)) {
-          static_cast<void>(producer_transport->PublishStop(stop_notice));
-        }
-        producer_transport->Stop();
+      if (external_transport) {
+        // The reader owns its participant and thread; joining it here leaves
+        // no feed running behind the exit line.
+        external_transport->Stop();
       }
       transport.Stop();
       return exit_code;

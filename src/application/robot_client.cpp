@@ -449,7 +449,11 @@ bool RobotClient::Begin(protocol::Operation operation, protocol::TimeUs now_us,
     return false;
   }
 
-  if (operation == protocol::Operation::Tracking) {
+  // Both authorization operations carry the full producer identity and a first
+  // frame: Tracking starts a locally generated context, EnterExternal names the
+  // selected raw source whose candidate proves the handover point.
+  if (operation == protocol::Operation::Tracking ||
+      operation == protocol::Operation::EnterExternal) {
     if (producer_id == protocol::kNoId || first_command == nullptr) {
       return false;
     }
@@ -458,6 +462,14 @@ bool RobotClient::Begin(protocol::Operation operation, protocol::TimeUs now_us,
       return false;
     }
     if (!SameText(first_command->layout_id, config_.layout_id())) {
+      return false;
+    }
+    if (operation == protocol::Operation::EnterExternal &&
+        (first_command->source_state_seq == 0 ||
+         first_command->command_seq == 0)) {
+      // The external proof is a raw sample: its source state and source
+      // sequence are the lineage the runtime will check, so a candidate that
+      // carries neither cannot authorize anything.
       return false;
     }
   }
@@ -483,10 +495,11 @@ bool RobotClient::Begin(protocol::Operation operation, protocol::TimeUs now_us,
   request.proposed_epoch = 0;
   request.producer_id = protocol::kNoId;
   request.fault_id = fault_id;
-  if (operation == protocol::Operation::Tracking) {
-    // A tracking request proposes the next authorization watermark and carries
-    // the first frame of the new behaviour stage; its routing identity is the
-    // same completion a continuous target gets.
+  if (operation == protocol::Operation::Tracking ||
+      operation == protocol::Operation::EnterExternal) {
+    // Both authorization requests propose the next epoch and carry the first
+    // frame of the new behaviour stage; their routing identity is the same
+    // completion a continuous target gets.
     const protocol::Sequence proposed = next_epoch();
     if (proposed <= epoch_watermark_) {
       return false;
@@ -497,7 +510,16 @@ bool RobotClient::Begin(protocol::Operation operation, protocol::TimeUs now_us,
     request.first_command.protocol_version = protocol::kProtocolVersion;
     request.first_command.runtime_id = runtime_id_;
     request.first_command.session_id = session_id_;
-    request.first_command.stamp_us = now_us;
+    request.first_command.epoch = proposed;
+    if (operation == protocol::Operation::Tracking) {
+      // A locally generated first frame is published at this instant; its
+      // source state sequence is the state the generator computed it from.
+      request.first_command.stamp_us = now_us;
+    }
+    // An external candidate keeps its producer stamp, raw source sequence and
+    // source state reference: the runtime verifies that exact lineage when it
+    // maps the selected source into the authorized context. Re-stamping it
+    // would fabricate a newer sample than the producer sent.
     proposed_epoch_ = proposed;
   }
 

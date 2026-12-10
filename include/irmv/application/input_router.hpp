@@ -30,6 +30,12 @@ enum class InputEvent {
   VelocityIntent,
   StartLocomotion,
   Bench,
+  // The operator asks for the independent external target source. It is a
+  // Ready-only, one-shot mode request: the application selects the unique
+  // eligible observed producer at the press, and the behaviour proposes one
+  // EnterExternal authorization for that full identity. A later producer or a
+  // recovered stream never re-enters on its own.
+  StartExternal,
 };
 
 // The body-velocity intent the keys currently hold. Each axis is zero or the

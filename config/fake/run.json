@@ -119,6 +119,7 @@
       "damping": "d",
       "initialize": "i",
       "start_locomotion": "l",
+      "start_external": "g",
       "zero_torque": "z",
       "reset": "r",
       "exit": "x",

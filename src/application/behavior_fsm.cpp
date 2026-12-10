@@ -41,7 +41,8 @@ protocol::FaultReason FaultReasonOf(const protocol::RobotState &state) {
 // The behaviours whose execution context is a tracking stream.
 bool TrackingBehavior(BehaviorState state) {
   return state == BehaviorState::Initializing ||
-         state == BehaviorState::Ready || state == BehaviorState::Locomotion;
+         state == BehaviorState::Ready || state == BehaviorState::Locomotion ||
+         state == BehaviorState::External;
 }
 
 // The instance, the joint layout and the configuration of a state are the ones
@@ -62,10 +63,8 @@ BehaviorFsm::BehaviorFsm(const configuration::ApplicationConfig &config,
       client_(client),
       producer_id_(BehaviorProducerId()),
       locomotion_source_(source),
-      locomotion_candidate_ttl_us_(
-          source == LocomotionSource::External
-              ? config.external_producer.prepare_timeout_us
-              : config.policy.inference_timeout_us) {}
+      locomotion_candidate_ttl_us_(config.policy.inference_timeout_us),
+      external_candidate_ttl_us_(config.runtime.timeouts.command_us) {}
 
 BehaviorStep BehaviorFsm::Step(protocol::TimeUs now_us, InputEvent event,
                                const ClientView &view,
@@ -178,6 +177,7 @@ void BehaviorFsm::FreshStateAndFaults(protocol::TimeUs now_us,
     if (state_ != BehaviorState::Bench) {
       CancelInitialization();
       CancelLocomotion();
+      CancelExternal();
       state_ = BehaviorState::Bench;
     }
     return;
@@ -241,11 +241,12 @@ void BehaviorFsm::FreshStateAndFaults(protocol::TimeUs now_us,
     // rejected. Standby is the upper state whose lower mapping is ZeroTorque,
     // and Damping the one whose lower mapping is Damping.
     CancelInitialization();
-    // The authorization is over, and that includes the locomotion source: the
-    // frames of a context the runtime no longer holds belong to nothing, and an
-    // external producer must be told to stop instead of being left publishing
-    // into a withdrawn epoch.
+    // The authorization is over, and that includes both locomotion sources: the
+    // frames of a context the runtime no longer holds belong to nothing, and a
+    // selected external producer is never carried into the next authorization
+    // on its own.
     CancelLocomotion();
+    CancelExternal();
     client_.AbandonRequest();
     pending_ = Pending::None;
     state_ = view.state.execution_state == protocol::ExecutionState::ZeroTorque
@@ -256,9 +257,11 @@ void BehaviorFsm::FreshStateAndFaults(protocol::TimeUs now_us,
 
 void BehaviorFsm::LatchFault(FaultCause cause, protocol::TimeUs now_us,
                              bool request_stop) {
-  // A fault withdraws whatever authorization this behaviour held, the
-  // locomotion source included: no frame of it may be published afterwards.
+  // A fault withdraws whatever authorization this behaviour held, both sources
+  // included: no frame of it may be published afterwards and no selected
+  // external owner survives the latch.
   CancelLocomotion();
+  CancelExternal();
   // The first cause wins: a latch is reported once, and a later observation
   // never replaces the identity of what went wrong first.
   const bool first = fault_cause_ == FaultCause::None;
@@ -388,6 +391,15 @@ bool BehaviorFsm::StopInFlight() const {
 }
 
 bool BehaviorFsm::ExpectedTracking(const protocol::RobotState &state) const {
+  // The confirmed external owner is a context of its own: the runtime's
+  // Tracking output under exactly the producer and epoch this behaviour
+  // pinned, never another producer that happens to be streaming.
+  if (state_ == BehaviorState::External &&
+      external_producer_ != protocol::kNoId &&
+      state.producer_id == external_producer_ &&
+      state.epoch == external_epoch_) {
+    return true;
+  }
   if (TrackingBehavior(state_) && tracking_active_ &&
       state.producer_id == tracking_producer_ &&
       state.epoch == tracking_epoch_) {
@@ -433,6 +445,7 @@ void BehaviorFsm::DropPreviousTracking() {
 void BehaviorFsm::EmergencyStop(protocol::TimeUs now_us,
                                 const ClientView &view) {
   CancelInitialization();
+  CancelExternal();
   if (fault_cause_ == FaultCause::None) {
     fault_cause_ = FaultCause::OperatorEmergencyStop;
   }
@@ -555,6 +568,15 @@ void BehaviorFsm::ConsumeOutcome(protocol::TimeUs now_us,
           // The initialization itself was refused; no trajectory was granted.
           CancelInitialization();
         }
+      } else if (pending_ == Pending::External) {
+        // A refused external takeover is exactly a refused locomotion one from
+        // the Ready hold's point of view: the old context the runtime kept
+        // publishing is restored, so its generator keeps feeding the old epoch
+        // and the machine does not manufacture a command timeout.
+        tracking_active_ = have_previous_tracking_;
+        tracking_producer_ = previous_tracking_producer_;
+        tracking_epoch_ = previous_tracking_epoch_;
+        CancelExternal();
       }
       pending_ = Pending::None;
       return;
@@ -611,6 +633,7 @@ BehaviorFsm::Confirmation BehaviorFsm::ApplyConfirmation(
         return Confirmation::Deferred;
       }
       CancelInitialization();
+      CancelExternal();
       state_ = BehaviorState::Damping;
       return Confirmation::Applied;
     case Pending::ZeroTorque:
@@ -621,12 +644,39 @@ BehaviorFsm::Confirmation BehaviorFsm::ApplyConfirmation(
         return Confirmation::Deferred;
       }
       CancelInitialization();
+      CancelExternal();
       state_ = BehaviorState::Standby;
       return Confirmation::Applied;
     case Pending::Bench:
       return state.execution_state == protocol::ExecutionState::Bench
                  ? Confirmation::Applied
                  : Confirmation::Deferred;
+    case Pending::External:
+      if (fault_cause_ != FaultCause::None) {
+        return Confirmation::Applied;
+      }
+      if (state.execution_state != protocol::ExecutionState::Tracking) {
+        return Confirmation::Deferred;
+      }
+      if (state.producer_id != tracking_producer_ ||
+          state.epoch != tracking_epoch_) {
+        // The runtime applied a context this request did not propose. The
+        // pinned owner is worthless and no local frame may follow it.
+        CancelInitialization();
+        CancelExternal();
+        return Confirmation::Applied;
+      }
+      // The Ready hold is over: External owns the output and neither the old
+      // Ready generator nor the local source publishes while it holds.
+      external_producer_ = tracking_producer_;
+      external_epoch_ = tracking_epoch_;
+      external_first_seq_ = pending_external_seq_;
+      external_first_frame_ = pending_external_frame_;
+      CancelInitialization();
+      pending_external_ = false;
+      state_ = BehaviorState::External;
+      DropPreviousTracking();
+      return Confirmation::Applied;
     case Pending::Tracking:
       if (fault_cause_ != FaultCause::None) {
         return Confirmation::Applied;
@@ -664,6 +714,7 @@ BehaviorFsm::Confirmation BehaviorFsm::ApplyConfirmation(
       // The only way out of the latch, and only into Standby: the old
       // trajectory, epoch and policy state are not restarted.
       CancelInitialization();
+      CancelExternal();
       fault_cause_ = FaultCause::None;
       lower_fault_id_ = 0;
       state_ = BehaviorState::Standby;
@@ -784,6 +835,14 @@ void BehaviorFsm::OrdinaryRequests(protocol::TimeUs now_us, InputEvent event,
         if (state_ == BehaviorState::Ready) {
           locomotion_armed_ = true;
         }
+      } else if (event == InputEvent::StartExternal) {
+        // The independent external mode: Ready-only, one attempt per press. A
+        // zero/ambiguous selection or a candidate that cannot support the
+        // authorization refuses this attempt and keeps the Ready hold; it never
+        // latches a fault and never retries on its own.
+        if (state_ == BehaviorState::Ready) {
+          TryStartExternal(now_us, view, out);
+        }
       }
       // An Initialize key is refused here: nothing returns to the
       // initialization pose from a move, and a repeated key must not restart
@@ -793,6 +852,17 @@ void BehaviorFsm::OrdinaryRequests(protocol::TimeUs now_us, InputEvent event,
         // and the first frame produced from a fresh state is what turns it into
         // a request. Until then the Ready hold keeps the machine where it is.
         TryStartLocomotion(now_us, view);
+      }
+      break;
+    case BehaviorState::External:
+      // The pinned source owns the stream. A stop withdraws it; no mode key can
+      // replace it in place, and the local/Ready generators never emit while it
+      // holds. Re-entering after the runtime falls back needs a new Ready and a
+      // new key press.
+      if (event == InputEvent::Damping) {
+        BeginDampingStop(now_us);
+      } else if (event == InputEvent::ZeroTorque) {
+        BeginZeroTorqueStop(now_us);
       }
       break;
     case BehaviorState::Fault:
@@ -922,17 +992,13 @@ void BehaviorFsm::TryReset(protocol::TimeUs now_us, const ClientView &view) {
 
 void BehaviorFsm::EmitTarget(protocol::TimeUs now_us, const ClientView &view,
                              BehaviorStep *out) {
+  if (state_ == BehaviorState::External) {
+    // The selected producer publishes the raw targets the runtime follows, and
+    // this process is not a writer of that authorization. The old Ready hold
+    // ended with the confirmation as well: neither generator emits here.
+    return;
+  }
   if (state_ == BehaviorState::Locomotion) {
-    if (locomotion_source_ == LocomotionSource::External) {
-      // The external producer publishes the frames of the context it prepared
-      // itself, on the execution topic and under the producer identity the
-      // runtime granted. This behaviour republishing the first frame - which is
-      // all it would ever have, because no other frame of that source reaches
-      // this process - would interleave a second sequence into one stream, and
-      // the runtime's command gate is right to refuse that as a discontinuity.
-      // The authorization has exactly one writer, and it is not this process.
-      return;
-    }
     // The locomotion source is the generator, and this behaviour only decides
     // when its newest frame leaves. A frame is published only while the source
     // is still fresh - a stop, a fault or a late result withdraws it - and only
@@ -1052,6 +1118,19 @@ void BehaviorFsm::OfferLocomotionTarget(const protocol::JointCommand &frame,
   have_locomotion_target_ = true;
 }
 
+void BehaviorFsm::OfferExternalCandidate(const protocol::JointCommand &frame,
+                                         protocol::TimeUs now_us) {
+  external_candidate_ = frame;
+  external_candidate_us_ = now_us;
+  have_external_candidate_ = true;
+}
+
+void BehaviorFsm::DropExternalCandidate() {
+  have_external_candidate_ = false;
+  external_candidate_us_ = 0;
+  external_candidate_ = protocol::JointCommand{};
+}
+
 void BehaviorFsm::LatchLocalPolicyFault(protocol::TimeUs now_us) {
   LatchFault(FaultCause::LocalPolicyFailed, now_us, true);
 }
@@ -1074,7 +1153,27 @@ protocol::Sequence BehaviorFsm::locomotion_first_command_seq() const {
              : 0;
 }
 
-void BehaviorFsm::CancelLocomotion() {
+bool BehaviorFsm::external_owned() const {
+  return pending_external_ || state_ == BehaviorState::External;
+}
+
+protocol::Id BehaviorFsm::external_producer() const {
+  return external_owned() ? external_producer_ : protocol::kNoId;
+}
+
+protocol::Sequence BehaviorFsm::external_epoch() const {
+  return external_owned() ? external_epoch_ : 0;
+}
+
+protocol::Sequence BehaviorFsm::external_first_command_seq() const {
+  return state_ == BehaviorState::External ? external_first_seq_ : 0;
+}
+
+const protocol::JointCommand &BehaviorFsm::external_first_frame() const {
+  return external_first_frame_;
+}
+
+void BehaviorFsm::DropLocalLocomotionRequest() {
   have_locomotion_candidate_ = false;
   have_locomotion_target_ = false;
   locomotion_candidate_us_ = 0;
@@ -1083,9 +1182,24 @@ void BehaviorFsm::CancelLocomotion() {
   locomotion_seq_ = 0;
   locomotion_first_seq_ = 0;
   pending_locomotion_ = false;
+}
+
+void BehaviorFsm::CancelLocomotion() {
+  DropLocalLocomotionRequest();
   // The context this behaviour held is over, so nothing may still be read as
   // its predecessor: the memory of the replaced context dies with it.
   DropPreviousTracking();
+}
+
+void BehaviorFsm::CancelExternal() {
+  DropExternalCandidate();
+  pending_external_ = false;
+  pending_external_seq_ = 0;
+  pending_external_frame_ = protocol::JointCommand{};
+  external_producer_ = protocol::kNoId;
+  external_epoch_ = 0;
+  external_first_seq_ = 0;
+  external_first_frame_ = protocol::JointCommand{};
 }
 
 void BehaviorFsm::TryStartLocomotion(protocol::TimeUs now_us,
@@ -1151,6 +1265,96 @@ void BehaviorFsm::TryStartLocomotion(protocol::TimeUs now_us,
   // target period later, exactly like the initialization's first frame.
   have_target_ = true;
   last_target_us_ = now_us;
+}
+
+void BehaviorFsm::TryStartExternal(protocol::TimeUs now_us,
+                                   const ClientView &view, BehaviorStep *out) {
+  // One request at a time. A stop of ours is still on the wire: nothing may be
+  // proposed over it, and the next key press after the stop settled is what
+  // asks again.
+  if (client_.request_pending() || StopInFlight()) {
+    return;
+  }
+  // The application selects a producer only at the press. No candidate means
+  // none or more than one eligible source was observed - a refusal of this
+  // attempt, never a fault, never an armed background retry.
+  if (!have_external_candidate_) {
+    out->external_refused = true;
+    return;
+  }
+  if (!(view.state_known && view.state_fresh) ||
+      view.state.execution_state != protocol::ExecutionState::Tracking) {
+    // Ready is the upper mapping of a fresh lower Tracking hold; without it
+    // there is no context this activation could preserve.
+    out->external_refused = true;
+    return;
+  }
+  if (now_us < external_candidate_us_ ||
+      now_us - external_candidate_us_ > external_candidate_ttl_us_) {
+    // The target outlived the runtime's command freshness window while this
+    // attempt was being made: it is not a first frame of anything any more.
+    DropExternalCandidate();
+    out->external_refused = true;
+    return;
+  }
+  const protocol::JointCommand candidate = external_candidate_;
+  if (candidate.producer_id == protocol::kNoId ||
+      candidate.source_state_seq == 0 ||
+      candidate.source_state_seq > view.state.state_seq) {
+    // The full producer identity and a source state the runtime has already
+    // published are the two references this activation is built on.
+    DropExternalCandidate();
+    out->external_refused = true;
+    return;
+  }
+  if (view.state.state_seq - candidate.source_state_seq >=
+      config_.runtime.state_window_capacity) {
+    // The referenced state has fallen out of the runtime's retained window: the
+    // runtime would refuse it as a stale source, so no request is sent.
+    DropExternalCandidate();
+    out->external_refused = true;
+    return;
+  }
+
+  const protocol::Sequence epoch = client_.next_epoch();
+  protocol::JointCommand first = candidate;
+  first.epoch = epoch;
+  // The context the runtime keeps publishing until this request is applied is
+  // remembered before the proposal replaces it, so a state of the still-live
+  // Ready hold crossing the request is not read as an unexpected context.
+  RememberConfirmedTracking();
+  // A local request the operator armed but never sent is superseded by this
+  // one; the confirmed Ready context is untouched.
+  DropLocalLocomotionRequest();
+  if (!client_.BeginRequest(protocol::Operation::EnterExternal, now_us,
+                            first.producer_id, &first)) {
+    out->external_refused = true;
+    return;
+  }
+  if (client_.pending_proposed_epoch() != epoch) {
+    // The request on the wire proposes another authorization than the candidate
+    // carries; nothing sent after it could match.
+    client_.AbandonRequest();
+    out->external_refused = true;
+    return;
+  }
+  external_producer_ = first.producer_id;
+  external_epoch_ = epoch;
+  tracking_active_ = true;
+  tracking_producer_ = first.producer_id;
+  tracking_epoch_ = epoch;
+  pending_ = Pending::External;
+  pending_operation_ = protocol::Operation::EnterExternal;
+  pending_producer_ = first.producer_id;
+  pending_epoch_ = epoch;
+  pending_external_ = true;
+  pending_external_seq_ = first.command_seq;
+  pending_external_frame_ = first;
+  // The first frame travelled inside the request: the next Ready-hold target is
+  // due one target period later if the runtime rejects the takeover.
+  have_target_ = true;
+  last_target_us_ = now_us;
+  DropExternalCandidate();
 }
 
 }  // namespace irmv::application

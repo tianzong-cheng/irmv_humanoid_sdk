@@ -77,6 +77,10 @@ enum class InputAction {
   // the same request.
   StartLocomotion,
   Bench,
+  // Asks the Ready behaviour to take over the unique eligible external
+  // producer observed at the press. Like StartLocomotion it is a mode request,
+  // not a velocity key, and it is accepted only from Ready.
+  StartExternal,
 };
 
 struct InputConfig {

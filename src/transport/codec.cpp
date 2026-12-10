@@ -258,12 +258,11 @@ bool ReadRequest(const protocol::wire::ExecutionRequest &source,
     return false;
   }
   // The operation is decoded before the nested frame because it decides how
-  // that frame is read. Nothing in the runtime consumes first_command of a
-  // request that is not Tracking, and the request record comparison ignores it
-  // for those operations: ExecutionFsm::PayloadMatches in
-  // src/runtime/execution_fsm.cpp returns before it looks at the nested frame.
-  // Such a request may therefore carry an empty frame, and only Tracking must
-  // carry a fully shaped one.
+  // that frame is read. Only Tracking requires it. EnterExternal carries an
+  // optional candidate: the ordinary runtime ignores it and samples the raw
+  // feed, while the Sim runtime verifies it as the staged proof. Both shapes
+  // therefore cross the same wire, and the operation-specific check lives in
+  // the runtime rather than in the envelope.
   const bool consumes_frame = target.operation == protocol::Operation::Tracking;
   return ReadCommand(source.first_command(), target.first_command,
                      consumes_frame);

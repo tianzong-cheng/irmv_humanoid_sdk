@@ -421,6 +421,29 @@ int StartLocomotionIsAModeRequest() {
   return 0;
 }
 
+// The independent external mode: the shipped key is g, one press raises exactly
+// one StartExternal, a held key is suppressed like every other mode request,
+// and its release is not a new request.
+int StartExternalIsAModeRequest() {
+  InputRouter router(Config());
+  CHECK(Config().input.actions['g'] ==
+        irmv::configuration::InputAction::StartExternal);
+
+  CHECK(router.OnKey('g', true, kNowUs) == InputEvent::StartExternal);
+  CHECK(router.TakeEvent() == InputEvent::StartExternal);
+  CHECK(router.TakeEvent() == InputEvent::None);
+
+  CHECK(router.OnKey('g', true, kNowUs + RepeatUs()) == InputEvent::None);
+  CHECK(router.TakeEvent() == InputEvent::None);
+  CHECK(router.OnKey('g', true, kNowUs + RepeatUs() + GuardUs()) ==
+        InputEvent::StartExternal);
+  CHECK(router.TakeEvent() == InputEvent::StartExternal);
+
+  CHECK(router.OnKey('g', false, kNowUs + 2 * GuardUs()) == InputEvent::None);
+  CHECK(router.TakeEvent() == InputEvent::None);
+  return 0;
+}
+
 int BenchKeyIsAOneShotRequest() {
   InputRouter router(Config());
   const InputEvent event = router.OnKey('b', true, kNowUs);
@@ -446,6 +469,7 @@ int main() {
   failures += VelocityIntentTracksTheHeldAxes();
   failures += ZeroTorqueAndDampingStopsAreDistinct();
   failures += StartLocomotionIsAModeRequest();
+  failures += StartExternalIsAModeRequest();
   failures += BenchKeyIsAOneShotRequest();
   if (failures == 0) {
     return 0;

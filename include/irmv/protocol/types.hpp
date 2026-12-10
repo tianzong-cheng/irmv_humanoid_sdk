@@ -9,7 +9,7 @@
 
 namespace irmv::protocol {
 
-inline constexpr std::uint32_t kProtocolVersion = 3;
+inline constexpr std::uint32_t kProtocolVersion = 4;
 inline constexpr std::size_t kMaxJoints = 64;
 inline constexpr std::size_t kIdSize = 16;
 inline constexpr std::size_t kMaxNameBytes = 64;
@@ -104,6 +104,10 @@ enum class Operation : std::uint32_t {
   Tracking = 3,
   Reset = 4,
   EnterBench = 5,
+  // Authorizes an already observed external target producer under the current
+  // session and a new epoch. The nested candidate is proof only for the Sim
+  // runtime; the ordinary runtime samples its bounded raw catalog instead.
+  EnterExternal = 6,
 };
 
 enum class ResultStatus : std::uint32_t {

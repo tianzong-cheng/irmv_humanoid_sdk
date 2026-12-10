@@ -44,6 +44,10 @@ protocol::RejectReason ExecutionFsm::DampingAllows(
     case protocol::Operation::Tracking:
       // The remaining tracking entry guards run in HandleTracking.
       return protocol::RejectReason::None;
+    case protocol::Operation::EnterExternal:
+      // External starts by replacing an established Tracking context, never a
+      // Damping fallback.
+      return protocol::RejectReason::InvalidTransition;
     case protocol::Operation::Reset:
       return protocol::RejectReason::InvalidTransition;
   }

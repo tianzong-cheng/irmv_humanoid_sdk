@@ -25,6 +25,12 @@ enum class BehaviorState {
   Initializing,
   Ready,
   Locomotion,
+  // The independent external target source: a selected producer process whose
+  // unarmed targets the runtime tracks directly. It is a peer of Locomotion,
+  // not a variant of it: no local policy frame is published while it holds, and
+  // only an EnterExternal request confirmed by a matching fresh lower state
+  // enters it.
+  External,
   Fault,
   Bench,
 };
@@ -89,6 +95,11 @@ struct BehaviorStep {
   // and offers frames exactly while this holds, so the two layers cannot
   // disagree about whether a source is wanted.
   bool locomotion_armed{false};
+  // The operator pressed the external key from Ready and this attempt did not
+  // become a request: no eligible unique source was offered, or the candidate
+  // could not support an authorization at this instant. It is a display fact of
+  // this Step only; it never latches a fault and Ready keeps holding.
+  bool external_refused{false};
   // ... and the damping stop was confirmed by a fresh lower state. False means
   // the stop was never proven, which the loop must report as Unknown (or as the
   // runtime's own fault), never as "damped".
@@ -173,6 +184,17 @@ class BehaviorFsm {
   void OfferLocomotionTarget(const protocol::JointCommand &frame,
                              protocol::TimeUs now_us);
 
+  // Offers the one external target the application selected when the operator
+  // pressed the external key. The loop calls this only for a unique eligible
+  // source whose publisher and host receive clocks are both fresh; the
+  // behaviour still checks the source state it references and the candidate's
+  // own age before it proposes the authorization. Nothing is armed by offering
+  // it: the following Step with StartExternal is what attempts once, and a
+  // candidate no attempt consumed is dropped with the selection it came from.
+  void OfferExternalCandidate(const protocol::JointCommand &frame,
+                              protocol::TimeUs now_us);
+  void DropExternalCandidate();
+
   // The supervision loop could not obtain a usable local policy result inside
   // the configured deadline. It is the same latch as any other upper fault: the
   // generation stops, the candidate is dropped and the machine is asked to
@@ -195,6 +217,20 @@ class BehaviorFsm {
   // would publish a frame the runtime's command gate refuses.
   protocol::Sequence locomotion_first_command_seq() const;
 
+  // The pinned external source and the epoch the runtime granted it, while the
+  // EnterExternal request is pending or the behaviour is External. Both are
+  // empty/zero otherwise. `external_first_command_seq()` is the raw source
+  // sequence of the candidate proof that entered the authorization - the first
+  // sequence Task 4 stages for Sim; Real may adopt a newer raw sample, and the
+  // runtime's own state is the authority on what it actually tracks.
+  // `external_first_frame()` is that same candidate frame, retained so the
+  // application can record the gains the producer declared.
+  bool external_owned() const;
+  protocol::Id external_producer() const;
+  protocol::Sequence external_epoch() const;
+  protocol::Sequence external_first_command_seq() const;
+  const protocol::JointCommand &external_first_frame() const;
+
   // Starts the exit sequence: stop generating, cancel the pending request, ask
   // for Damping and wait for its confirmation for at most
   // supervision.request_deadline_us. The request itself leaves on the next
@@ -212,6 +248,7 @@ class BehaviorFsm {
     Damping,
     ZeroTorque,
     Tracking,
+    External,
     Reset,
     Bench,
   };
@@ -259,10 +296,23 @@ class BehaviorFsm {
   // Proposes the locomotion authorization when the operator asked for it, the
   // behaviour is Ready, the link is fresh and a first frame is still fresh.
   void TryStartLocomotion(protocol::TimeUs now_us, const ClientView &view);
+  // Proposes the one EnterExternal authorization for the offered candidate. It
+  // is Ready-only, one attempt per key, and a refused attempt leaves the Ready
+  // hold untouched.
+  void TryStartExternal(protocol::TimeUs now_us, const ClientView &view,
+                        BehaviorStep *out);
   // Drops the pending first frame, the published target and the sequence of the
   // locomotion source. Every stop, fault and exit calls it: nothing of a
   // withdrawn authorization may be published afterwards.
   void CancelLocomotion();
+  // Drops the local source's offered frames and arming without touching the
+  // confirmed tracking context; used when the external mode supersedes a local
+  // request the operator has not sent yet.
+  void DropLocalLocomotionRequest();
+  // Drops the external candidate, the pending proposal and the pinned owner.
+  // Every stop, fault, unexpected context and fallback calls it; the confirmed
+  // Ready context is cleared by the caller that withdraws it.
+  void CancelExternal();
 
   // Latches `cause` (the first cause wins) and, when the fault owes the machine
   // a stop, asks for Damping unless a stop of ours is already on the wire.
@@ -391,6 +441,26 @@ class BehaviorFsm {
   // The Tracking request on the wire is the locomotion one, so its confirmation
   // enters Locomotion and not Initializing.
   bool pending_locomotion_{false};
+
+  // The external source: the one candidate the application selected at the
+  // operator's press, the ages that make it usable as an authorization proof,
+  // and the identity the runtime confirmed. The candidate is never armed in the
+  // background and never retried: a refused attempt leaves all of it cleared.
+  bool have_external_candidate_{false};
+  protocol::JointCommand external_candidate_{};
+  protocol::TimeUs external_candidate_us_{0};
+  protocol::TimeUs external_candidate_ttl_us_{0};
+  // The EnterExternal request on the wire is the external one, so its
+  // confirmation enters External and not Initializing.
+  bool pending_external_{false};
+  protocol::Sequence pending_external_seq_{0};
+  protocol::JointCommand pending_external_frame_{};
+  // The pinned owner and the first proof sequence. They are meaningful while
+  // pending_external_ or state_ == External.
+  protocol::Id external_producer_{};
+  protocol::Sequence external_epoch_{0};
+  protocol::Sequence external_first_seq_{0};
+  protocol::JointCommand external_first_frame_{};
 
   bool exit_requested_{false};
   bool exit_ready_{false};

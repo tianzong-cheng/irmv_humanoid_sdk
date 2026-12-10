@@ -114,7 +114,7 @@ class TerminalGuard {
 
 constexpr std::string_view kUsageLine =
     "usage: application --config PATH [--domain N]"
-    " [--locomotion-source local|external|none]"
+    " [--locomotion-source local|none]"
     " [--viewer-input-fd N]\n"
     "       application --build-manifest";
 
@@ -153,15 +153,12 @@ CommandLine ParseCommandLine(int argc, char **argv) {
       if (value == "local") {
         result.options.locomotion_source =
             irmv::application::LocomotionSource::Local;
-      } else if (value == "external") {
-        result.options.locomotion_source =
-            irmv::application::LocomotionSource::External;
       } else if (value == "none") {
         result.options.locomotion_source =
             irmv::application::LocomotionSource::None;
       } else {
-        result.error = "--locomotion-source must be local or external, got \"" +
-                       value + "\"";
+        result.error =
+            "--locomotion-source must be local or none, got \"" + value + "\"";
         return result;
       }
       continue;

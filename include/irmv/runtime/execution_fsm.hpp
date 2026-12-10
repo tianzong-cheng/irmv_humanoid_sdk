@@ -6,6 +6,8 @@
 
 #include "irmv/configuration/config.hpp"
 #include "irmv/hardware/backend.hpp"
+#include "irmv/protocol/external_source_catalog.hpp"
+#include "irmv/protocol/external_target.hpp"
 #include "irmv/protocol/types.hpp"
 #include "irmv/runtime/command_gate.hpp"
 #include "irmv/runtime/execution_context.hpp"
@@ -91,6 +93,34 @@ class ExecutionFsm {
 
   protocol::TimeUs target_rx_us() const {
     return gate_.last_valid_command_rx_us();
+  }
+
+  // ---- independent external target feed ----------------------------------
+  //
+  // The ordinary runtime caches the decoded raw samples of every observed
+  // producer here, keyed by full identity, and EnterExternal samples the exact
+  // producer the current supervisor names. The Sim runtime has no direct raw
+  // listener: it verifies the candidate carried by the request instead. The
+  // control tick never performs DDS work and never reads a clock, so the caller
+  // offers the transport's decoded samples with their trusted receive stamps.
+  protocol::ExternalOfferResult OfferExternalTarget(
+      const protocol::ExternalTarget &target, protocol::TimeUs received_us);
+
+  // Transport-side pressure that hides part of the candidate set (a rejected
+  // sample, a handoff drop or a key-slot overflow): selection must fail closed.
+  void MarkExternalDiscoveryIncomplete() {
+    external_catalog_.MarkDiscoveryIncomplete();
+  }
+
+  // True while the current Tracking context was authorized by EnterExternal and
+  // therefore consumes the raw feed of one pinned producer.
+  bool external_active() const { return external_active_; }
+
+  // Sequence of the first external frame the runtime adopted for this context,
+  // zero while no external context is active. Task 4 uses it to prove the Sim
+  // phase bridge adopted a fresh frame rather than replaying an older one.
+  protocol::Sequence external_first_command_seq() const {
+    return external_first_command_seq_;
   }
 
   // ---- heartbeat chain (supervision lease) -------------------------------
@@ -208,6 +238,35 @@ class ExecutionFsm {
 
   void ProcessCommands(TickScope &scope, const TickInput &input);
 
+  // Feeds the pinned producer's newest raw frame through the ordinary command
+  // gate while a direct (non-Sim) external context is active. Duplicates and
+  // out-of-order frames never refresh a deadline.
+  void ProcessExternalContinuation(TickScope &scope);
+
+  // True when this runtime consumes the external feed directly rather than the
+  // staged request/command lane. The Sim runtime is the only exception: its
+  // samples reach the runtime through the protected execution lane.
+  bool ExternalFromCatalog() const { return !config_.simulation.has_value(); }
+
+  // Maps one raw external target into the ordinary command envelope of the
+  // current session and epoch. Returns false for a wrong instance/layout/count
+  // so the caller answers Malformed instead of touching the gate.
+  bool BuildExternalCommand(const protocol::ExternalTarget &target,
+                            protocol::Sequence epoch,
+                            protocol::JointCommand *command) const;
+
+  // Per-source adopted-sequence watermark. It survives Stop for as long as the
+  // source stays inside the freshness window: a cached frame that was already
+  // adopted cannot authorize a new epoch, while a genuinely newer frame can.
+  bool ExternalSequenceAdoptable(const protocol::Id &producer_id,
+                                 protocol::Sequence sequence,
+                                 protocol::TimeUs now_us) const;
+  void RecordExternalSequence(const protocol::Id &producer_id,
+                              protocol::Sequence sequence,
+                              protocol::TimeUs now_us);
+
+  void ClearExternalOwnership();
+
   // Stop requests (Damping, ZeroTorque, Reset, EnterBench) first, then normal
   // requests (AcquireSession, Tracking), each in receive order.
   void ProcessRequests(TickScope &scope, const TickInput &input);
@@ -235,6 +294,13 @@ class ExecutionFsm {
                    const Received<protocol::ExecutionRequest> &packet);
   void HandleTracking(TickScope &scope,
                       const Received<protocol::ExecutionRequest> &packet);
+
+  // The external authorization: every entry guard runs before the existing
+  // Tracking context, producer and epoch change. The ordinary runtime samples
+  // the newest fresh raw frame of the named producer; the Sim runtime verifies
+  // the request's nested candidate instead.
+  void HandleEnterExternal(TickScope &scope,
+                           const Received<protocol::ExecutionRequest> &packet);
 
   // The permanent Real-only latch: accepted only from ZeroTorque, after motion
   // authority is revoked and before the backend's physical disables. Every
@@ -478,6 +544,26 @@ class ExecutionFsm {
   protocol::Id producer_id_{};
   protocol::Sequence epoch_{0};
   protocol::Sequence last_applied_command_seq_{0};
+
+  // The raw feed cache of the ordinary runtime. Its freshness window is the
+  // command timeout: a target and its source stamp older than that are not a
+  // live continuation. The Sim runtime never offers a sample here.
+  protocol::ExternalSourceCatalog external_catalog_;
+
+  // One adopted-sequence watermark per cached source identity. It is not
+  // cleared by Stop/Revoke: only the freshness window expires it, so a cached
+  // frame cannot authorize a new epoch while its producer is still live.
+  struct ExternalWatermark {
+    protocol::Id producer_id{};
+    protocol::Sequence sequence{0};
+    protocol::TimeUs adopted_us{0};
+    bool valid{false};
+  };
+  std::array<ExternalWatermark, protocol::kExternalSourceCapacity>
+      external_watermarks_{};
+
+  bool external_active_{false};
+  protocol::Sequence external_first_command_seq_{0};
 
   protocol::Sequence fault_counter_{0};
   protocol::Sequence fault_id_{0};

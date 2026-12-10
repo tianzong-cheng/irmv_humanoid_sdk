@@ -170,9 +170,11 @@ ExecutionRequest MakeRequest(Operation operation, Sequence request_id) {
   request.producer_id = MakeId(0x33);
   request.fault_id = 0;
   request.operation = operation;
-  // Tracking is the only operation that consumes the nested frame, so it is the
-  // only one that builds it: the others travel with the command left empty.
-  if (operation == Operation::Tracking) {
+  // Tracking and EnterExternal carry the candidate frame. The ordinary runtime
+  // ignores it for EnterExternal, but the Sim runtime adopts it, so the wire
+  // envelope is the same for both.
+  if (operation == Operation::Tracking ||
+      operation == Operation::EnterExternal) {
     request.first_command = MakeCommand();
   }
   return request;
@@ -472,7 +474,8 @@ bool RoundTripSamples() {
   // Every enum value of every frozen message survives both directions.
   const Operation operations[] = {
       Operation::AcquireSession, Operation::Damping, Operation::ZeroTorque,
-      Operation::Tracking,       Operation::Reset,   Operation::EnterBench};
+      Operation::Tracking,       Operation::Reset,   Operation::EnterBench,
+      Operation::EnterExternal};
   for (const Operation operation : operations) {
     const ExecutionRequest expected = MakeRequest(operation, kAcquireRequestId);
     wire::ExecutionRequest wire;
@@ -489,8 +492,9 @@ bool RoundTripSamples() {
   // command left at its default: nothing in the runtime reads it for them, and
   // an empty frame has to survive both directions unchanged.
   const Operation unused_frame_operations[] = {
-      Operation::AcquireSession, Operation::Damping, Operation::ZeroTorque,
-      Operation::Reset, Operation::EnterBench};
+      Operation::AcquireSession, Operation::Damping,
+      Operation::ZeroTorque,     Operation::Reset,
+      Operation::EnterBench,     Operation::EnterExternal};
   for (const Operation operation : unused_frame_operations) {
     ExecutionRequest expected = MakeRequest(operation, kAcquireRequestId);
     expected.first_command = JointCommand{};
@@ -759,6 +763,8 @@ bool RejectInvalidSamples() {
     }
   }
   // Tracking consumes the nested frame, so an empty one is rejected there.
+  // EnterExternal's candidate is optional on the wire and is covered by the
+  // empty-frame round trip above; the runtime decides whether it may be used.
   {
     wire::ExecutionRequest wire_request;
     codec::ToWire(MakeRequest(Operation::Tracking, kAcquireRequestId),

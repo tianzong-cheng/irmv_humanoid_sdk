@@ -33,6 +33,7 @@ protocol::RejectReason ExecutionFsm::ZeroTorqueAllows(
       // Idempotent stop: the watermark still advances.
       return protocol::RejectReason::None;
     case protocol::Operation::Tracking:
+    case protocol::Operation::EnterExternal:
       // Motion authorization must be requested from Damping.
       return protocol::RejectReason::InvalidTransition;
     case protocol::Operation::Reset:
