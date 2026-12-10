@@ -34,10 +34,16 @@ def display_rate(ratio, age_us):
     """Return the overlay text and RGB for one measured completed-step ratio."""
     # A paused source stops sending completions; its last ratio is stale and
     # must read as unknown rather than as a slow run.
-    if ratio is None or age_us is None or age_us < 0 or age_us > RATE_STALE_US:
+    if ratio is None or age_us is None or age_us < 0 or age_us >= RATE_STALE_US:
         return RATE_UNKNOWN, RATE_COLOR_NORMAL
     color = RATE_COLOR_SLOW if ratio < RATE_SLOW else RATE_COLOR_NORMAL
     return f"{ratio:.2f}x", color
+
+
+def rate_suffix(ratio, host_us, now_us):
+    """Return the suffix even before the first completed pose has a stamp."""
+    age_us = None if host_us is None else now_us - host_us
+    return display_rate(ratio, age_us)
 
 
 # MuJoCo's overlay helper uses these constants internally. Padding the first
@@ -318,12 +324,10 @@ class ViewerWindow:
         if self.no_shadow:
             self.scene.flags[mujoco.mjtRndFlag.mjRND_SHADOW] = 0
         viewport = mujoco.MjrRect(0, 0, width, height)
-        rate = None
-        overlay = self.text[0]
-        if self.rate_host_us is not None:
-            age_us = time.monotonic_ns() // 1000 - self.rate_host_us
-            rate = display_rate(self.rate, age_us)
-            overlay = _padded_overlay_text(self.context, overlay, rate[0])
+        # The first frame has no pose stamp yet; it still shows the explicit
+        # no-advance placeholder instead of omitting the suffix.
+        rate = rate_suffix(self.rate, self.rate_host_us, time.monotonic_ns() // 1000)
+        overlay = _padded_overlay_text(self.context, self.text[0], rate[0])
         mujoco.mjr_render(viewport, self.scene, self.context)
         mujoco.mjr_overlay(
             mujoco.mjtFontScale.mjFONTSCALE_150,
@@ -333,25 +337,24 @@ class ViewerWindow:
             self.text[1],
             self.context,
         )
-        if rate is not None:
-            line = self.text[0].partition("\n")[0]
-            x, y = rate_label_position(self.context, viewport, line)
-            rect = mujoco.MjrRect(
-                x, y, _text_width(self.context, rate[0]), self.context.charHeight
-            )
-            mujoco.mjr_label(
-                rect,
-                mujoco.mjtFontScale.mjFONTSCALE_150,
-                rate[0],
-                0,
-                0,
-                0,
-                0,
-                rate[1][0],
-                rate[1][1],
-                rate[1][2],
-                self.context,
-            )
+        line = self.text[0].partition("\n")[0]
+        x, y = rate_label_position(self.context, viewport, line)
+        rect = mujoco.MjrRect(
+            x, y, _text_width(self.context, rate[0]), self.context.charHeight
+        )
+        mujoco.mjr_label(
+            rect,
+            mujoco.mjtFontScale.mjFONTSCALE_150,
+            rate[0],
+            0,
+            0,
+            0,
+            0,
+            rate[1][0],
+            rate[1][1],
+            rate[1][2],
+            self.context,
+        )
 
     def close(self):
         if self.context is not None:

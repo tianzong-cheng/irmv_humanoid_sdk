@@ -62,7 +62,7 @@ class CompletedRate:
         ):
             return
         self.last_step = physics_step
-        if self.samples and host_us - self.samples[-1][0] > self.window_us:
+        if self.samples and host_us - self.samples[-1][0] >= self.window_us:
             # A pause is not a slow run: start the window over instead of
             # charging the idle gap to the first resumed steps.
             self.samples.clear()

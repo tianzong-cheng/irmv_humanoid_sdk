@@ -19,6 +19,7 @@ from simulation.glfw_viewer import (
     RATE_UNKNOWN,
     ViewerInput,
     display_rate,
+    rate_suffix,
 )
 from simulation.viewer import (
     APPLICATION_MODES,
@@ -435,6 +436,19 @@ class CompletedRateTest(unittest.TestCase):
         rate.observe(2998, 9_000_000)
         self.assertEqual(rate.ratio(), measured)
 
+    def test_completion_gap_of_exactly_one_window_restarts(self):
+        rate = CompletedRate(1000)
+        for step in range(3001):
+            rate.observe(step, step * 1000)
+        self.assertAlmostEqual(rate.ratio(), 1.0, places=3)
+        resumed = 3000 * 1000 + 2_000_000
+        rate.observe(3001, resumed)
+        # Exactly one window of no completions is a pause, not a 0.0005x run.
+        self.assertIsNone(rate.ratio())
+        for step in range(3002, 5002):
+            rate.observe(step, resumed + (step - 3001) * 1000)
+        self.assertAlmostEqual(rate.ratio(), 1.0, places=3)
+
     def test_pause_gap_restarts_the_window_instead_of_reporting_slow(self):
         rate = CompletedRate(1000)
         for step in range(3000):
@@ -461,6 +475,22 @@ class CompletedRateTest(unittest.TestCase):
         self.assertEqual(display_rate(1.0, 0), ("1.00x", RATE_COLOR_NORMAL))
         self.assertEqual(display_rate(0.70, 0), ("0.70x", RATE_COLOR_SLOW))
 
+    def test_stale_cutoff_is_inclusive_even_for_a_slow_ratio(self):
+        self.assertEqual(
+            display_rate(0.70, RATE_STALE_US), (RATE_UNKNOWN, RATE_COLOR_NORMAL)
+        )
+        self.assertEqual(
+            display_rate(0.70, RATE_STALE_US - 1), ("0.70x", RATE_COLOR_SLOW)
+        )
+
+    def test_unstamped_first_frame_still_has_a_placeholder(self):
+        self.assertEqual(rate_suffix(None, None, 0), (RATE_UNKNOWN, RATE_COLOR_NORMAL))
+        self.assertEqual(rate_suffix(1.0, None, 0), (RATE_UNKNOWN, RATE_COLOR_NORMAL))
+        self.assertEqual(
+            rate_suffix(0.70, 1_000, 1_000 + RATE_STALE_US),
+            (RATE_UNKNOWN, RATE_COLOR_NORMAL),
+        )
+
     def test_insufficient_or_stale_measurement_shows_placeholder(self):
         rate = CompletedRate(1000)
         for step in range(1000):
@@ -473,7 +503,9 @@ class CompletedRateTest(unittest.TestCase):
             display_rate(0.70, RATE_STALE_US + 1),
             (RATE_UNKNOWN, RATE_COLOR_NORMAL),
         )
-        self.assertEqual(display_rate(0.70, RATE_STALE_US), ("0.70x", RATE_COLOR_SLOW))
+        self.assertEqual(
+            display_rate(0.70, RATE_STALE_US - 1), ("0.70x", RATE_COLOR_SLOW)
+        )
 
     def test_published_sample_binds_completion_stamp_and_rate(self):
         publisher = ViewerPublisher({}, "run", "asset", 1000)
