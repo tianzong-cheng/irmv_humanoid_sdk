@@ -1,0 +1,36 @@
+// The independent external target feed: an unarmed target stream a producer
+// publishes continuously, separately from the execution channel. It is not a
+// lifecycle message of the application/producer handshake and it does not
+// reuse the authorized `joint_command` topic: a sample here is a suggestion,
+// never permission to drive.
+//
+// The key is the full source identity - the runtime instance the producer
+// observed and the producer's process instance - so every source has its own
+// KEEP_LAST 1 instance. A later target of one producer therefore cannot
+// overwrite the newest target of another.
+//
+// `stamp_us` is the producer's host-monotonic send time. It travels with the
+// payload as provenance; the SDK transport additionally stamps its own local
+// receive time when it reads the sample, and freshness is judged on both.
+#include "execution.idl"
+
+module irmv {
+  module protocol {
+    module wire {
+      const unsigned long EXTERNAL_TARGET_PROTOCOL_VERSION = 1;
+
+      @final
+      @topic
+      struct ExternalTarget {
+        unsigned long protocol_version;
+        @key Id runtime_id;
+        @key Id producer_id;
+        unsigned long long _sequence;
+        unsigned long long source_state_seq;
+        unsigned long long stamp_us;
+        Text64 layout_id;
+        JointVector joints;
+      };
+    };
+  };
+};

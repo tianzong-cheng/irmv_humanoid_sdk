@@ -92,6 +92,22 @@ target_link_libraries(protocol_test PRIVATE irmv_protocol)
 add_test(NAME protocol_test COMMAND protocol_test)
 set_tests_properties(protocol_test PROPERTIES LABELS core)
 
+# The bounded external source catalog is protocol-layer logic: it reads no
+# clock, allocates nothing and depends on neither DDS nor the application, so
+# its cases run in the core suite.
+add_executable(external_source_catalog_test
+               tests/unit/external_source_catalog_test.cpp)
+target_compile_features(external_source_catalog_test PRIVATE cxx_std_17)
+target_include_directories(
+  external_source_catalog_test
+  PRIVATE
+    "${PROJECT_SOURCE_DIR}/include"
+    "${PROJECT_SOURCE_DIR}/tests"
+)
+target_link_libraries(external_source_catalog_test PRIVATE irmv_protocol)
+add_test(NAME external_source_catalog_test COMMAND external_source_catalog_test)
+set_tests_properties(external_source_catalog_test PROPERTIES LABELS core)
+
 add_library(irmv_parallel_joint_kinematics src/kinematics/parallel_joint.cpp)
 target_compile_features(irmv_parallel_joint_kinematics PUBLIC cxx_std_17)
 target_include_directories(
@@ -1150,12 +1166,22 @@ idlcxx_generate(
   INCLUDES "${PROJECT_SOURCE_DIR}/protocol"
   WARNINGS no-implicit-extensibility
 )
+# The independent external target feed. It shares only the execution type
+# definitions (Id, Text64, JointVector); it is not one of the execution topics
+# and not a lifecycle message of the producer handshake.
+idlcxx_generate(
+  TARGET external_target_idl
+  FILES "${PROJECT_SOURCE_DIR}/protocol/external_target.idl"
+  INCLUDES "${PROJECT_SOURCE_DIR}/protocol"
+  WARNINGS no-implicit-extensibility
+)
 
 add_library(
   irmv_transport
   src/transport/client_transport.cpp
   src/transport/codec.cpp
   src/transport/dds_transport.cpp
+  src/transport/external_target_transport.cpp
   src/transport/producer_codec.cpp
   src/transport/producer_transport.cpp
 )
@@ -1173,6 +1199,7 @@ target_link_libraries(
     irmv_configuration
     CycloneDDS-CXX::ddscxx
     execution_idl
+    external_target_idl
     producer_idl
   PRIVATE Threads::Threads
 )
@@ -1205,6 +1232,26 @@ target_link_libraries(producer_codec_test PRIVATE irmv_transport)
 add_test(NAME producer_codec_test COMMAND producer_codec_test)
 set_tests_properties(
   producer_codec_test
+  PROPERTIES
+    LABELS integration
+    TIMEOUT 60
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+)
+
+add_executable(external_target_dds_test
+               tests/integration/external_target_dds_test.cpp)
+target_compile_features(external_target_dds_test PRIVATE cxx_std_17)
+target_include_directories(
+  external_target_dds_test
+  PRIVATE
+    "${PROJECT_SOURCE_DIR}/include"
+    "${PROJECT_SOURCE_DIR}/tests"
+)
+target_link_libraries(external_target_dds_test PRIVATE irmv_transport)
+
+add_test(NAME external_target_dds_test COMMAND external_target_dds_test)
+set_tests_properties(
+  external_target_dds_test
   PROPERTIES
     LABELS integration
     TIMEOUT 60
