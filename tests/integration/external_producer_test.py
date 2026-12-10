@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""The external producer acceptance: the real application, the real runtime and
-the real example producer, over real DDS, driven through a terminal.
+"""The external target acceptance: the real application, the real runtime and
+the real example producer process, over real DDS, driven through a terminal.
 
     external_producer_test.py <application> <robot_runtime> <external_producer> <source-root>
 
-What this proves that no unit test can: a producer process which is not this
-application registers, is selected, prepares a first frame, is authorized after
-the runtime applied the context the application asked for, and then publishes
-the target stream itself - under the producer identity and the epoch the runtime
-granted, with the sequence continuing from the first frame the application's
-Tracking request carried. It also proves the other half of the interface: the
-application publishes no frame of that context at all, and a stop ends the
-context on both sides.
+What this proves that no unit test can: the independent feed, in its process
+form. There is no handshake: a producer process is useful only while it
+publishes a healthy, current, layout-correct ExternalTarget, and the operator's
+`g` selects exactly the one eligible source observed at that press. The test
+covers the refusal with no source, the refusal with two eligible sources, a
+source joining after the selection (it cannot appear in the adopted epoch), the
+loss of the pinned publisher (the runtime falls back to Damping while the other
+source keeps publishing and can never take over), and an explicit reinitialize
+plus `g` that hands a new epoch to that other source with a fresh sequence
+lineage.
 
 The deployment is the shipped Fake configuration, so no model, no simulator and
 no training environment is involved. Nothing here is a machine limit.
@@ -37,8 +39,7 @@ DOMAIN = 153
 KEYS = {
     "damping": b"d",
     "initialize": b"i",
-    "start_locomotion": b"l",
-    "forward": b"w",
+    "start_external": b"g",
     "exit": b"x",
 }
 
@@ -53,8 +54,24 @@ def wait_for(path: Path, pattern: str, timeout_s: float) -> str:
             text = path.read_text(encoding="utf-8", errors="replace")
             if re.search(pattern, text):
                 return text
-        time.sleep(0.1)
+        time.sleep(0.05)
     return text
+
+
+def read_json_lines(path: Path) -> list:
+    """One list of the parseable JSON records of a file, empty if it is absent."""
+
+    if not path.exists():
+        return []
+    records = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            records.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return records
 
 
 def targets_of_epoch(trace_path: Path, epoch: int) -> list:
@@ -62,12 +79,8 @@ def targets_of_epoch(trace_path: Path, epoch: int) -> list:
 
     targets = []
     last = None
-    for line in trace_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        if not line.strip():
-            continue
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError:
+    for record in read_json_lines(trace_path):
+        if record.get("kind") != "tick":
             continue
         target = record.get("target")
         if not record.get("target_present") or not isinstance(target, dict):
@@ -132,12 +145,12 @@ def run(application, runtime, producer_binary, source_root, work, failures, fail
     application_log = work / "application.log"
     runtime_out = runtime_log.open("w", encoding="utf-8")
     application_out = application_log.open("w", encoding="utf-8")
+    trace_path = work / "trace_run1.jsonl"
 
-    # The recorder on, in this run's own directory: the external lifecycle is
-    # also what the session sidecar has to describe - one line per authorized
-    # context, carrying the producer process the runtime gated and the gains its
-    # frames declared, joined to the runtime's own session record by the
-    # identity they share.
+    # The recorder on, in this run's own directory: the external context is what
+    # the session sidecar has to describe - the producer process the runtime
+    # pinned, the gains its frames declared, and no invented model - joined to
+    # the runtime's own trace by the identity they share.
     runs_directory = work / "runs"
     runs_directory.mkdir(parents=True, exist_ok=True)
     document = json.loads((source_root / "config" / "fake" / "run.json").read_text())
@@ -152,7 +165,25 @@ def run(application, runtime, producer_binary, source_root, work, failures, fail
         source_root / "config" / "fake" / "run.json", config_path, document
     )
 
+    # The producer owns its identity and validates its own command line before
+    # any DDS entity exists. A process-ID override is not an alias to keep: it
+    # would let two producers carry the same key.
+    for arguments in (
+        ["--producer-id", "00" * 16],
+        ["--rate", "0"],
+    ):
+        result = subprocess.run(
+            [producer_binary, "--config", str(config_path), *arguments],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            cwd=work,
+        )
+        if result.returncode != 2:
+            fail(f"the producer accepted {arguments}: exit {result.returncode}")
+
     application_process = None
+    producers: list = []
     runtime_process = subprocess.Popen(
         [
             runtime,
@@ -163,7 +194,7 @@ def run(application, runtime, producer_binary, source_root, work, failures, fail
             "--fake-scenario",
             str(source_root / "tests" / "support" / "fake_static.json"),
             "--output-trace",
-            str(work / "trace_run1.jsonl"),
+            str(trace_path),
         ],
         stdout=runtime_out,
         stderr=subprocess.STDOUT,
@@ -175,8 +206,9 @@ def run(application, runtime, producer_binary, source_root, work, failures, fail
             fail(f"the runtime never reached ZeroTorque: {text[-800:]}")
             return 1
 
-        # The application runs the external source: it opens the producer
-        # endpoints of that interface and no model at all.
+        # The application runs no local policy: the Fake deployment carries no
+        # model. The feed is read by every run, and `g` is the only thing that
+        # can propose a producer.
         application_process = subprocess.Popen(
             [
                 application,
@@ -184,8 +216,6 @@ def run(application, runtime, producer_binary, source_root, work, failures, fail
                 str(config_path),
                 "--domain",
                 str(DOMAIN),
-                "--locomotion-source",
-                "external",
             ],
             stdin=subprocess.PIPE,
             stdout=application_out,
@@ -196,6 +226,9 @@ def run(application, runtime, producer_binary, source_root, work, failures, fail
         def app_text() -> str:
             return application_log.read_text(encoding="utf-8", errors="replace")
 
+        def count(pattern: str) -> int:
+            return len(re.findall(pattern, app_text()))
+
         def expect(note: str, pattern: str, timeout_s: float = 25) -> str:
             text = app_text()
             if not re.search(pattern, text):
@@ -204,28 +237,32 @@ def run(application, runtime, producer_binary, source_root, work, failures, fail
                 fail(f"{note}: {pattern!r} never appeared; tail: {text[-900:]}")
             return text
 
+        def wait_more(note: str, pattern: str, before: int, timeout_s: float) -> str:
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
+                text = app_text()
+                if len(re.findall(pattern, text)) > before:
+                    return text
+                time.sleep(0.05)
+            fail(f"{note}: no new {pattern!r} within {timeout_s:.0f} s")
+            return app_text()
+
         def key(name: str) -> None:
             assert application_process is not None
             assert application_process.stdin is not None
             application_process.stdin.write(KEYS[name])
             application_process.stdin.flush()
 
-        expect("the external source startup", r"policy=none source=external")
-        expect("the handover", r"behavior=Standby runtime=ZeroTorque ")
+        def last_status() -> str:
+            lines = re.findall(r"\[application\] behavior=.*", app_text())
+            return lines[-1] if lines else ""
 
-        # The behaviour has to be Ready before the loop prepares anything:
-        # a preparation is only useful once a locomotion authorization can
-        # be asked for.
-        key("damping")
-        expect("the damping stop", r"behavior=Damping runtime=Damping ")
-        key("initialize")
-        expect("the initialization", r"behavior=Ready runtime=Tracking ")
+        def producer_text(item) -> str:
+            return item[2].read_text(encoding="utf-8", errors="replace")
 
-        # The producer processes of this run, each with its own log: the happy
-        # path uses one, and the phases after it start more (a restart, a
-        # replacement, a recovery). Every one of them is killed and closed by
-        # the cleanup below, whatever the run did.
-        producers: list = []
+        def target_count(item) -> int:
+            return len(re.findall(r"producer=target seq=\d+", producer_text(item)))
+
         producer_index = 0
 
         def start_producer():
@@ -247,380 +284,372 @@ def run(application, runtime, producer_binary, source_root, work, failures, fail
                 stderr=subprocess.STDOUT,
                 cwd=work,
             )
-            producers.append((process, log_out, log))
-            return process, log
+            item = (process, log_out, log)
+            producers.append(item)
+            text = wait_for(log, r"producer=started id=([0-9a-f]{32})", 15)
+            matched = re.search(r"producer=started id=([0-9a-f]{32})", text)
+            if matched is None:
+                fail(f"a producer never started; tail: {text[-600:]}")
+                return item, None
+            text = wait_for(log, r"producer=target seq=\d+ source_state_seq=\d+", 15)
+            if not re.search(r"producer=target seq=\d+ source_state_seq=\d+", text):
+                fail(f"a producer never published a target; tail: {text[-800:]}")
+            return item, matched.group(1)
 
-        # The producer process: it announces itself, is selected, prepares
-        # from the request it is given, and publishes nothing yet.
-        producer_process, producer_log = start_producer()
+        def stop_producer(item, sig: int) -> None:
+            process = item[0]
+            if process.poll() is None:
+                process.send_signal(sig)
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=10)
 
-        selected = wait_for(application_log, r"producer=selected id=([0-9a-f]{32})", 20)
-        matched = re.search(r"producer=selected id=([0-9a-f]{32})", selected)
-        if matched is None:
-            fail(f"the producer was never selected; tail: {selected[-800:]}")
-            return 1
-        producer_id = matched.group(1)
-
-        if re.search(
-            r"producer=publishing",
-            producer_log.read_text(encoding="utf-8", errors="replace"),
-        ):
-            fail("the producer published a frame before any authorization")
-
-        prepared = wait_for(application_log, r"producer=prepared prepare_id=\d+", 20)
-        if "producer=prepared" not in prepared:
-            fail(f"no first frame was prepared; tail: {prepared[-800:]}")
-        if re.search(r"producer=failed", prepared):
-            fail("the preparation failed")
-
-        # The operator asks for the locomotion behaviour: the application
-        # proposes the prepared frame as the first frame of the Tracking
-        # request, under the producer identity the runtime will gate.
-        requests_before = len(re.findall(r"producer=authorized", app_text()))
-        key("start_locomotion")
-        authorized = expect(
-            "the locomotion authorization",
-            r"behavior=Locomotion runtime=Tracking",
-            30,
-        )
-        epoch_match = re.search(
-            r"producer=authorized epoch=(\d+) first_seq=(\d+)", authorized
-        )
-        if epoch_match is None:
-            fail(f"the producer was never authorized; tail: {authorized[-900:]}")
-            return 1
-        if len(re.findall(r"producer=authorized", authorized)) != requests_before + 1:
-            fail("the producer was authorized more than once for one request")
-        epoch = int(epoch_match.group(1))
-        first_seq = int(epoch_match.group(2))
-
-        # Hold the intent, so the producer's own stream is what keeps the
-        # runtime tracking: a frame that stopped arriving would be the
-        # runtime's CommandTimeout, not an upper fault.
-        key("forward")
-        time.sleep(2.0)
-        held = app_text()
-        if "cause=LocalPolicyFailed" in held:
-            fail("the local policy latched a fault in the external source")
-        if "behavior=Locomotion runtime=Fault" in held:
-            fail("the upper layer faulted while holding Locomotion")
-        if "stop=CommandTimeout" in held or "stop=SourceStateTimeout" in held:
-            fail("the runtime stopped the target while the producer was publishing")
-
-        producer_text = producer_log.read_text(encoding="utf-8", errors="replace")
-        if not re.search(r"producer=publishing seq=\d+", producer_text):
-            fail(f"the producer never published; tail: {producer_text[-900:]}")
-        publishing_lines = re.findall(r"producer=publishing seq=(\d+)", producer_text)
-        publishing_seqs = [int(value) for value in publishing_lines]
-        if publishing_seqs and publishing_seqs[0] <= first_seq:
-            fail(
-                "the first published frame did not continue the first frame the "
-                f"request carried: seq={publishing_seqs[0]} first_seq={first_seq}"
-            )
-
-        # The runtime's own trace is where the third party's frames are
-        # visible: every adopted target of the authorized epoch has to carry
-        # the granted producer, the granted epoch and a strictly increasing
-        # sequence, and the last frame of the application's request has to be
-        # the first one of them.
-        trace_path = work / "trace_run1.jsonl"
-        targets = []
-        target_q_values = set()
-        last_identity = None
-        for line in trace_path.read_text(
-            encoding="utf-8", errors="replace"
-        ).splitlines():
-            if not line.strip():
-                continue
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            target = record.get("target")
-            if not record.get("target_present") or not isinstance(target, dict):
-                continue
-            if int(target.get("epoch", 0)) != epoch:
-                continue
-            # A target stays the current one over every tick until the next frame
-            # arrives: only the transitions are the adopted stream.
-            identity = (target.get("epoch"), target.get("command_seq"))
-            if identity == last_identity:
-                continue
-            last_identity = identity
-            targets.append(target)
-            values = record.get("target_q")
-            if isinstance(values, list) and values:
-                target_q_values.add(round(float(values[0]), 9))
-
-        if len(targets) < 20:
-            fail(
-                "the runtime's trace holds only "
-                f"{len(targets)} targets of epoch {epoch}: the producer's "
-                "stream was not adopted"
-            )
-        else:
-            sequences = [int(t["command_seq"]) for t in targets]
-            if sequences[0] != first_seq:
-                fail(
-                    f"the first adopted target is not the request's first frame: "
-                    f"{sequences[0]} != {first_seq}"
-                )
-            if any(
-                later <= earlier for earlier, later in zip(sequences, sequences[1:])
-            ):
-                fail("the adopted target sequence is not strictly increasing")
-            if sequences[-1] <= first_seq:
-                fail("no target of the producer itself was adopted")
-            for target in targets:
-                if target.get("producer_id") != producer_id:
-                    fail(
-                        "an adopted target of the authorized epoch names another "
-                        f"producer: {target.get('producer_id')} != {producer_id}"
-                    )
-                    break
-            # The intent reached the frames: the walking target moves once
-            # the operator commands a forward velocity, which is what makes
-            # the velocity lane a tested path and not a formality.
-            if len(target_q_values) < 2:
-                fail(
-                    "the producer's targets never moved while a forward intent was held"
-                )
-
-        # The stop: the operator leaves the behaviour, the producer is told,
-        # and the ordered exit is confirmed as always.
-        key("damping")
-        expect("the damping stop", r"behavior=Damping runtime=Damping ")
-        stopped = wait_for(producer_log, r"producer=stopped", 10)
-        if "producer=stopped" not in stopped:
-            fail(f"the producer was never told to stop: {stopped[-600:]}")
-
-        # ------------------------------------------------------------------
-        # The lifecycle around the happy path: a producer that restarts, a
-        # second producer that replaces the first, and a producer that dies
-        # while its context is live. Each of them has to leave the application
-        # able to authorize again - a producer is a process, and a process is
-        # something that stops, restarts and is replaced.
-        #
-        # Every wait here is "one more than before": the happy path has already
-        # printed each of these lines once, so waiting for a pattern to *exist*
-        # would pass on the first producer's line.
-        # ------------------------------------------------------------------
-        def count_app(pattern: str) -> int:
-            return len(re.findall(pattern, app_text()))
-
-        def wait_more(note: str, pattern: str, before: int, timeout_s: float) -> str:
+        def wait_targets(note: str, epoch: int, minimum: int, timeout_s: float) -> list:
             deadline = time.monotonic() + timeout_s
+            targets: list = []
             while time.monotonic() < deadline:
-                text = app_text()
-                if len(re.findall(pattern, text)) > before:
-                    return text
-                time.sleep(0.05)
-            fail(f"{note}: no new {pattern!r} within {timeout_s:.0f} s")
-            return app_text()
-
-        def wait_stop(note: str) -> None:
-            """The damping key and the transition it must produce, counted."""
-
-            before = count_app(r"behavior=Damping runtime=Damping ")
-            key("damping")
-            wait_more(note, r"behavior=Damping runtime=Damping ", before, 15)
-
-        def back_to_ready(note: str) -> None:
-            before = count_app(r"behavior=Ready runtime=Tracking ")
-            key("initialize")
-            wait_more(
-                f"{note}: the initialization",
-                r"behavior=Ready runtime=Tracking ",
-                before,
-                25,
-            )
-
-        def authorize(note: str) -> int:
-            """The locomotion key, and the epoch it authorized (0 on failure)."""
-
-            states = count_app(r"behavior=Locomotion runtime=Tracking ")
-            notices = count_app(r"producer=authorized ")
-            key("start_locomotion")
-            text = wait_more(
-                f"{note}: the locomotion authorization",
-                r"behavior=Locomotion runtime=Tracking ",
-                states,
-                30,
-            )
-            found = re.findall(r"producer=authorized epoch=(\d+) first_seq=(\d+)", text)
-            if len(found) != notices + 1:
-                fail(
-                    f"{note}: the producer was authorized {len(found) - notices} times"
-                )
-                return 0
-            return int(found[-1][0])
-
-        def selected_before(pattern: str) -> int:
-            return count_app(pattern)
-
-        # A producer that restarts: the process that is gone cannot authorize
-        # anything, and the one that takes its place has to register, be
-        # prepared and be authorized again.
-        selected = selected_before(r"producer=selected id=")
-        producer_process.send_signal(signal.SIGTERM)
-        producer_process.wait(timeout=10)
-        back_to_ready("the restart")
-        producer_process, producer_log = start_producer()
-        text = wait_more(
-            "the restarted producer", r"producer=selected id=", selected, 25
-        )
-        selected_ids = re.findall(r"producer=selected id=([0-9a-f]{32})", text)
-        if selected_ids[-1] == producer_id:
-            fail("the restarted producer was selected under the old identity")
-        prepared = selected_before(r"producer=prepared ")
-        wait_more("the restarted preparation", r"producer=prepared ", prepared, 25)
-        restart_epoch = authorize("the restart")
-        if restart_epoch != 0 and restart_epoch <= epoch:
+                targets = targets_of_epoch(trace_path, epoch)
+                if len(targets) >= minimum:
+                    return targets
+                time.sleep(0.1)
             fail(
-                f"the restart authorized an older epoch than the first context: "
-                f"{restart_epoch} <= {epoch}"
+                f"{note}: the runtime trace holds {len(targets)} adopted targets "
+                f"of epoch {epoch}, not {minimum}"
             )
-        wait_stop("the stop of the restart")
+            return targets
 
-        # Two producers at once: the second replaces the first, the first is
-        # told to stop, and the context the application authorizes belongs to
-        # the process that is actually selected.
-        back_to_ready("the replacement")
-        selected = selected_before(r"producer=selected id=")
-        replacing_process, _ = start_producer()
-        text = wait_more(
-            "the replacing producer", r"producer=selected id=", selected, 25
+        expect("the external feed", r"\[application\] external_feed=ready")
+        expect("the sourceless policy", r"\[application\] policy=none source=none")
+        expect("the handover", r"behavior=Standby runtime=ZeroTorque ")
+        damping_count = count(r"behavior=Damping runtime=Damping ")
+        key("damping")
+        wait_more(
+            "the damping stop", r"behavior=Damping runtime=Damping ", damping_count, 15
         )
-        replacing_ids = re.findall(r"producer=selected id=([0-9a-f]{32})", text)
-        if replacing_ids[-1] in (producer_id, selected_ids[-1]):
-            fail(
-                f"the replacing producer was selected under an identity already used: {replacing_ids[-3:]}"
-            )
-        prepared = selected_before(r"producer=prepared ")
-        wait_more("the replacing preparation", r"producer=prepared ", prepared, 25)
-        replacement_epoch = authorize("the replacement")
-        if replacement_epoch != 0 and replacement_epoch <= restart_epoch:
-            fail(
-                "the replacement authorized an older epoch than the restart: "
-                f"{replacement_epoch} <= {restart_epoch}"
-            )
-        # The context the application authorized belongs to the process that is
-        # actually selected. A replaced producer that is no longer authorized
-        # has nothing to hear in a stop notice, so the runtime's own trace - the
-        # producer of every adopted frame - is what this checks.
-        replacement_targets = targets_of_epoch(
-            work / "trace_run1.jsonl", replacement_epoch
+        ready_count = count(r"behavior=Ready runtime=Tracking ")
+        key("initialize")
+        wait_more(
+            "the initialization", r"behavior=Ready runtime=Tracking ", ready_count, 25
         )
-        if not replacement_targets:
-            fail("the replacement authorized a context the runtime never adopted")
+
+        # 1. No producer at all: one press is one attempted selection. It is
+        # refused, the Ready hold is untouched, and nothing was armed to retry.
+        if count(r"external=refused") != 0:
+            fail("an external attempt was refused before any key was pressed")
+        key("start_external")
+        wait_more("the empty selection", r"external=refused", 0, 5)
+        time.sleep(0.3)
+        if count(r"external=refused") != 1:
+            fail("the empty selection was not refused exactly once")
+        if count(r"external=(pending|owned)") != 0:
+            fail("a selection with no producer became a request")
+        if not re.search(
+            r"behavior=Ready runtime=Tracking .* external=-", last_status()
+        ):
+            fail(f"the empty selection left Ready: {last_status()}")
+        if "behavior=Fault" in app_text():
+            fail("the empty selection latched a fault")
+
+        # 1b. One producer starts after the application (a late join). The
+        # next press selects exactly it, and the runtime trace proves the
+        # adoption. The stopping key then withdraws it before the next phase.
+        producer_late, id_late = start_producer()
+        if id_late is None:
+            return 1
+        owned_before = count(r"\[application\] external=owned id=")
+        external_before = count(r"behavior=External runtime=Tracking ")
+        key("start_external")
+        selected = wait_more(
+            "the late join selection",
+            r"\[application\] external=owned id=",
+            owned_before,
+            15,
+        )
+        late_events = re.findall(
+            r"\[application\] external=owned id=([0-9a-f]{32}) "
+            r"epoch=(\d+) adopted_seq=(\d+) candidate_seq=(\d+)",
+            selected,
+        )
+        if len(late_events) != owned_before + 1:
+            fail("the late join was not selected exactly once")
+            return 1
+        if late_events[-1][0] != id_late:
+            fail(f"the late join selection is {late_events[-1][0]}, not {id_late}")
+        late_epoch = int(late_events[-1][1])
+        if int(late_events[-1][2]) < int(late_events[-1][3]):
+            fail("the runtime adopted a sequence before the application candidate")
+        wait_more(
+            "the late join ownership",
+            r"behavior=External runtime=Tracking ",
+            external_before,
+            15,
+        )
+        if not wait_targets("the stream of the late join", late_epoch, 3, 15):
+            fail("the late join was authorized but never adopted")
+        damping_count = count(r"behavior=Damping runtime=Damping ")
+        key("damping")
+        wait_more(
+            "the stop of the late join",
+            r"behavior=Damping runtime=Damping ",
+            damping_count,
+            15,
+        )
+        # The stopped context's process is retired too: the next phase needs
+        # exactly the two sources it starts, not a third still publishing.
+        stop_producer(producer_late, signal.SIGTERM)
+        ready_count = count(r"behavior=Ready runtime=Tracking ")
+        key("initialize")
+        wait_more(
+            "the reinitialization after the late join",
+            r"behavior=Ready runtime=Tracking ",
+            ready_count,
+            25,
+        )
+
+        # 2. Two eligible producers: a selection is ambiguous, so the press is
+        # refused exactly once. It is never a runtime rejection and never a
+        # fault, and the Ready hold keeps publishing.
+        producer_a, id_a = start_producer()
+        producer_b, id_b = start_producer()
+        if id_a is None or id_b is None:
+            return 1
+        if len({id_late, id_a, id_b}) != 3:
+            fail("two producer processes generated the same identity")
+        time.sleep(0.4)
+        requests_before = count(r"external=(pending|owned)")
+        key("start_external")
+        wait_more("the ambiguous selection", r"external=refused", 1, 5)
+        time.sleep(0.3)
+        if count(r"external=refused") != 2:
+            fail("the ambiguous selection was not refused exactly once")
+        if count(r"external=(pending|owned)") != requests_before:
+            fail("an ambiguous selection became a request")
+        if "behavior=Fault" in app_text():
+            fail("the ambiguous selection latched a fault")
+        if not re.search(
+            r"behavior=Ready runtime=Tracking .* external=-", last_status()
+        ):
+            fail(f"the ambiguous selection left Ready: {last_status()}")
+
+        # One source remains after B is stopped, so the next press has exactly
+        # one eligible candidate. A is selected; its identity and the epoch the
+        # runtime granted are both observable.
+        stop_producer(producer_b, signal.SIGTERM)
+        time.sleep(0.6)
+        before = target_count(producer_a)
+        time.sleep(0.3)
+        if target_count(producer_a) <= before:
+            fail("the surviving producer stopped publishing before selection")
+
+        owned_before = count(r"\[application\] external=owned id=")
+        external_before = count(r"behavior=External runtime=Tracking ")
+        key("start_external")
+        selected = wait_more(
+            "the selection of A",
+            r"\[application\] external=owned id=",
+            owned_before,
+            15,
+        )
+        events = re.findall(
+            r"\[application\] external=owned id=([0-9a-f]{32}) "
+            r"epoch=(\d+) adopted_seq=(\d+) candidate_seq=(\d+)",
+            selected,
+        )
+        if len(events) != owned_before + 1:
+            fail("the selection of A was not reported exactly once")
+            return 1
+        owner_a, epoch_a, adopted_a, candidate_a = events[-1]
+        epoch_a = int(epoch_a)
+        adopted_a = int(adopted_a)
+        candidate_a = int(candidate_a)
+        if adopted_a < candidate_a:
+            fail("the runtime adopted a sequence before the application candidate")
+        if owner_a != id_a:
+            fail(f"the selected producer is {owner_a}, not {id_a}")
+        wait_more(
+            "the external ownership",
+            r"behavior=External runtime=Tracking ",
+            external_before,
+            15,
+        )
+
+        targets_a = wait_targets("the stream of A", epoch_a, 10, 15)
+        sequences_a = [int(target["command_seq"]) for target in targets_a]
+        if any(target.get("producer_id") != id_a for target in targets_a):
+            fail("an adopted target of A's epoch names another producer")
+        if any(
+            later <= earlier for earlier, later in zip(sequences_a, sequences_a[1:])
+        ):
+            fail("the adopted target sequence of A's epoch is not strictly increasing")
+        if sequences_a and sequences_a[0] > adopted_a:
+            fail(
+                f"the trace starts after the runtime's adopted sequence: "
+                f"{sequences_a[0]} > {adopted_a}"
+            )
+        if sequences_a and sequences_a[-1] < adopted_a:
+            fail(
+                f"the trace does not reach the runtime's adopted sequence: "
+                f"{sequences_a[-1]} < {adopted_a}"
+            )
+
+        # 3. A third process joins after the adoption. It is a live, eligible
+        # source, but the selection is not redone and the runtime keeps
+        # consuming only A: no sample of the newcomer may appear in A's epoch.
+        producer_c, id_c = start_producer()
+        if id_c is None:
+            return 1
+        if id_c in (id_late, id_a, id_b):
+            fail("a new producer reused an identity of an earlier process")
+        time.sleep(0.4)
+        c_targets_before = target_count(producer_c)
+        time.sleep(1.2)
+        targets_a = targets_of_epoch(trace_path, epoch_a)
+        if not targets_a:
+            fail("A's epoch stopped being adopted while A was alive")
+        elif any(target.get("producer_id") != id_a for target in targets_a):
+            fail(
+                "a producer joining after adoption appeared in the adopted epoch: "
+                f"{sorted({target.get('producer_id') for target in targets_a})}"
+            )
+        if count(r"\[application\] external=owned id=") != owned_before + 1:
+            fail("a producer joining after adoption was selected")
+        if target_count(producer_c) <= c_targets_before:
+            fail("the joining producer was not actually publishing")
+
+        # 4. A is lost while B is still active. The pinned publisher alone
+        # keeps the context alive, so its loss is the runtime's CommandTimeout
+        # fallback: Damping without an upper fault, and no automatic takeover by
+        # the eligible source that is still publishing.
+        damping_before = count(r"behavior=Damping runtime=Damping ")
+        stop_producer(producer_a, signal.SIGKILL)
+        wait_more(
+            "the fallback after A was lost",
+            r"behavior=Damping runtime=Damping ",
+            damping_before,
+            15,
+        )
+        if "behavior=Fault" in app_text():
+            fail("the application faulted when the pinned producer was lost")
+        c_targets_before = target_count(producer_c)
+        time.sleep(0.6)
+        if target_count(producer_c) <= c_targets_before:
+            fail("the surviving producer stopped publishing during the fallback")
+        if not re.search(
+            r"behavior=Damping runtime=Damping .* external=-", last_status()
+        ):
+            fail(f"the fallback did not settle in Damping: {last_status()}")
+        rows = read_json_lines(trace_path)
+        damping_index = next(
+            (index for index, row in enumerate(rows) if row.get("state") == "Damping"),
+            None,
+        )
+        if damping_index is None:
+            fail("the runtime trace never observed the Damping fallback")
         elif any(
-            target.get("producer_id") != replacing_ids[-1]
-            for target in replacement_targets
+            row.get("target_present")
+            and isinstance(row.get("target"), dict)
+            and row["target"].get("producer_id") == id_c
+            for row in rows[damping_index + 1 :]
         ):
-            fail(
-                "the authorized context does not name the replacing producer: "
-                f"{sorted({target.get('producer_id') for target in replacement_targets})} "
-                f"!= {replacing_ids[-1]}"
-            )
+            fail("the surviving producer took over after the pinned source was lost")
+        time.sleep(0.8)
+        if count(r"\[application\] external=owned id=") != owned_before + 1:
+            fail("a source was adopted automatically after the fallback")
+        if "behavior=Fault" in app_text():
+            fail("the fallback latched a fault")
 
-        # A process that announces itself while a context is authorized must not
-        # take the selection from the producer the runtime is gating: the frame
-        # the runtime adopted names one process, and the notice that tells a
-        # producer to publish has to name the same one. It is not lost either -
-        # it announces itself every 500 ms on its own - it is taken once the
-        # context has ended and the application is idle in Ready again.
-        deferred_process, deferred_log = start_producer()
-        live_selections = count_app(r"producer=selected id=")
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline:
-            if count_app(r"producer=selected id=") > live_selections:
-                fail(
-                    "a producer that announced itself during a live context took "
-                    "the selection from the producer the runtime was gating"
-                )
-            time.sleep(0.05)
-        live_targets = targets_of_epoch(work / "trace_run1.jsonl", replacement_epoch)
-        if not live_targets:
-            fail("the live context stopped being adopted while it was live")
-        elif any(
-            target.get("producer_id") != replacing_ids[-1] for target in live_targets
-        ):
-            fail(
-                "the live context started adopting frames of another producer: "
-                f"{sorted({target.get('producer_id') for target in live_targets})}"
-            )
-        if re.search(
-            r"producer=publishing",
-            deferred_log.read_text(encoding="utf-8", errors="replace"),
-        ):
-            fail("a producer that was never authorized published a frame")
-
-        # The stop ends the context, and the selection stays where it is while
-        # the application is not idle in Ready: a registration is taken from the
-        # state a locomotion context is asked from, not from the damping that
-        # follows one.
-        wait_stop("the stop before the deferred registration")
-        parked = count_app(r"producer=selected id=")
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline:
-            if count_app(r"producer=selected id=") > parked:
-                fail("a producer was selected while the application was damping")
-            time.sleep(0.05)
-
-        back_to_ready("the deferred registration")
-        text = wait_more("the deferred producer", r"producer=selected id=", parked, 25)
-        deferred_ids = re.findall(r"producer=selected id=([0-9a-f]{32})", text)
-        if deferred_ids[-1] in (producer_id, selected_ids[-1], replacing_ids[-1]):
-            fail(
-                "the deferred producer was selected under an identity already used: "
-                f"{deferred_ids[-3:]}"
-            )
-        prepared = selected_before(r"producer=prepared ")
-        wait_more("the deferred preparation", r"producer=prepared ", prepared, 25)
-        deferred_epoch = authorize("the deferred registration")
-        if deferred_epoch != 0 and deferred_epoch <= replacement_epoch:
-            fail(
-                "the deferred registration authorized an older epoch than the "
-                f"replacement: {deferred_epoch} <= {replacement_epoch}"
-            )
-        wait_stop("the stop of the deferred registration")
-        # The notice follows the revocation by one iteration of the application's
-        # loop. The example producer stays alive after it - a killed process is
-        # a different case, and this one is told to stop - so the notice is what
-        # its own log has to show.
-        stopped = wait_for(deferred_log, r"producer=stopped", 10)
-        if "producer=stopped" not in stopped:
-            fail(f"the deferred producer was never told to stop: {stopped[-400:]}")
-
-        # The producer dies while its context is live: the runtime falls back on
-        # its own command deadline, the application follows it without latching
-        # anything, and a fresh process can be authorized again. The deferred
-        # producer is still alive and selected after its stop, so it is the
-        # process a new context is authorized to before it is killed.
-        back_to_ready("the fallback context")
-        prepared = selected_before(r"producer=prepared ")
-        wait_more("the fallback preparation", r"producer=prepared ", prepared, 25)
-        authorize("the fallback context")
-        falling = count_app(r"behavior=Damping runtime=Damping ")
-        deferred_process.send_signal(signal.SIGKILL)
-        deferred_process.wait(timeout=10)
-        fell_back = wait_more(
-            "the fallback", r"behavior=Damping runtime=Damping ", falling, 15
+        # 5. Reinitialize, then press `g` explicitly: the one remaining source
+        # is adopted under a new epoch, and the runtime trace proves that its
+        # frames carry the newcomer's own continuing sequence lineage.
+        ready_count = count(r"behavior=Ready runtime=Tracking ")
+        key("initialize")
+        wait_more(
+            "the reinitialization", r"behavior=Ready runtime=Tracking ", ready_count, 25
         )
-        if re.search(r"behavior=Fault", fell_back):
-            fail("the application faulted when its producer died")
-        back_to_ready("the recovery")
-        selected = selected_before(r"producer=selected id=")
-        producer_process, producer_log = start_producer()
-        wait_more("the recovered producer", r"producer=selected id=", selected, 25)
-        prepared = selected_before(r"producer=prepared ")
-        wait_more("the recovered preparation", r"producer=prepared ", prepared, 25)
-        authorize("the recovery")
-        wait_stop("the final stop")
+        external_before = count(r"behavior=External runtime=Tracking ")
+        key("start_external")
+        selected = wait_more(
+            "the handover to B",
+            r"\[application\] external=owned id=",
+            owned_before + 1,
+            15,
+        )
+        events = re.findall(
+            r"\[application\] external=owned id=([0-9a-f]{32}) "
+            r"epoch=(\d+) adopted_seq=(\d+) candidate_seq=(\d+)",
+            selected,
+        )
+        if len(events) != owned_before + 2:
+            fail("the handover to B was not reported exactly once")
+            return 1
+        owner_b, epoch_b, adopted_b, candidate_b = events[-1]
+        epoch_b = int(epoch_b)
+        adopted_b = int(adopted_b)
+        candidate_b = int(candidate_b)
+        if adopted_b < candidate_b:
+            fail("the runtime adopted a sequence before the application candidate")
+        if owner_b != id_c:
+            fail(f"the handover selected {owner_b}, not the surviving producer {id_c}")
+        if epoch_b <= epoch_a:
+            fail(f"the handover epoch {epoch_b} is not newer than {epoch_a}")
+        wait_more(
+            "the handover ownership",
+            r"behavior=External runtime=Tracking ",
+            external_before,
+            15,
+        )
+
+        targets_b = wait_targets("the stream of B", epoch_b, 10, 15)
+        sequences_b = [int(target["command_seq"]) for target in targets_b]
+        if any(target.get("producer_id") != id_c for target in targets_b):
+            fail("an adopted target of B's epoch names another producer")
+        if any(
+            later <= earlier for earlier, later in zip(sequences_b, sequences_b[1:])
+        ):
+            fail("the adopted target sequence of B's epoch is not strictly increasing")
+        if sequences_b and sequences_b[0] > adopted_b:
+            fail(
+                f"the trace starts after the runtime's adopted sequence: "
+                f"{sequences_b[0]} > {adopted_b}"
+            )
+        if sequences_b and sequences_b[-1] < adopted_b:
+            fail(
+                f"the trace does not reach the runtime's adopted sequence: "
+                f"{sequences_b[-1]} < {adopted_b}"
+            )
+        published_b = {
+            int(value)
+            for value in re.findall(
+                r"producer=target seq=(\d+)", producer_text(producer_c)
+            )
+        }
+        if not published_b:
+            fail("the surviving producer log holds no published sequence")
+        if any(sequence not in published_b for sequence in sequences_b):
+            fail("the adopted targets are not frames of the producer's own lineage")
+
+        # The selected command ends with the ordinary damping stop and exit.
+        damping_count = count(r"behavior=Damping runtime=Damping ")
+        key("damping")
+        wait_more(
+            "the final stop", r"behavior=Damping runtime=Damping ", damping_count, 15
+        )
+        key("exit")
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and application_process.poll() is None:
+            time.sleep(0.1)
+        if application_process.poll() is None:
+            fail("the application did not exit after the final damping stop")
+        elif application_process.returncode != 0:
+            fail(f"the application exited {application_process.returncode}")
 
         runtime_text = runtime_log.read_text(encoding="utf-8", errors="replace")
         if 'to="Tracking"' not in runtime_text:
-            fail(f"the runtime never entered Tracking; tail: {runtime_text[-900:]}")
+            fail(
+                f"the runtime never authorized a tracking context; tail: {runtime_text[-900:]}"
+            )
         if "FaultLatched" in runtime_text:
             fail("the runtime latched a fault")
     finally:
@@ -633,14 +662,13 @@ def run(application, runtime, producer_binary, source_root, work, failures, fail
                     process.kill()
                     process.wait(timeout=10)
             log_out.close()
-        for process in (application_process,):
-            if process is not None and process.poll() is None:
-                process.send_signal(signal.SIGTERM)
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=10)
+        if application_process is not None and application_process.poll() is None:
+            application_process.send_signal(signal.SIGTERM)
+            try:
+                application_process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                application_process.kill()
+                application_process.wait(timeout=10)
         if runtime_process.poll() is None:
             runtime_process.send_signal(signal.SIGTERM)
             try:
@@ -651,17 +679,10 @@ def run(application, runtime, producer_binary, source_root, work, failures, fail
         application_out.close()
         runtime_out.close()
 
-    # The session sidecar. The recorder was on for this run, so every
-    # authorized context has to have a line of its own - carrying the
-    # producer process the runtime gated and the gains its frames declared -
-    # and every line has to join the runtime's own session record by the
-    # identity the two share. This is what a run's recording is joined to
-    # the source that produced it; the runtime's record cannot say it, since
-    # the runtime never reads a deployment contract.
-    # The application writes its own run directory (`app_run_*`), and the
-    # session sidecar lives inside it beside the independent velocity stream.
-    # The directory is found by the schema its metadata declares, never by the
-    # old shared path.
+    # The session sidecar: two external contexts (A and the explicit handover to
+    # the surviving producer), each naming the process the runtime pinned, with
+    # no invented model. Every line has to join the runtime's own trace by the
+    # identity the two share.
     app_runs = sorted(
         path
         for path in (work / "runs").iterdir()
@@ -674,36 +695,22 @@ def run(application, runtime, producer_binary, source_root, work, failures, fail
             f"written; runs/{sorted(path.name for path in (work / 'runs').iterdir())}"
         )
     else:
-        events = [
-            json.loads(line)
-            for line in sidecar.read_text(
-                encoding="utf-8", errors="replace"
-            ).splitlines()
-            if line.strip()
-        ]
-        if len(events) < 4:
+        events = read_json_lines(sidecar)
+        if len(events) != 3:
             fail(
-                f"the sidecar holds {len(events)} session(s), not one per authorized context"
+                f"the sidecar holds {len(events)} session(s), not the three external "
+                "contexts of this run"
             )
-        # The runtime's own per-tick trace is where the identity of an adopted
-        # context is written while the run happens, so the join is checked
-        # against what the runtime published rather than against a file only a
-        # clean shutdown produces.
         trace_rows = [
-            json.loads(line)
-            for line in (work / "trace_run1.jsonl")
-            .read_text(encoding="utf-8", errors="replace")
-            .splitlines()
-            if line.strip()
+            row for row in read_json_lines(trace_path) if row.get("kind") == "tick"
         ]
-        # A trace row carries the identity only while a context is published:
-        # the ones before the handover name neither.
         joined = {
             (row["session_id"], int(row["epoch"]), row["producer_id"])
             for row in trace_rows
             if "session_id" in row and "epoch" in row and "producer_id" in row
         }
         names = {joint["name"] for joint in resolve_model(config_path)["joints"]}
+        recorded_producers = set()
         for event in events:
             if (
                 event.get("schema") != "irmv.policy_session"
@@ -714,25 +721,24 @@ def run(application, runtime, producer_binary, source_root, work, failures, fail
                 )
             if event.get("source") != "external":
                 fail(f"an external run recorded source={event.get('source')}")
-            if (event.get("model") or {}).get("name") != "":
+            if (event.get("model") or {}).get("name"):
                 fail(
                     "an external run invented a model name: "
                     f"{(event.get('model') or {}).get('name')}"
                 )
+            recorded_producers.add(event.get("producer_process_id"))
             key = (
                 event["session_id"],
                 int(event["epoch"]),
                 event["producer_process_id"],
             )
             if key not in joined:
-                fail(
-                    f"the session record {key} is not joined to any runtime session; "
-                    f"the recorder directory holds {sorted(path.name for path in (work / 'runs').iterdir())} "
-                    f"and the runtime recorded {sorted(joined)}; the run holds "
-                    f"{sorted(path.name for run in (work / 'runs').glob('run_*') for path in run.iterdir())}"
-                )
+                fail(f"the session record {key} is not joined to any runtime session")
+            # The application only records gains when its own selected candidate
+            # is the frame the runtime actually adopted; otherwise the exact
+            # gains are unprovable and the runtime trace is the source of truth.
             gains = event.get("gains") or []
-            if len(gains) != 2 * len(names):
+            if gains and len(gains) != 2 * len(names):
                 fail(
                     f"the external session recorded {len(gains)} gain rows, not two per joint"
                 )
@@ -741,12 +747,18 @@ def run(application, runtime, producer_binary, source_root, work, failures, fail
                     fail(f"a gain row names {row['joint']}.{row['gain']}")
                 if row["model"] != row["effective"]:
                     fail("this application overrode a gain of an external source")
+        if recorded_producers != {id_late, id_a, id_c}:
+            fail(
+                "the sidecar does not distinguish the three external owners: "
+                f"{recorded_producers} != {(id_late, id_a, id_c)}"
+            )
 
     if failures:
         return 1
     print(
-        "external_producer_test: Standby -> Ready -> prepare -> authorization -> "
-        "producer stream -> stop"
+        "external_producer_test: refused (none) -> late join adopted -> refused "
+        "(ambiguous) -> A adopted -> late join rejected -> A lost (Damping, no "
+        "takeover) -> explicit B handover"
     )
     return 0
 
