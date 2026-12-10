@@ -172,16 +172,21 @@ def verify_binding(normalized):
         or actual["digest"] != normalized["asset_digest"]
     ):
         raise ValueError("asset closure digest mismatch")
-    admitted = {manifest["policy_sha256"]}
-    admitted.update(manifest.get("policy_sha256_alternates", ()))
-    actual_policy = sha256(normalized["policy_path"])
-    if actual_policy not in admitted:
-        raise ValueError("policy digest mismatch")
+    # Geometry is always bound. An empty effective policy path means no local
+    # ONNX will run; it does not assert an external policy's byte identity.
+    policy_path = normalized["policy_path"]
+    policy_sha256 = None
+    admitted = set()
+    if policy_path != "":
+        policy_sha256 = manifest["policy_sha256"]
+        admitted = {policy_sha256, *manifest.get("policy_sha256_alternates", ())}
+        if sha256(policy_path) not in admitted:
+            raise ValueError("policy digest mismatch")
     admit_engine_mapping(manifest, normalized.get("engine_config", {}))
     return dict(
         engine=engine,
         asset=manifest,
-        policy_sha256=manifest["policy_sha256"],
+        policy_sha256=policy_sha256,
         admitted_policy_sha256=sorted(admitted),
     )
 

@@ -275,6 +275,37 @@ class AssetTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "asset closure"):
                     verify_binding(n)
 
+    def test_bound_geometry_without_local_policy_still_checks_engine_and_asset(self):
+        import json
+        from unittest.mock import patch
+
+        from simulation.assets import closure, verify_binding
+
+        with tempfile.TemporaryDirectory() as d:
+            model = Path(d) / "robot.xml"
+            model.write_text("<mujoco/>")
+            prepared = closure(model)
+            model.with_suffix(".manifest.json").write_text(
+                json.dumps(dict(prepared_closure=prepared, policy_sha256="a" * 64))
+            )
+            normalized = dict(
+                engine_digest="e" * 64,
+                engine_config=dict(model_path=str(model)),
+                asset_digest=prepared["digest"],
+                policy_path="",
+            )
+            with patch(
+                "simulation.assets.engine_identity", return_value=("e" * 64, {})
+            ):
+                evidence = verify_binding(normalized)
+                self.assertIsNone(evidence["policy_sha256"])
+                self.assertEqual(evidence["admitted_policy_sha256"], [])
+                with self.assertRaisesRegex(ValueError, "engine digest"):
+                    verify_binding(dict(normalized, engine_digest="f" * 64))
+                model.write_text('<mujoco model="changed"/>')
+                with self.assertRaisesRegex(ValueError, "asset closure"):
+                    verify_binding(normalized)
+
     def test_assetdir_decoy_never_attested_even_after_loaded_mesh_mutation(self):
         import hashlib
         import json
