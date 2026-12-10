@@ -216,7 +216,8 @@ int main() {
   PhaseReceipt duplicate_receipt;
   CHECK(!dedup->ControlTakeReceipt(&duplicate_receipt));
   CHECK(!dedup->Failed());
-  // Independent Python hashlib/struct golden, IDL traversal (no CDR padding).
+  // Independent Python hashlib/struct golden, IDL traversal (no CDR padding),
+  // protocol version 4: the version scalar is part of the digested content.
   irmv::protocol::JointCommand command;
   command.command_seq = 17;
   command.source_state_seq = 8;
@@ -229,9 +230,9 @@ int main() {
   command.joints.kd[0] = 5;
   MessageIdentity golden;
   CHECK(Identify(command, &golden));
-  const Digest expected{180, 98,  141, 125, 110, 71,  26,  74,  145, 2,   87,
-                        130, 73,  196, 20,  163, 255, 101, 231, 196, 31,  193,
-                        217, 240, 104, 146, 58,  43,  53,  246, 234, 162};
+  const Digest expected{158, 14,  241, 9,   241, 156, 26,  138, 170, 197, 146,
+                        80,  113, 215, 163, 42,  212, 248, 86,  123, 207, 32,
+                        156, 213, 132, 96,  59,  35,  125, 31,  129, 223};
   CHECK(golden.content_digest == expected);
   command.joints.q[63] = std::numeric_limits<double>::quiet_NaN();
   MessageIdentity tail;
