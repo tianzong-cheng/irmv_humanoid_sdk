@@ -20,6 +20,55 @@ GLFW_RELEASE = 0
 GLFW_PRESS = 1
 MOD_CHORDS = 0x0002 | 0x0004 | 0x0008  # Ctrl, Alt, Super.
 
+# The completed-step ratio is measured on the producer. MuJoCo's built-in font
+# is ASCII-only, so the overlay spells the multiplication sign and the
+# missing-value dash as "x" and "--"; the colors carry the slow signal.
+RATE_STALE_US = 2_000_000
+RATE_SLOW = 0.80
+RATE_UNKNOWN = "--"
+RATE_COLOR_NORMAL = (0.7, 0.7, 0.7)
+RATE_COLOR_SLOW = (1.0, 0.25, 0.25)
+
+
+def display_rate(ratio, age_us):
+    """Return the overlay text and RGB for one measured completed-step ratio."""
+    # A paused source stops sending completions; its last ratio is stale and
+    # must read as unknown rather than as a slow run.
+    if ratio is None or age_us is None or age_us < 0 or age_us > RATE_STALE_US:
+        return RATE_UNKNOWN, RATE_COLOR_NORMAL
+    color = RATE_COLOR_SLOW if ratio < RATE_SLOW else RATE_COLOR_NORMAL
+    return f"{ratio:.2f}x", color
+
+
+# MuJoCo's overlay helper uses these constants internally. Padding the first
+# overlay line extends its translucent background under the separately drawn
+# rate suffix, and the baseline matches the time text on the same line.
+OVERLAY_PAD = 5
+OVERLAY_TEXT_X = 3
+RATE_GAP = 2
+
+
+def _text_width(context, text):
+    return sum(context.charWidth[ord(char)] for char in text)
+
+
+def _padded_overlay_text(context, text, suffix):
+    line, separator, rest = text.partition("\n")
+    space = context.charWidth[ord(" ")]
+    if space <= 0:
+        return text
+    needed = RATE_GAP * space + _text_width(context, suffix)
+    return line + " " * (-(-needed // space)) + separator + rest
+
+
+def rate_label_position(context, viewport, line):
+    """Return the window pixel position for the rate suffix on the time line."""
+    space = context.charWidth[ord(" ")]
+    x = viewport.left + OVERLAY_PAD + OVERLAY_TEXT_X
+    x += _text_width(context, line) + RATE_GAP * space
+    y = viewport.bottom + viewport.height - 1 - OVERLAY_PAD - context.charHeight
+    return x, y
+
 
 class ViewerInput:
     """Routes focused GLFW key events onto the application input channel.
@@ -169,6 +218,8 @@ class ViewerWindow:
         self.context = None
         self.dragging = None
         self.last_cursor = None
+        self.rate = None
+        self.rate_host_us = None
         self.text = ("Waiting for coherent GPU pose\nApplication: Unknown", "READ ONLY")
         if not glfw.init():
             raise RuntimeError("GLFW initialization failed")
@@ -224,6 +275,10 @@ class ViewerWindow:
         self.data.xfrc_applied[:] = 0
         self.mj.mj_forward(self.model, self.data)
         held = "RELEASED" if pose["released"] else "BASE HELD"
+        # The producer measured this ratio over completed steps and stamped the
+        # host completion time; the display never times renderer arrivals.
+        self.rate = pose.get("sim_rate")
+        self.rate_host_us = pose.get("sim_host_us")
         self.text = (
             f"Simulation {pose['physics_step'] * physics_dt_us / 1e6:.3f}s\n"
             f"Application: {pose['application_mode']}",
@@ -231,7 +286,7 @@ class ViewerWindow:
         )
 
     def render(self):
-        glfw, mujoco = self.glfw, self.mj
+        glfw = self.glfw
         if self.input_stream is not None:
             self.input_stream.poll()
         glfw.poll_events()
@@ -241,6 +296,16 @@ class ViewerWindow:
         if width <= 0 or height <= 0:
             glfw.swap_buffers(self.window)
             return True
+        self._draw(width, height)
+        glfw.swap_buffers(self.window)
+        if self.input_stream is not None:
+            # Polling on both sides of the draw bounds the heartbeat gap by one
+            # frame even when the swap waits for vsync.
+            self.input_stream.poll()
+        return True
+
+    def _draw(self, width, height):
+        mujoco = self.mj
         mujoco.mjv_updateScene(
             self.model,
             self.data,
@@ -253,21 +318,40 @@ class ViewerWindow:
         if self.no_shadow:
             self.scene.flags[mujoco.mjtRndFlag.mjRND_SHADOW] = 0
         viewport = mujoco.MjrRect(0, 0, width, height)
+        rate = None
+        overlay = self.text[0]
+        if self.rate_host_us is not None:
+            age_us = time.monotonic_ns() // 1000 - self.rate_host_us
+            rate = display_rate(self.rate, age_us)
+            overlay = _padded_overlay_text(self.context, overlay, rate[0])
         mujoco.mjr_render(viewport, self.scene, self.context)
         mujoco.mjr_overlay(
             mujoco.mjtFontScale.mjFONTSCALE_150,
             mujoco.mjtGridPos.mjGRID_TOPLEFT,
             viewport,
-            self.text[0],
+            overlay,
             self.text[1],
             self.context,
         )
-        glfw.swap_buffers(self.window)
-        if self.input_stream is not None:
-            # Polling on both sides of the draw bounds the heartbeat gap by one
-            # frame even when the swap waits for vsync.
-            self.input_stream.poll()
-        return True
+        if rate is not None:
+            line = self.text[0].partition("\n")[0]
+            x, y = rate_label_position(self.context, viewport, line)
+            rect = mujoco.MjrRect(
+                x, y, _text_width(self.context, rate[0]), self.context.charHeight
+            )
+            mujoco.mjr_label(
+                rect,
+                mujoco.mjtFontScale.mjFONTSCALE_150,
+                rate[0],
+                0,
+                0,
+                0,
+                0,
+                rate[1][0],
+                rate[1][1],
+                rate[1][2],
+                self.context,
+            )
 
     def close(self):
         if self.context is not None:

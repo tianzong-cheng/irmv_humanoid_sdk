@@ -10,9 +10,20 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-from simulation.glfw_viewer import GLFW_PRESS, GLFW_RELEASE, ViewerInput
+from simulation.glfw_viewer import (
+    GLFW_PRESS,
+    GLFW_RELEASE,
+    RATE_COLOR_NORMAL,
+    RATE_COLOR_SLOW,
+    RATE_STALE_US,
+    RATE_UNKNOWN,
+    ViewerInput,
+    display_rate,
+)
 from simulation.viewer import (
+    APPLICATION_MODES,
     MAX_PACKET,
+    CompletedRate,
     ViewerPublisher,
     decode,
     encode,
@@ -111,6 +122,11 @@ class ViewerTest(unittest.TestCase):
             dict(released=1),
             dict(application_mode=[]),
             dict(application_mode="Tracking"),
+            dict(sim_rate=float("nan")),
+            dict(sim_rate=-0.1),
+            dict(sim_rate=True),
+            dict(sim_host_us=-1),
+            dict(sim_host_us=1.5),
         ]:
             with self.assertRaises(ValueError):
                 decode(json.dumps(dict(value, **change)).encode(), "run", "asset", 2)
@@ -245,14 +261,15 @@ class ViewerTest(unittest.TestCase):
         original = module.encode
         module.encode = lambda *a, **k: calls.append(a) or original(*a, **k)
         try:
-            publisher.publish((0.1, 0.2), 3, False)
+            publisher.publish((0.1, 0.2), 3, False, 3_000)
             # Worker path: only the immutable slot is bound, no JSON work.
             self.assertEqual(calls, [])
-            self.assertEqual(publisher.pending, (3, (0.1, 0.2), False))
+            self.assertEqual(publisher.pending[:4], (3, (0.1, 0.2), False, 3_000))
+            self.assertIsNone(publisher.pending[4])
             self.assertEqual(publisher.dropped, 0)
-            publisher.publish((0.3, 0.4), 4, True)
+            publisher.publish((0.3, 0.4), 4, True, 4_000)
             self.assertEqual(calls, [])
-            self.assertEqual(publisher.pending, (4, (0.3, 0.4), True))
+            self.assertEqual(publisher.pending[:4], (4, (0.3, 0.4), True, 4_000))
             self.assertEqual(publisher.dropped, 1)
         finally:
             module.encode = original
@@ -376,6 +393,158 @@ class ViewerTest(unittest.TestCase):
         index = captured["args"].index("--input-fd")
         self.assertEqual(captured["args"][index + 1], str(read_fd))
         self.assertIn(read_fd, captured["pass_fds"])
+
+
+class CompletedRateTest(unittest.TestCase):
+    """Completed-step rate: host time of completion over a rolling window."""
+
+    def test_neutral_window_reports_one_when_sim_matches_host(self):
+        rate = CompletedRate(1000)
+        for step in range(2001):
+            rate.observe(step, step * 1000)
+        ratio = rate.ratio()
+        self.assertIsNotNone(ratio)
+        self.assertAlmostEqual(ratio, 1.0, places=3)
+
+    def test_window_is_incomplete_until_two_seconds_of_completions(self):
+        rate = CompletedRate(1000)
+        self.assertIsNone(rate.ratio())
+        for step in range(1999):
+            rate.observe(step, step * 1000)
+        self.assertIsNone(rate.ratio())
+        rate.observe(1999, 1_999_000)
+        self.assertIsNone(rate.ratio())
+        rate.observe(2000, 2_000_000)
+        self.assertAlmostEqual(rate.ratio(), 1.0, places=3)
+
+    def test_seventy_percent_window_measures_slow_completion(self):
+        rate = CompletedRate(1000)
+        for step in range(2100):
+            rate.observe(step, step * 1429)
+        ratio = rate.ratio()
+        self.assertIsNotNone(ratio)
+        self.assertAlmostEqual(ratio, 0.70, delta=0.01)
+
+    def test_duplicate_or_reordered_completion_is_not_a_new_sample(self):
+        rate = CompletedRate(1000)
+        for step in range(3000):
+            rate.observe(step, step * 1000)
+        measured = rate.ratio()
+        self.assertAlmostEqual(measured, 1.0, places=3)
+        rate.observe(2999, 9_000_000)
+        rate.observe(2998, 9_000_000)
+        self.assertEqual(rate.ratio(), measured)
+
+    def test_pause_gap_restarts_the_window_instead_of_reporting_slow(self):
+        rate = CompletedRate(1000)
+        for step in range(3000):
+            rate.observe(step, step * 1000)
+        self.assertAlmostEqual(rate.ratio(), 1.0, places=3)
+        resumed = 3000 * 1000 + 5_000_000
+        rate.observe(3000, resumed)
+        self.assertIsNone(rate.ratio())
+        for step in range(3001, 5001):
+            rate.observe(step, resumed + (step - 3000) * 1000)
+        self.assertAlmostEqual(rate.ratio(), 1.0, places=3)
+
+    def test_reading_the_ratio_never_changes_the_measurement(self):
+        measured_only, observed_each_step = CompletedRate(1000), CompletedRate(1000)
+        for step in range(3000):
+            measured_only.observe(step, step * 1000)
+            observed_each_step.observe(step, step * 1000)
+            observed_each_step.ratio()
+        self.assertEqual(measured_only.ratio(), observed_each_step.ratio())
+
+    def test_only_ratios_below_eighty_percent_are_red(self):
+        self.assertEqual(display_rate(0.80, 0), ("0.80x", RATE_COLOR_NORMAL))
+        self.assertEqual(display_rate(0.799, 0), ("0.80x", RATE_COLOR_SLOW))
+        self.assertEqual(display_rate(1.0, 0), ("1.00x", RATE_COLOR_NORMAL))
+        self.assertEqual(display_rate(0.70, 0), ("0.70x", RATE_COLOR_SLOW))
+
+    def test_insufficient_or_stale_measurement_shows_placeholder(self):
+        rate = CompletedRate(1000)
+        for step in range(1000):
+            rate.observe(step, step * 1000)
+        self.assertIsNone(rate.ratio())
+        self.assertEqual(
+            display_rate(rate.ratio(), 0), (RATE_UNKNOWN, RATE_COLOR_NORMAL)
+        )
+        self.assertEqual(
+            display_rate(0.70, RATE_STALE_US + 1),
+            (RATE_UNKNOWN, RATE_COLOR_NORMAL),
+        )
+        self.assertEqual(display_rate(0.70, RATE_STALE_US), ("0.70x", RATE_COLOR_SLOW))
+
+    def test_published_sample_binds_completion_stamp_and_rate(self):
+        publisher = ViewerPublisher({}, "run", "asset", 1000)
+        publisher.state = "ready"
+        try:
+            for step in range(3000):
+                publisher.publish([0.0, 0.0], step, False, step * 1000)
+            # Display slots were overwritten; every completion still counted.
+            self.assertGreater(publisher.dropped, 0)
+            step, qpos, released, host_us, ratio = publisher.pending
+            self.assertEqual(
+                (step, qpos, released, host_us), (2999, (0.0, 0.0), False, 2_999_000)
+            )
+            self.assertAlmostEqual(ratio, 1.0, places=3)
+            # A duplicate step cannot count as another completion.
+            publisher.publish([1.0, 1.0], 2999, True, 9_000_000)
+            self.assertEqual(publisher.pending[1], (0.0, 0.0))
+            self.assertEqual(publisher.pending[3], 2_999_000)
+        finally:
+            publisher.close()
+
+    def test_publisher_stamps_completion_when_engine_does_not(self):
+        publisher = ViewerPublisher({}, "run", "asset", 1000)
+        publisher.state = "ready"
+        try:
+            before = time.monotonic_ns() // 1000
+            publisher.publish([0.0], 1, False)
+            after = time.monotonic_ns() // 1000
+            self.assertGreaterEqual(publisher.pending[3], before)
+            self.assertLessEqual(publisher.pending[3], after)
+            self.assertIsNone(publisher.pending[4])
+        finally:
+            publisher.close()
+
+    def test_display_packet_carries_rate_with_its_source_stamp(self):
+        publisher = ViewerPublisher({}, "run", "asset", 1000)
+        parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        parent.setblocking(False)
+        child.setblocking(False)
+        publisher.socket = parent
+        publisher.state = "ready"
+        try:
+            for step in range(3000):
+                publisher.publish([0.0, 0.0], step, False, step * 1000)
+            publisher._start_sender()
+            self.assertTrue(select.select([child], [], [], 1)[0])
+            value = receive_latest(child, "run", "asset", 2, -1)
+            self.assertEqual(value["physics_step"], 2999)
+            self.assertEqual(value["sim_host_us"], 2_999_000)
+            self.assertAlmostEqual(value["sim_rate"], 1.0, places=3)
+        finally:
+            publisher.close()
+            child.close()
+
+    def test_external_application_mode_is_displayed(self):
+        self.assertIn("External", APPLICATION_MODES)
+        packet = encode(
+            "pose",
+            "run",
+            "asset",
+            qpos=[0.0],
+            physics_step=1,
+            released=False,
+            application_mode="External",
+            sim_rate=None,
+            sim_host_us=1000,
+        )
+        value = decode(packet, "run", "asset", 1)
+        self.assertEqual(value["application_mode"], "External")
+        self.assertIsNone(value["sim_rate"])
+        self.assertEqual(value["sim_host_us"], 1000)
 
 
 class GlfwViewerInputTest(unittest.TestCase):

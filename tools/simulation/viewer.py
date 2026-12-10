@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 MAX_PACKET = 16384
@@ -23,10 +24,63 @@ APPLICATION_MODES = frozenset(
         "Initializing",
         "Ready",
         "Locomotion",
+        "External",
         "Fault",
         "Exited",
     )
 )
+
+# Completed simulation time over monotonic host time, measured on the worker
+# that completes a physics step. The display derives its suffix from this
+# window; the wire carries the ratio and the completion stamp.
+RATE_WINDOW_US = 2_000_000
+
+
+def _monotonic_us():
+    return time.monotonic_ns() // 1000
+
+
+class CompletedRate:
+    """Ratio of completed simulated time to host time over a rolling window.
+
+    Only a newly completed ``physics_step`` may add a sample, together with the
+    host clock read when that step finished. Repeated or reordered steps add
+    nothing, so display drops and render cadence cannot change the ratio.
+    """
+
+    __slots__ = ("dt_us", "window_us", "samples", "last_step")
+
+    def __init__(self, physics_dt_us, window_us=RATE_WINDOW_US):
+        self.dt_us = physics_dt_us
+        self.window_us = window_us
+        self.samples = deque()
+        self.last_step = -1
+
+    def observe(self, physics_step, host_us):
+        if physics_step <= self.last_step or (
+            self.samples and host_us <= self.samples[-1][0]
+        ):
+            return
+        self.last_step = physics_step
+        if self.samples and host_us - self.samples[-1][0] > self.window_us:
+            # A pause is not a slow run: start the window over instead of
+            # charging the idle gap to the first resumed steps.
+            self.samples.clear()
+        self.samples.append((host_us, physics_step * self.dt_us))
+        # Keep one sample at or before the window boundary so a steady stream
+        # can satisfy the full window without waiting for the next sample.
+        cutoff = host_us - self.window_us
+        while len(self.samples) > 1 and self.samples[1][0] <= cutoff:
+            self.samples.popleft()
+
+    def ratio(self):
+        if len(self.samples) < 2:
+            return None
+        oldest, newest = self.samples[0], self.samples[-1]
+        elapsed = newest[0] - oldest[0]
+        if elapsed < self.window_us:
+            return None
+        return (newest[1] - oldest[1]) / elapsed
 
 
 def encode(kind, run_id, asset_digest, **payload):
@@ -66,6 +120,14 @@ def decode(data, run_id, asset_digest, nq=None):
             or value["application_mode"] not in APPLICATION_MODES
         ):
             raise ValueError("invalid viewer pose")
+        rate = value.get("sim_rate")
+        host_us = value.get("sim_host_us")
+        if rate is not None and (
+            type(rate) not in (float, int) or not math.isfinite(rate) or rate < 0
+        ):
+            raise ValueError("invalid viewer pose rate")
+        if host_us is not None and (type(host_us) is not int or host_us < 0):
+            raise ValueError("invalid viewer pose completion stamp")
     elif value.get("kind") not in ("initialize", "ready", "closed", "error"):
         raise ValueError("invalid viewer message kind")
     return value
@@ -100,6 +162,7 @@ class ViewerPublisher:
         physics_dt_us,
         follow=False,
         no_shadow=False,
+        clock=None,
     ):
         self.config = engine_config
         self.run_id = run_id.hex() if isinstance(run_id, bytes) else run_id
@@ -109,6 +172,10 @@ class ViewerPublisher:
         self.dt = physics_dt_us
         self.follow = follow
         self.no_shadow = no_shadow
+        # Completion-side host clock; ``publish`` runs right after the engine
+        # step, so this stamp never comes from the sender or the viewer.
+        self.clock = clock or _monotonic_us
+        self.rate = CompletedRate(physics_dt_us)
         # The launcher hands the viewer one end of its private AF_UNIX
         # SOCK_SEQPACKET socketpair before start().  It is an inherited fd in
         # this process; the launcher closes its own copy after Popen.
@@ -124,9 +191,10 @@ class ViewerPublisher:
         self.dropped = self.superseded = self.sent = 0
         self.last_step = -1
         # Latest-wins display slot. The engine worker only binds an immutable
-        # (physics_step, qpos tuple, released) sample under ``slot_lock``; the
-        # independent sender serialises the newest one at its own 30 Hz pace.
-        # No JSON and no renderer wait can therefore delay a completed step.
+        # (physics_step, qpos tuple, released, completion host stamp, rate)
+        # sample under ``slot_lock``; the independent sender serialises the
+        # newest one at its own 30 Hz pace. No JSON and no renderer wait can
+        # therefore delay a completed step.
         self.pending = None
         self.latest = None
         self.application_mode = "Unknown"
@@ -235,6 +303,8 @@ class ViewerPublisher:
                             physics_step=sample[0],
                             released=sample[2],
                             application_mode=mode,
+                            sim_rate=sample[4],
+                            sim_host_us=sample[3],
                         )
                         decode(packet, self.run_id, self.asset)
                         sample = None
@@ -254,9 +324,12 @@ class ViewerPublisher:
         )
         self.sender.start()
 
-    def publish(self, qpos, physics_step, released):
+    def publish(self, qpos, physics_step, released, completed_host_us=None):
         if self.state != "ready" or physics_step <= self.last_step:
             return
+        if completed_host_us is None:
+            completed_host_us = self.clock()
+        self.rate.observe(physics_step, completed_host_us)
         # Worker-side cost is one immutable sample bind. The engine hands over
         # an owned float tuple; any other sequence is copied so a caller cannot
         # mutate a queued display sample. Encoding/validation is the sender's.
@@ -267,6 +340,8 @@ class ViewerPublisher:
                 physics_step,
                 qpos if type(qpos) is tuple else tuple(qpos),
                 released,
+                completed_host_us,
+                self.rate.ratio(),
             )
         self.last_step = physics_step
 
