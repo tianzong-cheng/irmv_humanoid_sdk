@@ -139,52 +139,8 @@ def _resolve_policy_config(run_path, policy_config):
     return policy
 
 
-def _selected_profile(layers):
-    """The profile the C++ loader would apply, matching its exact-selection rule.
-
-    The all-logical base layout consults no profile; any other selection must
-    name one exact profile or the loader rejects the run.
-    """
-    selection = layers.run.get("parallel_control_space")
-    if not isinstance(selection, dict) or not selection:
-        return None
-    if all(value == "logical_joint" for value in selection.values()):
-        return None
-    # A run without the optional profiles array is valid: the C++ loader
-    # returns the base document unchanged before it looks for a match.
-    if "parallel_control_profiles" not in layers.run:
-        return None
-    profiles = layers.run.get("parallel_control_profiles")
-    if isinstance(profiles, list):
-        for profile in profiles:
-            if isinstance(profile, dict) and profile.get("selection") == selection:
-                return profile
-    raise ValueError(
-        "parallel_control_profiles: no profile declares an exact match for "
-        "parallel_control_space"
-    )
-
-
-def _effective_policy_config(layers):
-    profile = _selected_profile(layers)
-    if profile is not None:
-        overrides = profile.get("overrides")
-        application = (
-            overrides.get("application") if isinstance(overrides, dict) else None
-        )
-        # A profile replaces the whole policy section when it names it; an
-        # omitted section keeps the base policy.
-        if isinstance(application, dict) and "policy" in application:
-            return application.get("policy")
-    return _policy_config(layers.run)
-
-
 def _resolve_policy(layers):
     return _resolve_policy_config(layers.run_path, _policy_config(layers.run))
-
-
-def _effective_policy(layers):
-    return _resolve_policy_config(layers.run_path, _effective_policy_config(layers))
 
 
 def _rebase_profile_policy_paths(run, run_path):
@@ -272,9 +228,6 @@ def prepare_snapshot(config, metadata_python=None, converter=prepare_asset):
     converted = not prepared
     directory = Path(tempfile.mkdtemp(prefix="irmv-sim-", dir="/tmp"))
     urdf, imu_link = description
-    # A prepared asset only needs the policy the selected profile will load; a
-    # conversion must attest the logical base policy in its manifest.
-    policy = _effective_policy(layers) if prepared else _resolve_policy(layers)
     base_policy = _policy_reference(layers.run_path, _policy_config(layers.run))
     bundle = None
     if prepared:
@@ -283,6 +236,9 @@ def prepare_snapshot(config, metadata_python=None, converter=prepare_asset):
         simulation["model_path"] = str(layers.simulation_model_path())
         simulation["socket_directory"] = str(directory / "run")
     else:
+        # Conversion still attests the base local policy. Reusing a prepared
+        # asset leaves local policy admission to the normalized launcher.
+        policy = _resolve_policy(layers)
         if metadata_python is None:
             metadata_python = metadata_interpreter()
         options = {}

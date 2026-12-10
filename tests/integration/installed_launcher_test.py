@@ -351,47 +351,33 @@ def main() -> int:
         (work / "sim-instance.json").write_text(
             json.dumps(dict(schema_version=1, backend="sim")) + "\n"
         )
-        for source in ("none", "external"):
-            web = subprocess.run(
-                [
-                    str(entry),
-                    "--config",
-                    str(sim_config),
-                    "--web",
-                    "--locomotion-source",
-                    source,
-                ],
-                cwd=str(work),
-                env=environment,
-                capture_output=True,
-                text=True,
-                timeout=30,
+        web = subprocess.run(
+            [
+                str(entry),
+                "--config",
+                str(sim_config),
+                "--web",
+                "--locomotion-source",
+                "external",
+            ],
+            cwd=str(work),
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if (
+            web.returncode != 2
+            or "invalid choice: 'external'" not in web.stderr
+            or studio_started.exists()
+            or sim_launcher_started.exists()
+        ):
+            print(
+                "the installed --web did not reject the removed external source "
+                f"before starting a process\n{web.stdout}{web.stderr}",
+                file=sys.stderr,
             )
-            if web.returncode == 0:
-                print(
-                    f"the installed --web accepted the {source} simulation "
-                    f"source\n{web.stdout}{web.stderr}",
-                    file=sys.stderr,
-                )
-                return 1
-            if "requires local ONNX policy" not in web.stderr:
-                print(
-                    "the installed --web did not report the unsupported "
-                    f"simulation source {source}\n{web.stdout}{web.stderr}",
-                    file=sys.stderr,
-                )
-                return 1
-            for marker, what in (
-                (studio_started, "Studio"),
-                (sim_launcher_started, "the simulation launcher"),
-            ):
-                if marker.exists():
-                    print(
-                        f"the installed --web started {what} before rejecting "
-                        f"the {source} source\n{web.stdout}{web.stderr}",
-                        file=sys.stderr,
-                    )
-                    return 1
+            return 1
     return 0
 
 

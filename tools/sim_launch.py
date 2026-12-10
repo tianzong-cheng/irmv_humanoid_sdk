@@ -36,6 +36,7 @@ def viewer_key_allowlist(bindings):
     """The application's effective terminal bytes the GLFW view may forward."""
     effective = dict(bindings) if isinstance(bindings, dict) else {}
     effective.setdefault("bench", "b")
+    effective.setdefault("start_external", "g")
     return tuple(
         key
         for key in effective.values()
@@ -44,20 +45,19 @@ def viewer_key_allowlist(bindings):
 
 
 def key_legend(bindings):
-    """The effective terminal bindings, including the default Bench key.
-
-    Sim has the same latched Bench flow as Real. The key is shown only once,
-    with the configured remap when present and the deployment default `b`
-    otherwise.
-    """
+    """The effective terminal bindings, including the External and Bench defaults."""
     effective = dict(bindings) if isinstance(bindings, dict) else {}
     effective.setdefault("bench", "b")
+    effective.setdefault("start_external", "g")
     keys = []
     for action, key in effective.items():
         if not isinstance(key, str) or len(key) != 1:
             continue
         shown = "space" if key == " " else key
-        label = "Bench (restart to regain control)" if action == "bench" else action
+        label = {
+            "bench": "Bench (restart to regain control)",
+            "start_external": "External",
+        }.get(action, action)
         keys.append("%s=%s" % (shown, label))
     return keys
 
@@ -165,7 +165,7 @@ class Experiment:
                 if self.viewer_enabled
                 else "type in this terminal without Enter; "
             )
-            + "wait for Ready before starting locomotion.",
+            + "wait for Ready before starting locomotion or External.",
         )
         notice(
             "Stop",
@@ -209,17 +209,6 @@ class Experiment:
                     self.application_output = None
 
     def preflight(self):
-        # A simulation run needs the local policy for every produced frame; an
-        # explicit none/external source can only fail later inside the
-        # application, after the engine and both SDK processes exist. Refuse it
-        # here, before the bootstrap, the engine or any child is started -
-        # including for --check-config.
-        if self.locomotion_source in ("none", "external"):
-            raise ValueError(
-                "--locomotion-source "
-                + self.locomotion_source
-                + " is unsupported: simulation requires local ONNX policy"
-            )
         active = self.config
         if self.config.is_file():
             self.snapshot = prepare_snapshot(self.config)
@@ -239,6 +228,12 @@ class Experiment:
             )
         )
         self.directory = Path(normalized.pop("socket_directory"))
+        if self.locomotion_source == "none":
+            normalized["policy_path"] = ""
+        elif self.locomotion_source == "local" and not normalized["policy_path"]:
+            raise ValueError(
+                "--locomotion-source local requires a configured ONNX model"
+            )
         self.evidence = self.binding(normalized)
         manifest = self.evidence.get("asset")
         engine = normalized["engine_config"]
@@ -547,8 +542,8 @@ def main():
     parser.add_argument(
         "--locomotion-source",
         default=None,
-        choices=["none", "local", "external"],
-        help="select the application's locomotion source for this run",
+        choices=["none", "local"],
+        help="enable or disable local ONNX locomotion; External is entered by key",
     )
     parser.add_argument(
         "--stop-all",
@@ -565,15 +560,6 @@ def main():
     args = parser.parse_args()
     if not args.viewer and (args.camera_follow or args.no_shadow):
         parser.error("--camera-follow and --no-shadow require --viewer")
-    if args.locomotion_source in ("none", "external"):
-        # The pinned interpreter, the engine and both SDK processes all come
-        # later; an unsupported source has no chance to become valid, so the
-        # CLI rejects it before the interpreter handoff.
-        parser.error(
-            "--locomotion-source "
-            + args.locomotion_source
-            + " is unsupported: simulation requires local ONNX policy"
-        )
     if not args.simulation_worker:
         os.execvp(
             args.python,

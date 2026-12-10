@@ -169,9 +169,8 @@ def main():
     )
     parser.add_argument(
         "--locomotion-source",
-        choices=["none", "local", "external"],
-        help="select the application's locomotion source for this run; "
-        "forwarded to the application",
+        choices=["none", "local"],
+        help="enable or disable local ONNX locomotion; External is entered by key",
     )
     parser.add_argument(
         "--stop-all",
@@ -226,14 +225,6 @@ def main():
         if REAL_ENABLED and args.config is None and backend != "real":
             raise ValueError(
                 "configure a Real run or choose a config explicitly with --config"
-            )
-        if backend == "sim" and args.locomotion_source in ("none", "external"):
-            # Refuse before --web starts Studio or the selected launcher hands
-            # off to the pinned interpreter: neither can fix the source.
-            raise ValueError(
-                "--locomotion-source "
-                f"{args.locomotion_source} is unsupported: simulation "
-                "requires local ONNX policy"
             )
         viewer = [
             "--" + flag

@@ -13,7 +13,7 @@ The launcher owns only the start-up order:
 
 Usage:
   sdk_launch.py --config PATH [--domain N] [--arm-real]
-                [--locomotion-source none|local|external]
+                [--locomotion-source none|local]
                 [--runtime PATH] [--application PATH]
                 [--web-telemetry-socket PATH]
 """
@@ -39,6 +39,7 @@ MODE_KEYS = (
     ("damping", "damping"),
     ("initialize", "initialize"),
     ("start_locomotion", "locomotion"),
+    ("start_external", "External"),
     ("zero_torque", "zero torque"),
     ("bench", "Bench (restart to regain control)"),
     ("reset", "reset"),
@@ -141,9 +142,8 @@ def render_key_legend(
     """Render the configured bindings as the lines printed before the app starts.
 
     The application owns the keyboard; the launcher only shows the configured
-    keys and the effective default Bench key. Bench is advertised only for a
-    runtime that can latch a drive-disable: an armed Real run or the Sim
-    backend. Fake never claims it.
+    keys and the effective defaults for External and Bench. Bench is advertised
+    only for an armed Real run or the Sim backend, which can latch drive-disable.
     """
     try:
         document = json.loads(Path(config_path).read_text(encoding="utf-8"))
@@ -155,6 +155,8 @@ def render_key_legend(
     if backend is None:
         backend = configured_backend(config_path)
     bench_available = armed_real or backend == "sim"
+    bindings.setdefault("start_external", "g")
+    bindings.setdefault("bench", "b")
 
     def key_of(action: str) -> str | None:
         value = bindings.get(action)
@@ -166,7 +168,7 @@ def render_key_legend(
     for action, label in MODE_KEYS:
         if action == "bench" and not bench_available:
             continue
-        key = "b" if action == "bench" and action not in bindings else key_of(action)
+        key = key_of(action)
         if key is not None:
             modes.append("%s=%s" % (key, label))
     velocities = []
@@ -219,9 +221,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(add_help=True)
     parser.add_argument("--config", required=True)
     parser.add_argument("--domain", type=int, default=None)
-    parser.add_argument(
-        "--locomotion-source", default=None, choices=["none", "local", "external"]
-    )
+    parser.add_argument("--locomotion-source", default=None, choices=["none", "local"])
     parser.add_argument("--runtime", default=None)
     parser.add_argument("--application", default=None)
     parser.add_argument(

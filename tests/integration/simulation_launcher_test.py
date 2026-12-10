@@ -51,8 +51,12 @@ class LauncherTest(unittest.TestCase):
         from sdk_launch import configured_backend, render_key_legend
         from sim_launch import key_legend, viewer_key_allowlist
 
-        self.assertEqual(key_legend({}), ["b=Bench (restart to regain control)"])
+        self.assertIn("b=Bench (restart to regain control)", key_legend({}))
+        self.assertIn("g=External", key_legend({}))
         self.assertIn("b", viewer_key_allowlist({}))
+        self.assertIn("g", viewer_key_allowlist({}))
+        self.assertIn("v", viewer_key_allowlist({"start_external": "v"}))
+        self.assertNotIn("g", viewer_key_allowlist({"start_external": "v"}))
         remapped = viewer_key_allowlist({"bench": "k", "initialize": "i"})
         self.assertIn("k", remapped)
         self.assertNotIn("b", remapped)
@@ -88,42 +92,30 @@ class LauncherTest(unittest.TestCase):
             self.assertIn("k=Bench", text)
             self.assertNotIn("b=Bench", text)
 
-    def test_cli_rejects_nonlocal_source_before_interpreter(self):
+    def test_cli_rejects_removed_external_locomotion_source(self):
         import subprocess
 
-        for source in ("none", "external"):
-            with self.subTest(source=source), tempfile.TemporaryDirectory() as d:
-                marker = Path(d) / "interpreter-ran"
-                python = Path(d) / "pinned-python"
-                python.write_text(
-                    "#!/usr/bin/env python3\n"
-                    "import sys\n"
-                    "from pathlib import Path\n"
-                    f"Path({str(marker)!r}).write_text(' '.join(sys.argv[1:]))\n"
-                )
-                python.chmod(0o755)
-                result = subprocess.run(
-                    [
-                        sys.executable,
-                        str(ROOT / "tools/sim_launch.py"),
-                        "--config",
-                        str(Path(d) / "run.json"),
-                        "--runtime",
-                        str(Path(d) / "runtime"),
-                        "--application",
-                        str(Path(d) / "application"),
-                        "--python",
-                        str(python),
-                        "--locomotion-source",
-                        source,
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                )
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("requires local ONNX policy", result.stderr)
-                self.assertFalse(marker.exists(), result.stdout + result.stderr)
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "tools/sim_launch.py"),
+                "--config",
+                "unused",
+                "--runtime",
+                "unused",
+                "--application",
+                "unused",
+                "--python",
+                "unused",
+                "--locomotion-source",
+                "external",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("invalid choice: 'external'", result.stderr)
 
 
 class ModelLaunchTest(unittest.TestCase):
@@ -334,6 +326,28 @@ class ModelLaunchTest(unittest.TestCase):
                     ground_clearance_m=0.002,
                 ),
             )
+
+    def test_snapshot_reuses_prepared_asset_without_installed_onnx(self):
+        import json
+        import shutil
+
+        from simulation.model_launch import prepare_snapshot
+
+        with tempfile.TemporaryDirectory() as d:
+            config, provisioned, _ = self.fixture(d)
+            (provisioned / "policy.onnx").unlink()
+            model = provisioned / "prepared.xml"
+            model.write_text("<mujoco/>")
+            sim = provisioned / "simulation.json"
+            declaration = json.loads(sim.read_text())
+            declaration["model_path"] = model.name
+            sim.write_text(json.dumps(declaration))
+
+            snapshot = prepare_snapshot(config)
+            self.addCleanup(shutil.rmtree, snapshot.directory)
+            staged = json.loads((snapshot.directory / "simulation.json").read_text())
+            self.assertEqual(staged["model_path"], str(model))
+            self.assertEqual(Path(staged["model_path"]).read_text(), "<mujoco/>")
 
     def test_legacy_prepared_simulation_is_untouched(self):
         import json
@@ -725,33 +739,50 @@ class OwnershipTest(unittest.TestCase):
                 0 if runner_code == 0 and codes == [0, 0] and proven else 1,
             )
 
-    def test_nonlocal_source_fails_before_check_or_engine(self):
+    def test_none_preflight_validates_prepared_asset_not_disabled_local_policy(self):
+        import json
         from unittest.mock import patch
 
-        for source in ("none", "external"):
-            with self.subTest(source=source):
-                with tempfile.TemporaryDirectory() as d:
-                    owner, normalize = self.fixture(d)
-                    owner.locomotion_source = source
-                    with (
-                        normalize as normalize_call,
-                        patch("sim_launch.subprocess.Popen") as spawn,
-                    ):
-                        with self.assertRaisesRegex(
-                            ValueError, "requires local ONNX policy"
-                        ):
-                            owner.start()
-                        normalize_call.assert_not_called()
-                        spawn.assert_not_called()
-                    self.assertIsNone(owner.runner)
-                    self.assertFalse(owner.directory_owned)
-                    # --check-config runs the same preflight.
-                    with normalize as normalize_call:
-                        with self.assertRaisesRegex(
-                            ValueError, "requires local ONNX policy"
-                        ):
-                            owner.preflight()
-                        normalize_call.assert_not_called()
+        from sim_launch import Experiment
+        from simulation.assets import closure
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            model = root / "robot.xml"
+            model.write_text("<mujoco/>")
+            asset = closure(model)
+            model.with_suffix(".manifest.json").write_text(
+                json.dumps(dict(prepared_closure=asset, policy_sha256="a" * 64))
+            )
+            normalized = dict(
+                socket_directory=str(root / "run"),
+                engine_digest="c" * 64,
+                engine_config=dict(model_path=str(model)),
+                asset_digest=asset["digest"],
+                policy_path=str(root / "not-installed.onnx"),
+            )
+            owner = Experiment(
+                root / "config",
+                root / "runtime",
+                root / "application",
+                locomotion_source="none",
+            )
+            with (
+                patch("simulation.assets.engine_identity", return_value=("c" * 64, {})),
+                patch(
+                    "sim_launch.subprocess.check_output",
+                    return_value=json.dumps(normalized),
+                ),
+            ):
+                owner.preflight()
+                self.assertIsNone(owner.evidence["policy_sha256"])
+                owner.locomotion_source = "local"
+                with self.assertRaises(FileNotFoundError):
+                    owner.preflight()
+                owner.locomotion_source = "none"
+                model.write_text('<mujoco model="changed"/>')
+                with self.assertRaisesRegex(ValueError, "asset closure"):
+                    owner.preflight()
 
     def test_clean_exit_preserves_runtime_unless_stop_all(self):
         from unittest.mock import Mock
