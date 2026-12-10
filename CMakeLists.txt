@@ -1913,6 +1913,18 @@ if(IRMV_BUILD_APPLICATION)
   set_tests_properties(simulation_lockstep_test PROPERTIES LABELS integration RUN_SERIAL TRUE TIMEOUT 120 WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
 endif()
 
+if(IRMV_BUILD_APPLICATION AND TARGET external_producer)
+  # The Sim external acceptance: the real application and runtime in the
+  # lockstep coordinator, plus the real reference producer on the same private
+  # domain. It is the only entry that proves the producer's raw frames enter
+  # execution only through the application's own control-phase inventory.
+  add_test(NAME simulation_external_test COMMAND "${Python3_EXECUTABLE}"
+    "${PROJECT_SOURCE_DIR}/tests/integration/simulation_external_test.py"
+    "$<TARGET_FILE:application>" "$<TARGET_FILE:robot_runtime>"
+    "$<TARGET_FILE:external_producer>" "${CMAKE_CURRENT_BINARY_DIR}")
+  set_tests_properties(simulation_external_test PROPERTIES LABELS integration RUN_SERIAL TRUE TIMEOUT 300 WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+endif()
+
 if(IRMV_BUILD_APPLICATION)
   add_test(NAME simulation_lifecycle_test COMMAND "${Python3_EXECUTABLE}"
     "${PROJECT_SOURCE_DIR}/tests/integration/simulation_lifecycle_test.py" "${CMAKE_CURRENT_BINARY_DIR}")
