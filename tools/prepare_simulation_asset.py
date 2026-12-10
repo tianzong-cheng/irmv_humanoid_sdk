@@ -415,6 +415,12 @@ def _prepare_asset(
             raise ValueError("mesh basename collision")
         dest.write_text(stl_obj(source_path.read_bytes()))
         node.set("filename", str(dest))
+    # A URDF may carry its own MuJoCo extension element (compiler hints). The
+    # converted scene needs exactly one, with the converter's compiler choice,
+    # so replace any supplied extension instead of appending a second element
+    # the MuJoCo XML parser rejects as repeated.
+    for existing in root.findall("mujoco"):
+        root.remove(existing)
     ext = ET.SubElement(root, "mujoco")
     ET.SubElement(
         ext,

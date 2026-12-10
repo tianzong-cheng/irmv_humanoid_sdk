@@ -257,6 +257,65 @@ class ValidationTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_model(model, dict(config, imu_body="missing"))
 
+    def test_urdf_mujoco_extension_is_replaced_not_duplicated(self):
+        """A source <mujoco> hint must not become a second root element."""
+        import json
+        import tempfile
+
+        import mujoco
+        from prepare_simulation_asset import prepare_asset
+
+        inertia = '<inertial><mass value="1"/><inertia ixx=".1" iyy=".1" izz=".1" ixy="0" ixz="0" iyz="0"/></inertial>'
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            urdf = p / "robot.urdf"
+            urdf.write_text(f"""<robot name="with-extension">
+              <mujoco><compiler balanceinertia="true" discardvisual="true"/></mujoco>
+              <link name="base">{inertia}<collision><origin xyz="0 0 -.1"/><geometry><box size=".2 .2 .1"/></geometry></collision></link>
+              <link name="leg">{inertia}</link>
+              <joint name="knee_joint" type="revolute"><parent link="base"/><child link="leg"/><origin xyz="0 0 -.2"/><axis xyz="0 1 0"/><limit lower="-1" upper="1" effort="10" velocity="10"/></joint>
+            </robot>""")
+            model = p / "model.json"
+            model.write_text(
+                json.dumps(
+                    dict(
+                        schema_version=1,
+                        joints=[
+                            dict(
+                                name="knee_joint",
+                                position_min=-1,
+                                position_max=1,
+                                velocity_limit=10,
+                                torque_limit=10,
+                            )
+                        ],
+                    )
+                )
+            )
+            profile = p / "simulation.json"
+            profile.write_text(
+                json.dumps(
+                    dict(
+                        schema_version=1,
+                        engine="mujoco_warp",
+                        physics_dt_us=1000,
+                        physics=dict(
+                            self_collision=False,
+                            foot_armature=0.01,
+                            leg_armature=0.01,
+                            joint_damping=0,
+                            joint_frictionloss=0,
+                            contact_friction=[1, 0.005, 0.0001],
+                            ground_clearance_m=0.002,
+                        ),
+                    )
+                )
+            )
+            bundle = prepare_asset(urdf, p / "prepared", profile, model)
+            text = bundle["path"].read_text()
+            self.assertEqual(text.count("<mujoco"), 1)
+            self.assertIsNotNone(mujoco.MjModel.from_xml_path(str(bundle["path"])))
+
     def test_shared_converter_uses_model_order_for_reversed_policy(self):
         """Real CPU converter regression: reversed policy order, model stance."""
         import hashlib
