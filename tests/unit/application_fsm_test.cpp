@@ -2173,6 +2173,180 @@ int ExternalModeRefusalAndTimeout() {
   return 0;
 }
 
+// A stop while an EnterExternal request is still pending withdraws the
+// proposal, not the Ready context the runtime is still publishing. Reading that
+// live old context while the Damping request is on the wire must stay legal and
+// must not replace the stop with a ZeroTorque one.
+int ExternalPendingStopKeepsReadyContext() {
+  Harness h;
+  CHECK(ToStandby(h) == 0);
+  CHECK(ToReady(h) == 0);
+  const Id producer = MakeId(0x70);
+  h.fsm().OfferExternalCandidate(
+      ExternalFrame(h, producer, 100, h.published().state_seq, 0.3),
+      h.now_us());
+  static_cast<void>(h.Step(InputEvent::StartExternal));
+  CHECK(h.client().request_pending());
+  CHECK(h.last_request() != nullptr);
+  if (h.last_request() == nullptr) {
+    return 1;
+  }
+  CHECK(h.last_request()->operation == Operation::EnterExternal);
+
+  BehaviorStep step = h.Step(InputEvent::Damping);
+  CHECK(step.state == BehaviorState::Ready);
+  CHECK(step.fault_cause == FaultCause::None);
+  CHECK(h.last_request_of(Operation::Damping) != nullptr);
+  CHECK(!h.fsm().external_owned());
+  CHECK(h.client().request_pending());
+
+  // The runtime has not applied the stop yet and still reports the old Ready
+  // hold under this application's producer/epoch. None of these Steps may
+  // latch it as unexpected, and none may ask for ZeroTorque.
+  for (int index = 0; index < 8; ++index) {
+    step = h.Step();
+    CHECK(step.state == BehaviorState::Ready);
+    CHECK(step.fault_cause == FaultCause::None);
+    CHECK(step.runtime_state == ExecutionState::Tracking);
+    CHECK(!h.fsm().external_owned());
+    CHECK(h.last_request_of(Operation::ZeroTorque) == nullptr);
+  }
+
+  h.lower.state = ExecutionState::Damping;
+  h.lower.output = OutputAction::Damping;
+  CHECK(h.Answer());
+  step = h.Step();
+  CHECK(step.state == BehaviorState::Damping);
+  CHECK(step.fault_cause == FaultCause::None);
+  CHECK(!h.fsm().external_owned());
+  return 0;
+}
+
+// A pending external request is not a Ready emission: pressing the key must not
+// restart the Ready-hold target interval, and a refusal must leave the hold's
+// own schedule intact. The Step that reads a due hold even while it starts the
+// request still emits it.
+int ExternalPendingDoesNotDelayReadyHold() {
+  Harness h;
+  CHECK(ToStandby(h) == 0);
+  CHECK(ToReady(h) == 0);
+  const TimeUs advance = 70'000;
+  CHECK(advance < h.config().runtime.timeouts.command_us);
+  CHECK(advance > h.config().supervision.target_period_us);
+  const Id producer = MakeId(0x70);
+  h.fsm().OfferExternalCandidate(
+      ExternalFrame(h, producer, 100, h.published().state_seq, 0.3),
+      h.now_us());
+  BehaviorStep step = h.Step(InputEvent::StartExternal, advance);
+  CHECK(step.state == BehaviorState::Ready);
+  CHECK(step.send_command);
+  CHECK(step.command.producer_id == h.lower.producer);
+  CHECK(step.command.epoch == h.lower.epoch);
+  CHECK(h.client().request_pending());
+  const ExecutionRequest *request = h.last_request();
+  CHECK(request != nullptr);
+  if (request == nullptr) {
+    return 1;
+  }
+  CHECK(request->operation == Operation::EnterExternal);
+
+  // The refusal moves the behaviour back to the old hold without losing its
+  // schedule: the next due hold is still emitted.
+  CHECK(h.Reject(RejectReason::Discontinuity));
+  step = h.Step(InputEvent::None, h.config().supervision.target_period_us);
+  CHECK(step.state == BehaviorState::Ready);
+  CHECK(!h.fsm().external_owned());
+  CHECK(step.send_command);
+  return 0;
+}
+
+// A local request may not be armed while EnterExternal is pending: the local
+// inference failure would otherwise latch the whole behaviour after the
+// external context had already been confirmed. Promotion clears any local work.
+int ExternalPendingBlocksLocalArming() {
+  Harness h;
+  CHECK(ToStandby(h) == 0);
+  CHECK(ToReady(h) == 0);
+
+  // A local request armed before the external attempt is superseded by it.
+  CHECK(h.Step(InputEvent::StartLocomotion).locomotion_armed);
+  const Id producer = MakeId(0x70);
+  h.fsm().OfferExternalCandidate(
+      ExternalFrame(h, producer, 100, h.published().state_seq, 0.3),
+      h.now_us());
+  BehaviorStep step = h.Step(InputEvent::StartExternal);
+  CHECK(step.state == BehaviorState::Ready);
+  CHECK(!step.locomotion_armed);
+  const std::size_t requests = h.sink().requests.size();
+
+  // Arming while the external request is pending is refused, and an offered
+  // local candidate cannot become a second request.
+  step = h.Step(InputEvent::StartLocomotion);
+  CHECK(!step.locomotion_armed);
+  h.fsm().OfferLocomotionCandidate(LocomotionFrame(h, 0.25, 0, kNoId),
+                                   h.now_us());
+  step = h.Step();
+  CHECK(!step.locomotion_armed);
+  CHECK(h.sink().requests.size() == requests);
+
+  // The external context is confirmed; no local work or arming survives it.
+  h.EnterTracking();
+  CHECK(h.Answer());
+  step = h.Step();
+  CHECK(step.state == BehaviorState::External);
+  CHECK(!step.locomotion_armed);
+  return 0;
+}
+
+// Leaving External: the context is kept while the stop is still in flight, and
+// the confirmed non-tracking stop clears the external ownership so the final
+// display is not External/owned over a Damping runtime.
+int ExitFromExternalClearsOwnership() {
+  Harness h;
+  CHECK(ToStandby(h) == 0);
+  CHECK(ToReady(h) == 0);
+  const Id producer = MakeId(0x70);
+  h.fsm().OfferExternalCandidate(
+      ExternalFrame(h, producer, 100, h.published().state_seq, 0.3),
+      h.now_us());
+  static_cast<void>(h.Step(InputEvent::StartExternal));
+  h.EnterTracking();
+  CHECK(h.Answer());
+  CHECK(h.Step().state == BehaviorState::External);
+  CHECK(h.fsm().external_owned());
+
+  BehaviorStep step = h.Step(InputEvent::Exit);
+  CHECK(step.state == BehaviorState::External);
+  CHECK(h.fsm().external_owned());
+  CHECK(!step.exit_ready);
+  CHECK(h.last_request_of(Operation::Damping) != nullptr);
+
+  // Still Tracking under the pinned owner: the exit is not proven yet and the
+  // ownership may not be dropped while the stop is in flight.
+  for (int index = 0; index < 8; ++index) {
+    step = h.Step();
+    CHECK(step.state == BehaviorState::External);
+    CHECK(step.fault_cause == FaultCause::None);
+    CHECK(h.fsm().external_owned());
+    CHECK(!step.exit_ready);
+  }
+
+  h.lower.state = ExecutionState::Damping;
+  h.lower.output = OutputAction::Damping;
+  h.lower.producer = kNoId;
+  h.lower.epoch = 0;
+  CHECK(h.Answer());
+  step = h.Step();
+  CHECK(step.exit_ready);
+  CHECK(step.exit_stop_confirmed);
+  CHECK(step.state == BehaviorState::Damping);
+  CHECK(!h.fsm().external_owned());
+  CHECK(h.fsm().external_producer() == kNoId);
+  CHECK(h.fsm().external_epoch() == 0);
+  CHECK(h.fsm().external_first_command_seq() == 0);
+  return 0;
+}
+
 // After A's context ends, only a fresh key press may take over another source,
 // and it does so with a new epoch.
 int ExternalModeLaterReentry() {
@@ -2675,6 +2849,10 @@ int main() {
   failures += ExternalModeActivation();
   failures += ExternalModeRefusalAndTimeout();
   failures += ExternalModeLaterReentry();
+  failures += ExternalPendingStopKeepsReadyContext();
+  failures += ExternalPendingDoesNotDelayReadyHold();
+  failures += ExternalPendingBlocksLocalArming();
+  failures += ExitFromExternalClearsOwnership();
   failures += LocomotionRequestToleratesTheReplacedContext();
   failures += RejectedLocomotionPreservesReadyHold();
   failures += BenchRequiresFreshBackendZeroTorqueAndCannotBeReversed();

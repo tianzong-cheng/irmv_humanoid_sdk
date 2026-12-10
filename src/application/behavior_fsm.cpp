@@ -315,8 +315,14 @@ bool BehaviorFsm::BeginZeroTorqueStop(protocol::TimeUs now_us) {
 bool BehaviorFsm::BeginStop(protocol::Operation operation, Pending kind,
                             protocol::TimeUs now_us) {
   // A stop is the withdrawal of every authorization this behaviour held; the
-  // frames of the locomotion source are part of it.
+  // frames of the locomotion source are part of it. A pending external proposal
+  // is withdrawn now; an already-confirmed external owner stays pinned until
+  // the lower layer actually leaves its Tracking context, or the still-live
+  // state would be misread as an unexpected context mid-stop.
   CancelLocomotion();
+  if (state_ != BehaviorState::External) {
+    CancelExternal();
+  }
   if (client_.request_pending() && pending_operation_ == operation) {
     // A stop of the same operation is already on the wire and owns the
     // decision: the client resends the identical payload inside the deadline.
@@ -407,9 +413,9 @@ bool BehaviorFsm::ExpectedTracking(const protocol::RobotState &state) const {
     // share.
     return true;
   }
-  // The context the tracking request still on its way proposes.
-  if (pending_ == Pending::Tracking && state.producer_id == pending_producer_ &&
-      state.epoch == pending_epoch_) {
+  // The context the tracking or external request still on its way proposes.
+  if ((pending_ == Pending::Tracking || pending_ == Pending::External) &&
+      state.producer_id == pending_producer_ && state.epoch == pending_epoch_) {
     return true;
   }
   // The context that was live until that request was proposed: the runtime
@@ -513,7 +519,13 @@ void BehaviorFsm::ExitStep(protocol::TimeUs now_us, const ClientView &view,
     pending_ = Pending::None;
     if (stopped) {
       // The only exit that may be called a damping stop: a fresh state that
-      // shows it.
+      // shows it. The external mode is over with the stop, so the final display
+      // names Damping rather than an External owner over a stopped runtime. The
+      // ownership was deliberately kept while the stop was still in flight.
+      CancelExternal();
+      if (state_ == BehaviorState::External) {
+        state_ = BehaviorState::Damping;
+      }
       exit_ready_ = true;
       exit_stop_confirmed_ = true;
       return;
@@ -569,14 +581,11 @@ void BehaviorFsm::ConsumeOutcome(protocol::TimeUs now_us,
           CancelInitialization();
         }
       } else if (pending_ == Pending::External) {
-        // A refused external takeover is exactly a refused locomotion one from
-        // the Ready hold's point of view: the old context the runtime kept
-        // publishing is restored, so its generator keeps feeding the old epoch
-        // and the machine does not manufacture a command timeout.
-        tracking_active_ = have_previous_tracking_;
-        tracking_producer_ = previous_tracking_producer_;
-        tracking_epoch_ = previous_tracking_epoch_;
+        // The proposal never replaced the Ready context, so a refusal only
+        // withdraws the proposal: the old hold keeps its producer, epoch and
+        // emission schedule.
         CancelExternal();
+        DropPreviousTracking();
       }
       pending_ = Pending::None;
       return;
@@ -658,24 +667,24 @@ BehaviorFsm::Confirmation BehaviorFsm::ApplyConfirmation(
       if (state.execution_state != protocol::ExecutionState::Tracking) {
         return Confirmation::Deferred;
       }
-      if (state.producer_id != tracking_producer_ ||
-          state.epoch != tracking_epoch_) {
+      if (state.producer_id != external_producer_ ||
+          state.epoch != external_epoch_) {
         // The runtime applied a context this request did not propose. The
-        // pinned owner is worthless and no local frame may follow it.
-        CancelInitialization();
+        // proposed owner is worthless, but the Ready context that was live
+        // before the proposal is not: it stays expected until a stop or a
+        // fault withdraws it.
         CancelExternal();
         return Confirmation::Applied;
       }
-      // The Ready hold is over: External owns the output and neither the old
-      // Ready generator nor the local source publishes while it holds.
-      external_producer_ = tracking_producer_;
-      external_epoch_ = tracking_epoch_;
+      // The Ready hold is over: External owns the output, and any local work
+      // the operator had armed stops with the promotion. Neither the old Ready
+      // generator nor the local source publishes while External holds.
       external_first_seq_ = pending_external_seq_;
       external_first_frame_ = pending_external_frame_;
+      CancelLocomotion();
       CancelInitialization();
       pending_external_ = false;
       state_ = BehaviorState::External;
-      DropPreviousTracking();
       return Confirmation::Applied;
     case Pending::Tracking:
       if (fault_cause_ != FaultCause::None) {
@@ -832,7 +841,7 @@ void BehaviorFsm::OrdinaryRequests(protocol::TimeUs now_us, InputEvent event,
         // request follows once a first frame produced from a fresh state is
         // available, which is what keeps the authorization and its first frame
         // atomic.
-        if (state_ == BehaviorState::Ready) {
+        if (state_ == BehaviorState::Ready && !pending_external_) {
           locomotion_armed_ = true;
         }
       } else if (event == InputEvent::StartExternal) {
@@ -1319,10 +1328,11 @@ void BehaviorFsm::TryStartExternal(protocol::TimeUs now_us,
   const protocol::Sequence epoch = client_.next_epoch();
   protocol::JointCommand first = candidate;
   first.epoch = epoch;
-  // The context the runtime keeps publishing until this request is applied is
-  // remembered before the proposal replaces it, so a state of the still-live
-  // Ready hold crossing the request is not read as an unexpected context.
-  RememberConfirmedTracking();
+  // The proposal does not replace the confirmed Ready context: the runtime
+  // keeps publishing that context until it applies the request, and a stop may
+  // withdraw this proposal while the old hold is still live. The pending
+  // branch of ExpectedTracking accepts the proposed identity; tracking_active_
+  // continues to name the old hold.
   // A local request the operator armed but never sent is superseded by this
   // one; the confirmed Ready context is untouched.
   DropLocalLocomotionRequest();
@@ -1340,9 +1350,6 @@ void BehaviorFsm::TryStartExternal(protocol::TimeUs now_us,
   }
   external_producer_ = first.producer_id;
   external_epoch_ = epoch;
-  tracking_active_ = true;
-  tracking_producer_ = first.producer_id;
-  tracking_epoch_ = epoch;
   pending_ = Pending::External;
   pending_operation_ = protocol::Operation::EnterExternal;
   pending_producer_ = first.producer_id;
@@ -1350,10 +1357,8 @@ void BehaviorFsm::TryStartExternal(protocol::TimeUs now_us,
   pending_external_ = true;
   pending_external_seq_ = first.command_seq;
   pending_external_frame_ = first;
-  // The first frame travelled inside the request: the next Ready-hold target is
-  // due one target period later if the runtime rejects the takeover.
-  have_target_ = true;
-  last_target_us_ = now_us;
+  // The Ready hold's own emission schedule is not touched: this request is not
+  // a Ready target, and a refusal must not delay the next hold frame.
   DropExternalCandidate();
 }
 
