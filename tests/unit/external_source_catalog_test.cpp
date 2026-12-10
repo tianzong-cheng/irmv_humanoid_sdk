@@ -381,6 +381,132 @@ int SelectedUnaffectedByLaterSource() {
   return 0;
 }
 
+// A capacity refusal is fenced for exactly as long as the refused sample could
+// still be fresh. Peer expiry alone must not clear the fence while an omitted,
+// slightly newer ninth source is still inside its own window.
+int OverflowFenceTracksOmittedDeadline() {
+  ExternalSourceCatalog catalog = MakeCatalog(1'000);
+  for (std::size_t index = 0; index < kExternalSourceCapacity; ++index) {
+    const ExternalTarget target =
+        MakeTarget(static_cast<std::uint8_t>(index + 1), 1, 1'000);
+    CHECK(catalog.Offer(target, 1'000) == ExternalOfferResult::Accepted);
+  }
+
+  const ExternalTarget omitted = MakeTarget(9, 1, 1'050);
+  CHECK(catalog.Offer(omitted, 1'050) == ExternalOfferResult::CapacityExceeded);
+  CHECK(catalog.overflowed());
+
+  // The eight cached peers crossed their deadline at 2000, but the omitted
+  // sample is 50 us newer and could still be fresh until 2050.
+  ExternalSelection selection = catalog.Select(2'001);
+  CHECK(selection.kind == ExternalSelectionKind::Ambiguous);
+  CHECK(selection.eligible_count == 0);
+  CHECK(catalog.overflowed());
+  selection = catalog.Select(2'050);
+  CHECK(selection.kind == ExternalSelectionKind::Ambiguous);
+
+  // Only after its own deadline has passed can the fence clear; nothing else
+  // is left fresh, so the enumeration is then legitimately empty.
+  selection = catalog.Select(2'051);
+  CHECK(selection.kind == ExternalSelectionKind::None);
+  CHECK(!catalog.overflowed());
+  return 0;
+}
+
+// A transient pressure report is bounded rather than permanent, both with the
+// compatibility no-argument form and with an exact observed time. A
+// continuously streaming source must become uniquely selectable again once the
+// pressure window has passed.
+int PressureFenceIsBounded() {
+  ExternalSourceCatalog catalog = MakeCatalog(1'000);
+  const ExternalTarget first = MakeTarget(0x11, 1, 1'000);
+  CHECK(catalog.Offer(first, 1'000) == ExternalOfferResult::Accepted);
+
+  catalog.MarkDiscoveryIncomplete();
+  CHECK(catalog.overflowed());
+  // The first observation anchors the untimed report at 1000; the fence lasts
+  // through 2000.
+  CHECK(catalog.Select(1'000).kind == ExternalSelectionKind::Ambiguous);
+  const ExternalTarget second = MakeTarget(0x11, 2, 1'500);
+  CHECK(catalog.Offer(second, 1'500) == ExternalOfferResult::Replaced);
+  CHECK(catalog.Select(2'000).kind == ExternalSelectionKind::Ambiguous);
+  ExternalSelection selection = catalog.Select(2'001);
+  CHECK(selection.kind == ExternalSelectionKind::Unique);
+  CHECK(SameTarget(selection.source.target, second));
+  CHECK(!catalog.overflowed());
+
+  // The timestamped form anchors the exact receive time and expires relative
+  // to it, not to when the next selection happens to run.
+  catalog.MarkDiscoveryIncomplete(3'000);
+  CHECK(catalog.Select(3'500).kind == ExternalSelectionKind::Ambiguous);
+  const ExternalTarget third = MakeTarget(0x11, 3, 3'500);
+  CHECK(catalog.Offer(third, 3'500) == ExternalOfferResult::Replaced);
+  CHECK(catalog.Select(4'000).kind == ExternalSelectionKind::Ambiguous);
+  selection = catalog.Select(4'001);
+  CHECK(selection.kind == ExternalSelectionKind::Unique);
+  CHECK(SameTarget(selection.source.target, third));
+  CHECK(!catalog.overflowed());
+  return 0;
+}
+
+// An out-of-order offer with an older receive time must not reap a cached
+// sample that is newer than that offer. Reclaim is age-based only after the
+// cached entry's own deadline has passed.
+int ReapDoesNotRemoveFutureSample() {
+  ExternalSourceCatalog catalog = MakeCatalog(1'000);
+  for (std::size_t index = 0; index < kExternalSourceCapacity - 1; ++index) {
+    const ExternalTarget peer =
+        MakeTarget(static_cast<std::uint8_t>(index + 1), 1, 1);
+    CHECK(catalog.Offer(peer, 1) == ExternalOfferResult::Accepted);
+  }
+  const ExternalTarget newer = MakeTarget(0x70, 1, 1'100);
+  CHECK(catalog.Offer(newer, 1'100) == ExternalOfferResult::Accepted);
+  CHECK(catalog.size() == kExternalSourceCapacity);
+
+  const ExternalTarget older_offer = MakeTarget(0x71, 1, 1'000);
+  CHECK(catalog.Offer(older_offer, 1'050) == ExternalOfferResult::Accepted);
+  CHECK(catalog.size() == 2);
+
+  ExternalSourceView latest;
+  CHECK(catalog.LatestFor(newer.producer_id, 1'200, &latest));
+  CHECK(SameTarget(latest.target, newer));
+  CHECK(catalog.LatestFor(older_offer.producer_id, 1'200, &latest));
+  CHECK(SameTarget(latest.target, older_offer));
+  return 0;
+}
+
+// A fresh but execution-ineligible source must not turn a single eligible A
+// into "ambiguous"; the predicate filters views before counting. The discovery
+// fence still dominates the predicate.
+int PredicateSelection() {
+  ExternalSourceCatalog catalog = MakeCatalog();
+  const ExternalTarget a = MakeTarget(0x11, 1, 1'000);
+  const ExternalTarget b = MakeTarget(0x22, 1, 1'000);
+  CHECK(catalog.Offer(a, 1'000) == ExternalOfferResult::Accepted);
+  CHECK(catalog.Offer(b, 1'000) == ExternalOfferResult::Accepted);
+  CHECK(catalog.Select(1'100).kind == ExternalSelectionKind::Ambiguous);
+
+  const auto only_a = [&b](const ExternalSourceView &view) {
+    return view.target.producer_id != b.producer_id;
+  };
+  ExternalSelection selection = catalog.Select(1'100, only_a);
+  CHECK(selection.kind == ExternalSelectionKind::Unique);
+  CHECK(selection.eligible_count == 1);
+  CHECK(SameTarget(selection.source.target, a));
+
+  const auto none = [](const ExternalSourceView &) { return false; };
+  CHECK(catalog.Select(1'100, none).kind == ExternalSelectionKind::None);
+
+  // Pressure is independent of the predicate: one otherwise-eligible A is
+  // still not unique while discovery may be incomplete.
+  catalog.MarkDiscoveryIncomplete(1'100);
+  selection = catalog.Select(1'100, only_a);
+  CHECK(selection.kind == ExternalSelectionKind::Ambiguous);
+  CHECK(selection.eligible_count == 1);
+  CHECK(catalog.overflowed());
+  return 0;
+}
+
 // Full identities, not a global newest: two sources may carry the same
 // sequence, stamp and frame and still stay distinct entries.
 int FullIdentities() {
@@ -415,6 +541,10 @@ int main() {
   CHECK(RuntimeAndLayoutMismatch() == 0);
   CHECK(CapacityOverflow() == 0);
   CHECK(SelectedUnaffectedByLaterSource() == 0);
+  CHECK(OverflowFenceTracksOmittedDeadline() == 0);
+  CHECK(PressureFenceIsBounded() == 0);
+  CHECK(ReapDoesNotRemoveFutureSample() == 0);
+  CHECK(PredicateSelection() == 0);
   CHECK(FullIdentities() == 0);
   std::cout << "[external_source_catalog_test] all catalog cases passed\n";
   return 0;

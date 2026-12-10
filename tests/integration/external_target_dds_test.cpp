@@ -286,6 +286,23 @@ int main() {
   std::cout << "[external_target_dds_test] after B flood a_seq="
             << received.a_sequence << " b_seq=" << received.b_sequence << '\n';
 
+  // DDS delivers A:11, then an older A:10, before the consumer drains. The
+  // handoff high-water mark must keep A:11: an older sample may not replace a
+  // newer unread one just because it arrived later at the slot.
+  const std::uint64_t stale_before = transport.stale_sample_count();
+  writer.write(MakeWire(kProducerASeed, 11, NowUs(), "layout-a"));
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  writer.write(MakeWire(kProducerASeed, 10, NowUs(), "layout-a"));
+  std::this_thread::sleep_for(std::chrono::milliseconds(80));
+  received = Received{};
+  received.Drain(transport, test_start_us);
+  CHECK(received.saw_a);
+  CHECK(received.a_sequence == 11);
+  CHECK(transport.stale_sample_count() > stale_before);
+  std::cout << "[external_target_dds_test] decreasing order kept a_seq="
+            << received.a_sequence
+            << " stale=" << transport.stale_sample_count() << '\n';
+
   // A malformed payload is rejected whole, counted, and raises the pressure
   // fence the consumer turns into a fail-closed selection.
   const wire::ExternalTarget invalid =
@@ -322,7 +339,7 @@ int main() {
   std::array<ExternalTargetSample, kExternalTargetDdsCapacity> samples;
   const bool catalog_fed = RepeatUntil(
       [&]() {
-        writer.write(MakeWire(kProducerASeed, 3, NowUs(), "layout-a"));
+        writer.write(MakeWire(kProducerASeed, 12, NowUs(), "layout-a"));
         writer.write(MakeWire(kProducerBSeed, 700, NowUs(), "layout-a"));
       },
       [&]() {
@@ -351,9 +368,120 @@ int main() {
   CHECK(catalog.Select(NowUs()).kind == ExternalSelectionKind::Ambiguous);
   ExternalSourceView latest;
   CHECK(catalog.LatestFor(MakeId(kProducerASeed), NowUs(), &latest));
-  CHECK(latest.target.sequence >= 3);
+  CHECK(latest.target.sequence >= 12);
   CHECK(catalog.LatestFor(MakeId(kProducerBSeed), NowUs(), &latest));
   CHECK(latest.target.sequence >= 700);
+
+  // Resource-capacity path: make A's slot live, fill every remaining handoff
+  // slot, then refuse a new identity and still store an update of A. The drain
+  // that returns A must also carry the pressure raised by the refusal.
+  writer.write(MakeWire(kProducerASeed, 13, NowUs(), "layout-a"));
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  const std::array<std::uint8_t, kExternalSourceCapacity> fill_seeds = {
+      0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57};
+  const bool slots_full = RepeatUntil(
+      [&]() {
+        for (const std::uint8_t seed : fill_seeds) {
+          writer.write(MakeWire(seed, 1, NowUs(), "layout-a"));
+        }
+      },
+      [&]() {
+        return transport.source_slot_count() == kExternalSourceCapacity;
+      });
+  CHECK(slots_full);
+
+  std::array<ExternalTargetSample, kExternalSourceCapacity> slot_samples;
+  (void)transport.TakeSamples(slot_samples.data(), slot_samples.size());
+
+  const std::uint64_t pressure_before = transport.slot_pressure_count();
+  const bool refused_new = RepeatUntil(
+      [&]() { writer.write(MakeWire(0x60, 1, NowUs(), "layout-a")); },
+      [&]() { return transport.slot_pressure_count() > pressure_before; });
+  CHECK(refused_new);
+
+  writer.write(MakeWire(kProducerASeed, 14, NowUs(), "layout-a"));
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  const auto capacity_batch =
+      transport.TakeSamples(slot_samples.data(), slot_samples.size());
+  CHECK(capacity_batch.discovery_incomplete);
+  bool saw_a14 = false;
+  for (std::size_t index = 0; index < capacity_batch.count; ++index) {
+    if (SameId(slot_samples[index].target.producer_id,
+               MakeId(kProducerASeed)) &&
+        slot_samples[index].target.sequence >= 14) {
+      saw_a14 = true;
+    }
+  }
+  CHECK(saw_a14);
+  std::cout << "[external_target_dds_test] capacity pressure a14=" << saw_a14
+            << " slots=" << transport.source_slot_count()
+            << " slot_pressure=" << transport.slot_pressure_count() << '\n';
+
+  // Recycle and key-rebinding path. Restart for an empty slot table, make one
+  // source the oldest by publishing it first, fill the remaining slots, let the
+  // whole table go stale, then let a new B take the oldest (A's) slot. When A
+  // returns it must get a different slot; B's unread sample must survive.
+  transport.Stop();
+  CHECK(!transport.started());
+  transport.Start();
+  CHECK(transport.started());
+
+  constexpr std::uint8_t kStaleSeed = 0x70;
+  const bool seeded = RepeatUntil(
+      [&]() { writer.write(MakeWire(kStaleSeed, 1, NowUs(), "layout-a")); },
+      [&]() { return transport.source_slot_count() >= 1; });
+  CHECK(seeded);
+
+  const std::array<std::uint8_t, 7> dummy_seeds = {0x71, 0x72, 0x73, 0x74,
+                                                   0x75, 0x76, 0x77};
+  const bool refilled = RepeatUntil(
+      [&]() {
+        for (const std::uint8_t seed : dummy_seeds) {
+          writer.write(MakeWire(seed, 1, NowUs(), "layout-a"));
+        }
+      },
+      [&]() {
+        return transport.source_slot_count() == kExternalSourceCapacity;
+      });
+  CHECK(refilled);
+  (void)transport.TakeSamples(slot_samples.data(), slot_samples.size());
+
+  // kSourceSlotHoldUs is four default freshness windows (1 s).
+  std::this_thread::sleep_for(std::chrono::milliseconds(1'200));
+
+  const std::uint64_t recycles_before = transport.slot_recycle_count();
+  const bool b_took_stale_slot = RepeatUntil(
+      [&]() { writer.write(MakeWire(0x60, 1, NowUs(), "layout-a")); },
+      [&]() { return transport.slot_recycle_count() > recycles_before; });
+  CHECK(b_took_stale_slot);
+  const std::uint64_t recycles_after_b = transport.slot_recycle_count();
+
+  const bool a_returned = RepeatUntil(
+      [&]() { writer.write(MakeWire(kStaleSeed, 2, NowUs(), "layout-a")); },
+      [&]() { return transport.slot_recycle_count() > recycles_after_b; });
+  CHECK(a_returned);
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  const auto recycle_batch =
+      transport.TakeSamples(slot_samples.data(), slot_samples.size());
+  bool saw_new_b = false;
+  bool saw_returning_a = false;
+  for (std::size_t index = 0; index < recycle_batch.count; ++index) {
+    const ExternalTargetSample &sample = slot_samples[index];
+    if (SameId(sample.target.producer_id, MakeId(0x60)) &&
+        sample.target.sequence >= 1) {
+      saw_new_b = true;
+    }
+    if (SameId(sample.target.producer_id, MakeId(kStaleSeed)) &&
+        sample.target.sequence >= 2) {
+      saw_returning_a = true;
+    }
+  }
+  CHECK(saw_new_b);
+  CHECK(saw_returning_a);
+  std::cout << "[external_target_dds_test] recycle kept B=" << saw_new_b
+            << " and returning A=" << saw_returning_a
+            << " recycles=" << transport.slot_recycle_count() << '\n';
 
   transport.Stop();
   CHECK(!transport.started());

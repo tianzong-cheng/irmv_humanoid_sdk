@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string_view>
 
 #include "irmv/protocol/external_target.hpp"
@@ -13,7 +14,8 @@
 // (no dependency on the application or on the transport) and the simulation
 // application may feed it from the same raw feed. It reads no clock, performs
 // no I/O, allocates nothing and never throws; the caller passes the local
-// monotonic time it considers "now".
+// monotonic time it considers "now". It is single-consumer state: one thread
+// performs the offers, observations and selections, so it carries no lock.
 //
 // Two independent questions are answered here:
 //   * Which full identities are eligible right now? A sample is eligible only
@@ -26,12 +28,20 @@
 //
 // Capacity is fixed and fail-closed. A live entry is never evicted to make room
 // for another identity: the new identity is refused and the catalog records
-// that discovery is incomplete. While that fence is raised, `Select` refuses to
+// that discovery is incomplete. While that fence is active, `Select` refuses to
 // call any remaining single entry unique, because the denied identity could
 // still be a candidate. `LatestFor` deliberately ignores the fence: an active
 // owner must keep receiving its own continuation even while an unrelated
-// discovery overflow is unresolved. The fence is released by `Clear`, or when
-// `Reap` empties the catalog completely.
+// discovery overflow is unresolved.
+//
+// The fence is time-bounded rather than sticky or slot-count-bound. A refused
+// sample keeps the fence alive only until that exact sample could no longer be
+// fresh (`stamp_us + freshness_us`). A pressure report without a timestamp
+// (`MarkDiscoveryIncomplete()`) is anchored at the next observed local time and
+// lasts one freshness window from there. A timestamped overload anchors the
+// exact transport receive time. Entries are reclaimed only after their own
+// freshness deadline has actually passed; a newer cached sample is never reaped
+// by an older out-of-order offer. `Clear()` resets the fence immediately.
 namespace irmv::protocol {
 
 // One cached sample with the local receive timestamp the transport assigned.
@@ -87,6 +97,7 @@ class ExternalSourceCatalog {
     if (received_us == 0 || !IsValidExternalTarget(target)) {
       return ExternalOfferResult::Invalid;
     }
+    Observe(received_us);
     if (target.runtime_id != runtime_id_) {
       return ExternalOfferResult::WrongRuntime;
     }
@@ -120,11 +131,14 @@ class ExternalSourceCatalog {
     }
 
     if (count_ == entries_.size()) {
-      // A slot is only reclaimed when its entry has expired at the receive
-      // time of the sample being offered. Live entries are never displaced.
+      // Reclaim only entries whose own freshness deadline has passed at this
+      // observation time. A newer cached entry is never treated as expired just
+      // because the offer being judged carries an older receive time.
       Reap(received_us);
       if (count_ == entries_.size()) {
-        overflowed_ = true;
+        // The denied sample can only still be a candidate until its publisher
+        // stamp goes stale; the fence lasts exactly that long, not forever.
+        RaisePressure(DeadlineOf(target));
         return ExternalOfferResult::CapacityExceeded;
       }
     }
@@ -140,7 +154,7 @@ class ExternalSourceCatalog {
 
     // Unreachable with the capacity accounting above, but fail closed rather
     // than writing over an entry if it ever is.
-    overflowed_ = true;
+    RaisePressure(DeadlineOf(target));
     return ExternalOfferResult::CapacityExceeded;
   }
 
@@ -148,10 +162,26 @@ class ExternalSourceCatalog {
   // ignored (they are not removed here so that a const selection is possible);
   // `Reap` reclaims their slots.
   ExternalSelection Select(TimeUs now_us) const {
+    return Select(now_us, [](const ExternalSourceView &) { return true; });
+  }
+
+  // The application may know that a fresh source is still not eligible for
+  // execution (wrong joint count/limits or an incompatible state reference).
+  // Such a source must not turn a single legitimate A into "ambiguous", so the
+  // predicate filters each fresh view before it is counted. It is called only
+  // for fresh entries, performs no allocation here, and cannot suppress the
+  // discovery fence: a fenced catalog still reports Ambiguous even if the
+  // predicate accepts nothing.
+  template <typename Predicate>
+  ExternalSelection Select(TimeUs now_us, Predicate eligible) const {
+    Observe(now_us);
     ExternalSelection selection;
     const Entry *only = nullptr;
     for (const Entry &entry : entries_) {
       if (!entry.occupied || !IsFresh(entry.view, now_us)) {
+        continue;
+      }
+      if (!eligible(entry.view)) {
         continue;
       }
       ++selection.eligible_count;
@@ -189,32 +219,44 @@ class ExternalSourceCatalog {
     return true;
   }
 
-  // Removes entries that are no longer fresh at `now_us` and returns how many
-  // slots were reclaimed. When this reap removes entries and leaves the catalog
-  // empty, the discovery fence is released: there is no cached candidate left
-  // to enumerate from a stale list. A fence raised while the catalog was
-  // already empty is not cleared here, so pressure cannot be dismissed by an
-  // idle reap before the next selection.
+  // Removes entries whose own freshness deadline has passed at `now_us` and
+  // returns how many slots were reclaimed. A future-dated entry (for example a
+  // newer A read just before an older B is offered) is not yet due and is never
+  // removed by an older observation.
   std::size_t Reap(TimeUs now_us) {
+    Observe(now_us);
     std::size_t removed = 0;
     for (Entry &entry : entries_) {
-      if (entry.occupied && !IsFresh(entry.view, now_us)) {
+      if (entry.occupied && IsExpired(entry.view, now_us)) {
         entry.occupied = false;
         entry.view = ExternalSourceView{};
         --count_;
         ++removed;
       }
     }
-    if (removed > 0 && count_ == 0) {
-      overflowed_ = false;
-    }
     return removed;
   }
 
-  // Marks selection as unable to determine the full candidate set. Consumers
-  // use this for transport-side pressure (a rejected sample, a handoff drop or
-  // a key-slot overflow) that is not visible as a catalog capacity refusal.
-  void MarkDiscoveryIncomplete() { overflowed_ = true; }
+  // Marks selection as unable to determine the full candidate set. The
+  // no-argument form remains for callers that only know a pressure event
+  // happened: it is anchored at the next observed local time and lasts one
+  // freshness window from there, so a transient rejection cannot poison a
+  // continuously streaming source forever. Callers that know the exact receive
+  // time should use the timestamped overload below.
+  void MarkDiscoveryIncomplete() {
+    pressure_pending_ = true;
+    overflowed_ = true;
+  }
+
+  // The exact local monotonic time of the pressure event. The fence lasts until
+  // an unknown sample observed then could no longer be fresh.
+  void MarkDiscoveryIncomplete(TimeUs observed_us) {
+    if (observed_us == 0) {
+      MarkDiscoveryIncomplete();
+      return;
+    }
+    RaisePressure(SaturatingAdd(observed_us, freshness_us_));
+  }
 
   std::size_t size() const { return count_; }
   bool overflowed() const { return overflowed_; }
@@ -228,6 +270,10 @@ class ExternalSourceCatalog {
       entry.view = ExternalSourceView{};
     }
     count_ = 0;
+    last_observed_us_ = 0;
+    pressure_pending_ = false;
+    pressure_set_ = false;
+    pressure_until_us_ = 0;
     overflowed_ = false;
   }
 
@@ -262,6 +308,70 @@ class ExternalSourceCatalog {
     return now_us - stamp_us <= freshness_us_;
   }
 
+  // A negative answer to "is it fresh" is not enough to reclaim a slot: an
+  // entry whose timestamps are still in the future is not yet due. Only an
+  // entry that has actually crossed its own deadline may be removed.
+  bool IsExpired(const ExternalSourceView &view, TimeUs now_us) const {
+    if (view.received_us == 0) {
+      return true;
+    }
+    if (now_us < view.received_us) {
+      return false;
+    }
+    if (now_us - view.received_us > freshness_us_) {
+      return true;
+    }
+    const TimeUs stamp_us = view.target.stamp_us;
+    if (stamp_us == 0) {
+      return true;
+    }
+    if (now_us < stamp_us) {
+      return false;
+    }
+    return now_us - stamp_us > freshness_us_;
+  }
+
+  static TimeUs SaturatingAdd(TimeUs left, TimeUs right) {
+    const TimeUs limit = std::numeric_limits<TimeUs>::max();
+    return left > limit - right ? limit : left + right;
+  }
+
+  // The latest time at which a refused sample could still satisfy both clocks.
+  // A fresh sample always has stamp_us <= received_us, so the publisher
+  // deadline is the earlier (binding) one; using it releases the fence as soon
+  // as the sample could no longer be fresh, not later.
+  TimeUs DeadlineOf(const ExternalTarget &target) const {
+    return SaturatingAdd(target.stamp_us, freshness_us_);
+  }
+
+  // Advances the pressure ledger to the monotonic time actually observed so
+  // far. A pending timestamp-less mark is anchored here; an elapsed deadline
+  // releases the fence. `Select`, `Offer`, `Reap` are the observation points,
+  // so a continuously streaming A cannot keep a transient rejection alive once
+  // its own window has passed. The observed floor never moves backwards even if
+  // an out-of-order offer carries an older receive time.
+  void Observe(TimeUs now_us) const {
+    const TimeUs observed_us =
+        now_us > last_observed_us_ ? now_us : last_observed_us_;
+    last_observed_us_ = observed_us;
+    if (pressure_pending_) {
+      pressure_pending_ = false;
+      RaisePressure(SaturatingAdd(observed_us, freshness_us_));
+    }
+    if (pressure_set_ && observed_us > pressure_until_us_) {
+      pressure_set_ = false;
+    }
+    overflowed_ = pressure_set_;
+  }
+
+  void RaisePressure(TimeUs until_us) const {
+    if (!pressure_set_ || until_us > pressure_until_us_) {
+      pressure_until_us_ = until_us;
+    }
+    pressure_set_ = true;
+    overflowed_ = true;
+  }
+
   Entry *Find(const Id &producer_id) {
     for (Entry &entry : entries_) {
       if (entry.occupied && entry.view.target.producer_id == producer_id) {
@@ -285,7 +395,13 @@ class ExternalSourceCatalog {
   TimeUs freshness_us_{0};
   std::array<Entry, kExternalSourceCapacity> entries_{};
   std::size_t count_{0};
-  bool overflowed_{false};
+  // Observation time is read-only state from the caller's point of view; a
+  // const Select still advances the deadline.
+  mutable TimeUs last_observed_us_{0};
+  mutable TimeUs pressure_until_us_{0};
+  mutable bool pressure_set_{false};
+  mutable bool pressure_pending_{false};
+  mutable bool overflowed_{false};
 };
 
 }  // namespace irmv::protocol

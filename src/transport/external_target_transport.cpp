@@ -18,12 +18,14 @@ namespace {
 
 namespace wire = irmv::protocol::wire;
 
-// A source slot is only reused after this much silence. A producer process
-// instance is process-lifetime, so a stream that stopped this long ago cannot
-// still be a live candidate; keeping the slot longer only wastes bounded
-// capacity, while reusing a live one would hide a source. Reuse is a
-// diagnostic, not a discovery pressure event.
-inline constexpr protocol::TimeUs kSourceSlotHoldUs = 5'000'000;
+// A source slot is only reused after this much silence: four default freshness
+// windows. A producer process instance is process-lifetime, so a stream silent
+// this long cannot still be an eligible candidate under the default window. If
+// a deployment configures a longer freshness, recycling only costs that source
+// a fresh slot on its next sample; it can never overwrite another live source.
+// Reuse is a diagnostic, not a discovery pressure event.
+inline constexpr protocol::TimeUs kSourceSlotHoldUs =
+    4 * protocol::kExternalTargetFreshnessUs;
 
 template <typename WireText>
 void ToWireText(const protocol::Text64 &source, WireText &target) {
@@ -180,6 +182,12 @@ struct ExternalTargetTransport::Impl {
     protocol::Id runtime_id{};
     protocol::Id producer_id{};
     protocol::TimeUs last_received_us{0};
+    // Writer-side high-water marks survive drains. They are what prevents an
+    // older or duplicate A:10 from replacing an unread A:11 before the catalog
+    // ever sees it.
+    protocol::Sequence high_sequence{0};
+    protocol::Sequence high_source_state_seq{0};
+    protocol::TimeUs high_stamp_us{0};
     bool occupied{false};
     LatestValueChannel<ExternalTargetSample> channel;
   };
@@ -289,6 +297,7 @@ struct ExternalTargetTransport::Impl {
     }
     if (oldest != nullptr &&
         now_us > oldest->last_received_us + kSourceSlotHoldUs) {
+      owner.slot_recycles_.fetch_add(1, std::memory_order_relaxed);
       return oldest;
     }
     return nullptr;
@@ -296,7 +305,8 @@ struct ExternalTargetTransport::Impl {
 
   void Publish(const ExternalTargetSample &sample) {
     SourceSlot *slot = Find(sample);
-    if (slot == nullptr) {
+    const bool new_binding = slot == nullptr;
+    if (new_binding) {
       slot = ClaimSlot(sample.received_us);
     }
     if (slot == nullptr) {
@@ -304,12 +314,33 @@ struct ExternalTargetTransport::Impl {
       MarkPressure();
       return;
     }
-    if (!slot->occupied) {
+    if (new_binding) {
+      // A recycled slot still carries its previous key. Rebind it before any
+      // ordering check, or a later A would find the slot by A's old key and
+      // overwrite the unread B that now belongs there.
+      if (!slot->occupied) {
+        owner.source_slots_.fetch_add(1, std::memory_order_relaxed);
+      }
       slot->occupied = true;
       slot->runtime_id = sample.target.runtime_id;
       slot->producer_id = sample.target.producer_id;
+      slot->last_received_us = 0;
+      slot->high_sequence = 0;
+      slot->high_source_state_seq = 0;
+      slot->high_stamp_us = 0;
+    } else {
+      // High-water ordering is enforced at the handoff, not only later in the
+      // catalog: an older or duplicate sample must not replace a newer sample
+      // that no consumer has taken yet.
+      if (sample.received_us < slot->last_received_us ||
+          sample.target.sequence < slot->high_sequence ||
+          sample.target.sequence == slot->high_sequence ||
+          sample.target.stamp_us < slot->high_stamp_us ||
+          sample.target.source_state_seq < slot->high_source_state_seq) {
+        owner.stale_samples_.fetch_add(1, std::memory_order_relaxed);
+        return;
+      }
     }
-    slot->last_received_us = sample.received_us;
 
     bool evicted = false;
     if (!slot->channel.Publish(sample, &evicted)) {
@@ -317,6 +348,10 @@ struct ExternalTargetTransport::Impl {
       MarkPressure();
       return;
     }
+    slot->last_received_us = sample.received_us;
+    slot->high_sequence = sample.target.sequence;
+    slot->high_stamp_us = sample.target.stamp_us;
+    slot->high_source_state_seq = sample.target.source_state_seq;
     if (evicted) {
       // The same source replaced a sample nobody had taken yet. That is the
       // newest-value contract, not a discovery loss.
@@ -348,7 +383,7 @@ struct ExternalTargetTransport::Impl {
   dds::sub::DataReader<wire::ExternalTarget> reader;
   dds::sub::cond::ReadCondition condition;
   dds::core::cond::WaitSet waitset;
-  std::array<SourceSlot, protocol::kExternalTargetDdsCapacity> slots{};
+  std::array<SourceSlot, protocol::kExternalSourceCapacity> slots{};
   std::thread thread;
   std::atomic<bool> stop_requested{false};
   std::mutex done_mutex;
@@ -374,6 +409,9 @@ void ExternalTargetTransport::Start() {
   std::unique_ptr<Impl> impl =
       std::make_unique<Impl>(domain_, interface_, *this);
   impl_ = std::move(impl);
+  // A start creates a fresh, empty slot table; the diagnostic must not inherit
+  // bindings from a previous run.
+  source_slots_.store(0, std::memory_order_relaxed);
   started_.store(true, std::memory_order_release);
   try {
     impl_->Start();
@@ -400,30 +438,36 @@ bool ExternalTargetTransport::started() const {
 ExternalTargetBatch ExternalTargetTransport::TakeSamples(
     ExternalTargetSample *samples, std::size_t capacity) {
   ExternalTargetBatch batch;
+  if (impl_ != nullptr && samples != nullptr && capacity != 0) {
+    // One pass over the fixed slots; a source with nothing new costs one atomic
+    // load and is left untouched. A caller that provides less room than there
+    // are sources leaves the rest in their slots for the next drain instead of
+    // losing them.
+    for (Impl::SourceSlot &slot : impl_->slots) {
+      if (batch.count == capacity) {
+        break;
+      }
+      ExternalTargetSample sample;
+      if (slot.channel.TryTake(sample)) {
+        samples[batch.count] = sample;
+        ++batch.count;
+      }
+    }
+  }
+  // Exchange only after the scan: a refusal or loss that happened before or
+  // during this drain must travel with the samples it returned, not be consumed
+  // and reported on an empty next batch.
   batch.discovery_incomplete =
       discovery_incomplete_.exchange(false, std::memory_order_relaxed);
-  if (impl_ == nullptr || samples == nullptr || capacity == 0) {
-    return batch;
-  }
-  // One pass over the fixed slots; a source with nothing new costs one atomic
-  // load and is left untouched. A caller that provides less room than there are
-  // sources leaves the rest in their slots for the next drain instead of losing
-  // them.
-  for (Impl::SourceSlot &slot : impl_->slots) {
-    if (batch.count == capacity) {
-      break;
-    }
-    ExternalTargetSample sample;
-    if (slot.channel.TryTake(sample)) {
-      samples[batch.count] = sample;
-      ++batch.count;
-    }
-  }
   return batch;
 }
 
 std::uint64_t ExternalTargetTransport::superseded_sample_count() const {
   return superseded_samples_.load(std::memory_order_relaxed);
+}
+
+std::uint64_t ExternalTargetTransport::stale_sample_count() const {
+  return stale_samples_.load(std::memory_order_relaxed);
 }
 
 std::uint64_t ExternalTargetTransport::dropped_sample_count() const {
@@ -440,6 +484,14 @@ std::uint64_t ExternalTargetTransport::reader_rejected_sample_count() const {
 
 std::uint64_t ExternalTargetTransport::slot_pressure_count() const {
   return slot_pressure_.load(std::memory_order_relaxed);
+}
+
+std::uint64_t ExternalTargetTransport::slot_recycle_count() const {
+  return slot_recycles_.load(std::memory_order_relaxed);
+}
+
+std::size_t ExternalTargetTransport::source_slot_count() const {
+  return source_slots_.load(std::memory_order_relaxed);
 }
 
 std::uint64_t ExternalTargetTransport::read_failure_count() const {

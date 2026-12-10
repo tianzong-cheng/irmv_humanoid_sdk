@@ -46,9 +46,9 @@ struct ExternalTargetSample {
 };
 
 // One drain. `count` samples were copied into the caller's array;
-// `discovery_incomplete` reports pressure accumulated since the previous take
-// and is cleared by this call. The cumulative counters below remain available
-// for diagnostics.
+// `discovery_incomplete` reports pressure accumulated since the previous take,
+// including pressure raised while this drain was scanning, and is cleared by
+// this call. The cumulative counters below remain available for diagnostics.
 struct ExternalTargetBatch {
   std::size_t count{0};
   bool discovery_incomplete{false};
@@ -111,6 +111,10 @@ class ExternalTargetTransport {
   // A valid decoded sample replaced an unread older sample of the same source.
   // That is the declared newest-value loss, not a discovery pressure event.
   std::uint64_t superseded_sample_count() const;
+  // An older or duplicate sample of an already stored source was refused at the
+  // handoff high-water mark, so it could not overwrite a newer unread sample.
+  // Stale data, not a discovery pressure event.
+  std::uint64_t stale_sample_count() const;
   // A valid sample could not be stored in its per-source handoff slot.
   std::uint64_t dropped_sample_count() const;
   // A payload failed the codec and was discarded whole.
@@ -123,6 +127,12 @@ class ExternalTargetTransport {
   // not be represented. This is the key-churn/overflow pressure the catalog
   // fence must see.
   std::uint64_t slot_pressure_count() const;
+  // A silent source's slot was rebound to a new full identity after the hold
+  // window. Diagnostic only.
+  std::uint64_t slot_recycle_count() const;
+  // Number of handoff slots currently bound to a source identity. Writer-side
+  // ownership makes this a safe approximate diagnostic for tests.
+  std::size_t source_slot_count() const;
   // A read or WaitSet call failed and ended the transport loop.
   std::uint64_t read_failure_count() const;
 
@@ -135,10 +145,13 @@ class ExternalTargetTransport {
   std::atomic<bool> started_{false};
   std::atomic<bool> discovery_incomplete_{false};
   std::atomic<std::uint64_t> superseded_samples_{0};
+  std::atomic<std::uint64_t> stale_samples_{0};
   std::atomic<std::uint64_t> dropped_samples_{0};
   std::atomic<std::uint64_t> rejected_samples_{0};
   std::atomic<std::uint64_t> reader_rejected_samples_{0};
   std::atomic<std::uint64_t> slot_pressure_{0};
+  std::atomic<std::uint64_t> slot_recycles_{0};
+  std::atomic<std::size_t> source_slots_{0};
   std::atomic<std::uint64_t> read_failures_{0};
 };
 
