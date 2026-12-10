@@ -18,6 +18,7 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <thread>
+#include <vector>
 
 #include "irmv/application/behavior_fsm.hpp"
 #include "irmv/application/input_router.hpp"
@@ -26,6 +27,7 @@
 #include "irmv/application/viewer_input.hpp"
 #include "irmv/build_identity.hpp"
 #include "irmv/configuration/application_config.hpp"
+#include "irmv/configuration/joint_target_limits.hpp"
 #include "irmv/policy/action.hpp"
 #include "irmv/policy/inference.hpp"
 #include "irmv/policy/observation.hpp"
@@ -222,7 +224,8 @@ const char *RejectName(protocol::RejectReason reason) {
 // and freshness of that referenced state remain the runtime's own checks.
 bool ExternalSourceEligible(const configuration::ApplicationConfig &config,
                             const ClientView &view,
-                            const protocol::ExternalSourceView &source) {
+                            const protocol::ExternalSourceView &source,
+                            protocol::TimeUs now_us) {
   if (!(view.state_known && view.state_fresh) ||
       view.state.execution_state != protocol::ExecutionState::Tracking) {
     return false;
@@ -232,15 +235,33 @@ bool ExternalSourceEligible(const configuration::ApplicationConfig &config,
     return false;
   }
   if (target.layout_id.View() != config.layout_id() ||
-      target.joints.count != config.joint_count()) {
+      target.joints.count != config.joint_count() ||
+      !configuration::WithinJointTargetLimits(config.runtime, target.joints)) {
     return false;
   }
   if (target.source_state_seq == 0 ||
       target.source_state_seq > view.state.state_seq) {
     return false;
   }
-  return view.state.state_seq - target.source_state_seq <
-         config.runtime.state_window_capacity;
+  const auto lag = view.state.state_seq - target.source_state_seq;
+  const auto newest_age = now_us - std::min(now_us, view.state.stamp_us);
+  const auto max_age = config.runtime.timeouts.source_state_us;
+  return lag < config.runtime.state_window_capacity && newest_age <= max_age &&
+         lag <= (max_age - newest_age) / config.runtime.control_period_us;
+}
+
+struct SourceState {
+  protocol::Sequence sequence{0};
+  protocol::TimeUs stamp_us{0};
+};
+
+bool HasSimSource(const std::vector<SourceState> &states,
+                  protocol::Sequence sequence, protocol::TimeUs logical_now,
+                  protocol::TimeUs max_age) {
+  if (states.empty()) return true;  // Real checks its published-state history.
+  const SourceState &state = states[sequence % states.size()];
+  return state.sequence == sequence && state.stamp_us <= logical_now &&
+         logical_now - state.stamp_us <= max_age;
 }
 
 // One raw external target as the candidate proof of an EnterExternal request.
@@ -632,10 +653,8 @@ std::string BuildVelocityMetadata(
 
 // One line of the session sidecar, written the moment a context is confirmed -
 // the point at which the model or producer, the gains and the identity the
-// runtime granted are all known at once. An external context is recorded from
-// the candidate proof that entered the authorization (the runtime may adopt a
-// newer raw sample of the same source); the gains are the ones that proof
-// declared, and this application overrode none of them.
+// runtime granted are known. An external session only reports gains when the
+// candidate frame can be matched to the committed state.
 void RecordPolicySession(application::PolicySessionRecorder *recorder,
                          bool external, const RobotClient &client,
                          const BehaviorFsm &fsm,
@@ -654,8 +673,10 @@ void RecordPolicySession(application::PolicySessionRecorder *recorder,
   event.external = external;
   if (event.external) {
     event.producer_process_id = fsm.external_producer();
-    application::FillFrameGains(first_frame, config.joint_names(),
-                                &event.gains);
+    if (first_frame.command_seq != 0) {
+      application::FillFrameGains(first_frame, config.joint_names(),
+                                  &event.gains);
+    }
   } else if (model != nullptr) {
     // The name is the file name of the model path that was actually loaded -
     // never a title invented for the run and never derived from the digest.
@@ -812,6 +833,8 @@ int RunApplication(const ApplicationOptions &options,
       return kExitStartupError;
     simulation_driver = std::make_unique<simulation::ApplicationDriver>(
         *simulation_config, *simulation_clock, transport);
+  }
+  if (simulation_driver && worker) {
     try {
       if (worker->ResponseFd() < 0)
         throw std::runtime_error(
@@ -1038,7 +1061,8 @@ int RunApplication(const ApplicationOptions &options,
   // new instance: targets are only eligible for the instance they name. The
   // drain buffer is fixed and reused; no iteration allocates for the feed.
   std::optional<protocol::ExternalSourceCatalog> external_catalog;
-  std::array<transport::ExternalTargetSample, protocol::kExternalSourceCapacity>
+  std::array<transport::ExternalTargetSample,
+             protocol::kExternalTargetDdsCapacity>
       external_samples{};
   // The freshness window of the raw feed is the runtime's own command deadline:
   // an older sample could not be adopted by the runtime either, so selecting it
@@ -1046,11 +1070,13 @@ int RunApplication(const ApplicationOptions &options,
   // check; the application only rejects a reference it already knows is stale.
   const protocol::TimeUs external_freshness_us =
       config.runtime.timeouts.command_us;
-  // A phase-staged selection is Task 4's; until then the non-Sim path selects
-  // at the keyboard press and the simulation path refuses the mode without
-  // touching the phase lane.
-  const bool external_selection_enabled =
-      external_transport != nullptr && simulation_driver == nullptr;
+  // Sim seals exact source-state references. Allocate the ring once.
+  std::vector<SourceState> sim_source_states(
+      simulation_driver && external_transport
+          ? config.runtime.state_window_capacity
+          : 0);
+  protocol::Sequence staged_external_epoch = 0;
+  protocol::Sequence staged_external_sequence = 0;
   // The locomotion context the previous iteration observed, for either source:
   // the session record is written on the transition into one.
   bool locomotion_previously = false;
@@ -1164,32 +1190,33 @@ int RunApplication(const ApplicationOptions &options,
         newest_rx_us = events.state_rx_us;
       }
     }
-    // The independent external feed is host-stamped, exactly like the client
-    // lane on a non-Sim run. Its samples are drained here and offered to the
-    // bounded catalog below; the decision instant is raised to their receive
-    // stamps too, so no sample is judged fresh against an earlier instant.
+    // Only ordinary runtime shares a clock with the raw feed. Do not move a
+    // simulation phase's logical decision instant to a host timestamp.
     std::size_t external_sample_count = 0;
     bool external_discovery_incomplete = false;
-    if (external_transport && !simulation_clock) {
+    if (external_transport) {
       const transport::ExternalTargetBatch batch =
           external_transport->TakeSamples(external_samples.data(),
                                           external_samples.size());
       external_sample_count = batch.count;
       external_discovery_incomplete = batch.discovery_incomplete;
-      for (std::size_t index = 0; index < external_sample_count; ++index) {
-        if (external_samples[index].received_us > newest_rx_us) {
-          newest_rx_us = external_samples[index].received_us;
+      if (!simulation_clock) {
+        for (std::size_t index = 0; index < external_sample_count; ++index) {
+          newest_rx_us =
+              std::max(newest_rx_us, external_samples[index].received_us);
         }
       }
     }
     const protocol::TimeUs decision_now = DecisionInstant(
         simulation_clock ? simulation_clock->NowUs() : MonotonicUs(),
         newest_rx_us);
+    const protocol::TimeUs external_host_now =
+        simulation_clock && external_transport ? MonotonicUs() : decision_now;
     // The catalog is bound to the runtime instance the client talks to; a new
     // instance starts from an empty cache. It is created after the client
     // observed this iteration's state, so a first sample can already be
     // offered for the instance it names.
-    if (external_transport && !simulation_clock) {
+    if (external_transport) {
       if (client.runtime_id() == protocol::kNoId) {
         external_catalog.reset();
       } else if (!external_catalog ||
@@ -1201,14 +1228,14 @@ int RunApplication(const ApplicationOptions &options,
       }
       if (external_catalog) {
         if (external_discovery_incomplete) {
-          external_catalog->MarkDiscoveryIncomplete();
+          external_catalog->MarkDiscoveryIncomplete(external_host_now);
         }
         for (std::size_t index = 0; index < external_sample_count; ++index) {
           static_cast<void>(
               external_catalog->Offer(external_samples[index].target,
                                       external_samples[index].received_us));
         }
-        external_catalog->Reap(decision_now);
+        external_catalog->Reap(external_host_now);
       }
     }
     ++iterations;
@@ -1234,6 +1261,17 @@ int RunApplication(const ApplicationOptions &options,
     // own outcome handling.
     const protocol::TimeUs poll_start_us = MonotonicUs();
     const ClientView view = client.Poll(decision_now);
+    if (!sim_source_states.empty() && view.state_known && view.state_fresh) {
+      const auto sequence = view.state.state_seq;
+      sim_source_states[sequence % sim_source_states.size()] = {
+          sequence, view.state.stamp_us};
+    }
+    const auto eligible_source = [&](const protocol::ExternalSourceView &item) {
+      return ExternalSourceEligible(config, view, item, decision_now) &&
+             HasSimSource(sim_source_states, item.target.source_state_seq,
+                          decision_now,
+                          config.runtime.timeouts.source_state_us);
+    };
     const protocol::TimeUs poll_us = MonotonicUs() - poll_start_us;
     if (poll_us > worst_rx_us) {
       worst_rx_us = poll_us;
@@ -1261,13 +1299,13 @@ int RunApplication(const ApplicationOptions &options,
         // propose. Nothing is armed in the background and no stale candidate
         // survives to the next press.
         fsm.DropExternalCandidate();
-        if (external_selection_enabled && external_catalog) {
+        if (external_catalog) {
           const protocol::ExternalSelection selection =
-              external_catalog->Select(decision_now);
-          if (selection.kind == protocol::ExternalSelectionKind::Unique &&
-              ExternalSourceEligible(config, view, selection.source)) {
+              external_catalog->Select(external_host_now, eligible_source);
+          if (selection.kind == protocol::ExternalSelectionKind::Unique) {
             protocol::JointCommand candidate;
             ExternalCandidateFrame(selection.source, &candidate);
+            if (simulation_clock) candidate.stamp_us = decision_now;
             fsm.OfferExternalCandidate(candidate, decision_now);
           }
         }
@@ -1297,6 +1335,28 @@ int RunApplication(const ApplicationOptions &options,
       }
       if (behavior.exit_ready || event == InputEvent::None) {
         break;
+      }
+    }
+    // A phase admits at most one unseen raw target from the confirmed owner.
+    // No new sample is not an error; it does not refresh runtime's watchdog.
+    if (simulation_driver && external_catalog && fsm.external_owned() &&
+        behavior.state == BehaviorState::External) {
+      const auto epoch = fsm.external_epoch();
+      if (epoch != staged_external_epoch) {
+        staged_external_epoch = epoch;
+        staged_external_sequence = fsm.external_first_command_seq();
+      }
+      protocol::ExternalSourceView sample;
+      if (external_catalog->LatestFor(fsm.external_producer(),
+                                      external_host_now, &sample) &&
+          sample.target.sequence > staged_external_sequence &&
+          eligible_source(sample)) {
+        protocol::JointCommand command;
+        ExternalCandidateFrame(sample, &command);
+        command.epoch = epoch;
+        if (!client.SendCommand(&command, decision_now))
+          return kExitStopUnknown;
+        staged_external_sequence = command.command_seq;
       }
     }
     if (sends_us > worst_tx_us) {
@@ -1545,12 +1605,7 @@ int RunApplication(const ApplicationOptions &options,
         client.SendCommand(&behavior.command, decision_now);
       if (behavior.send_heartbeat) client.SendHeartbeat(decision_now);
     }
-    // (5c) The session record: one line per confirmed locomotion context,
-    // whichever source produced it. A local context names the model and the
-    // gains it declared; an external one names the pinned process and the gains
-    // of the first raw frame the runtime adopted. Both are written in the
-    // iteration the runtime applied the request and the granted identity is
-    // known.
+    // Record one session per confirmed motion context.
     if (behavior.state == BehaviorState::Locomotion && !locomotion_previously) {
       RecordPolicySession(session_recorder.get(), /*external=*/false, client,
                           fsm, gains, model.get(), config,
@@ -1559,20 +1614,23 @@ int RunApplication(const ApplicationOptions &options,
     }
     locomotion_previously = behavior.state == BehaviorState::Locomotion;
     if (behavior.state == BehaviorState::External && !external_previously) {
-      // An external context is recorded from the first candidate proof this
-      // behaviour retained; the runtime may have adopted a newer raw sample of
-      // the same source, which it reports through its own state.
+      const auto applied = view.state.last_applied_command_seq;
+      const auto &candidate = fsm.external_first_frame();
       RecordPolicySession(session_recorder.get(), /*external=*/true, client,
                           fsm, gains, model.get(), config,
-                          fsm.external_first_frame(),
+                          applied == candidate.command_seq
+                              ? candidate
+                              : protocol::JointCommand{},
                           simulation_clock ? decision_now : 0);
       const std::array<char, 33> producer_text =
           IdText(fsm.external_producer());
       std::printf(
-          "[application] external=owned id=%s epoch=%llu first_seq=%llu\n",
+          "[application] external=owned id=%s epoch=%llu "
+          "adopted_seq=%llu candidate_seq=%llu\n",
           producer_text.data(),
           static_cast<unsigned long long>(fsm.external_epoch()),
-          static_cast<unsigned long long>(fsm.external_first_command_seq()));
+          static_cast<unsigned long long>(applied),
+          static_cast<unsigned long long>(candidate.command_seq));
       std::fflush(stdout);
     }
     external_previously = behavior.state == BehaviorState::External;
@@ -1615,7 +1673,7 @@ int RunApplication(const ApplicationOptions &options,
         const std::array<char, 33> producer_text = IdText(producer);
         static_cast<void>(std::snprintf(
             fields.external_context.data(), fields.external_context.size(),
-            "id=%s epoch=%llu first_seq=%llu", producer_text.data(),
+            "id=%s epoch=%llu candidate_seq=%llu", producer_text.data(),
             static_cast<unsigned long long>(fsm.external_epoch()),
             static_cast<unsigned long long>(fsm.external_first_command_seq())));
       }
@@ -1650,11 +1708,15 @@ int RunApplication(const ApplicationOptions &options,
     // it was asked for is over: either a fresh lower state shows the damping
     // stop, or the sequence reached its own deadline and proved nothing.
     if (simulation_driver) {
+      const bool external =
+          behavior.state == BehaviorState::External && fsm.external_owned();
+      const bool local = behavior.state == BehaviorState::Locomotion &&
+                         behavior.locomotion_armed;
+      const auto first_sequence = external ? fsm.external_first_command_seq()
+                                           : fsm.locomotion_first_command_seq();
       if (!simulation_driver->PrepareLifecycle(
-              source == LocomotionSource::Local &&
-                  behavior.state == BehaviorState::Locomotion &&
-                  behavior.locomotion_armed && !behavior.exit_ready,
-              fsm.locomotion_first_command_seq(), behavior.exit_ready))
+              (local || external) && !behavior.exit_ready, first_sequence,
+              behavior.exit_ready))
         return kExitStopUnknown;
       const auto end = simulation::DriverHostUs() +
                        config.runtime.simulation->host_phase_timeout_us;

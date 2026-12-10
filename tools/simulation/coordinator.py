@@ -11,6 +11,10 @@ from dataclasses import dataclass, fields
 
 from . import protocol as p
 
+# Execution protocol operations that carry a nested first JointCommand.
+TRACKING_ENTRY_OPERATIONS = frozenset((3, 6))  # REQUEST_TRACKING, ENTER_EXTERNAL
+TRACKING_CONTEXT = ("runtime_id", "session_id", "producer_id", "epoch")
+
 
 @dataclass(frozen=True)
 class Bootstrap:
@@ -281,9 +285,13 @@ class SimulationCoordinator:
 
     def commit_ingress(self):
         # A request's nested first command is not a separate DDS sample.
-        requests = [m for m in self.inventory if m["kind"] == 1 and m["operation"] == 3]
+        requests = [
+            m
+            for m in self.inventory
+            if m["kind"] == 1 and m["operation"] in TRACKING_ENTRY_OPERATIONS
+        ]
         if len(requests) != len(self.first_commands):
-            raise ValueError("Tracking request requires exact first-command proof")
+            raise ValueError("tracking entry requires exact first-command proof")
         targets = [(m, self.source_state(m)) for m in self.inventory if m["kind"] == 5]
         for proof in self.first_commands:
             request, command = proof["request"], proof["command"]
@@ -389,6 +397,15 @@ class SimulationCoordinator:
             raise ValueError("logical duration or overflow")
         if self.physics_in_flight:
             raise ValueError("physics already in flight")
+        if self.release_state == "Armed":
+            # The next tick may have revoked a proven authorization before its
+            # torque reaches the engine. Only that same live context can release.
+            first = self.arm["first_command"]
+            current = self.torque["command"]
+            if current["kind"] != 5 or any(
+                current[k] != first[k] for k in TRACKING_CONTEXT
+            ):
+                self.cancel_arm()
         release = (
             not self.no_drive and self.arm is not None and self.release_state == "Armed"
         )
@@ -519,7 +536,7 @@ class SimulationCoordinator:
         if (
             dict(request=request, command=command) not in self.proofs
             or request not in self.requests
-            or request["operation"] != 3
+            or request["operation"] not in TRACKING_ENTRY_OPERATIONS
             or result not in self.consumed
             or state not in self.consumed
             or state != self.states[-1]
@@ -536,11 +553,11 @@ class SimulationCoordinator:
             or result["stamp_us"] != state["stamp_us"]
             or any(
                 result[k] != command[k] or state[k] != command[k]
-                for k in ("runtime_id", "session_id", "producer_id", "epoch")
+                for k in TRACKING_CONTEXT
             )
         ):
             raise ValueError(
-                "ReleaseArm lacks exact consumed first-policy confirmation"
+                "ReleaseArm lacks exact consumed first-command confirmation"
             )
         if self.release_state == "Released":
             return

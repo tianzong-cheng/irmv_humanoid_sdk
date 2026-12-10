@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <string_view>
 
+#include "irmv/configuration/joint_target_limits.hpp"
 #include "irmv/protocol/validation.hpp"
 
 namespace irmv::runtime {
@@ -302,9 +303,9 @@ void CheckFeedback(const configuration::RuntimeConfig &config,
         condition = protocol::FaultCondition::JointFeedbackNonFinite;
         message = "non-finite joint feedback sample";
       }
-      const protocol::FaultDetail detail = MakeFaultDetail(
-          protocol::FaultReason::FeedbackInvalid, condition, joint_index, 0,
-          0.0, 0.0, joint.rx_stamp_us, message);
+      const protocol::FaultDetail detail =
+          MakeFaultDetail(protocol::FaultReason::FeedbackInvalid, condition,
+                          joint_index, 0, 0.0, 0.0, joint.rx_stamp_us, message);
       AppendDetail(&report.details, detail);
       if (disconnected || invalid) {
         AppendFaultObservation(report.observations, detail);
@@ -496,22 +497,8 @@ protocol::ValidationResult ValidateTrackingCommand(
   if (command.layout_id.View() != config.layout_id) {
     return {false, protocol::RejectReason::Malformed};
   }
-  for (std::size_t index = 0; index < joint_count; ++index) {
-    const protocol::JointVector &joints = command.joints;
-    if (joints.q[index] < config.position_min[index] ||
-        joints.q[index] > config.position_max[index]) {
-      return {false, protocol::RejectReason::InvalidCommand};
-    }
-    if (!(std::abs(joints.dq[index]) <= config.target_velocity_limits[index])) {
-      return {false, protocol::RejectReason::InvalidCommand};
-    }
-    if (joints.kp[index] > config.max_kp[index] ||
-        joints.kd[index] > config.max_kd[index]) {
-      return {false, protocol::RejectReason::InvalidCommand};
-    }
-    if (!(std::abs(joints.tau_ff[index]) <= config.max_tau_ff[index])) {
-      return {false, protocol::RejectReason::InvalidCommand};
-    }
+  if (!configuration::WithinJointTargetLimits(config, command.joints)) {
+    return {false, protocol::RejectReason::InvalidCommand};
   }
   return {true, protocol::RejectReason::None};
 }

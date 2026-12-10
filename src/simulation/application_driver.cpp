@@ -1,5 +1,14 @@
 #include "irmv/simulation/application_driver.hpp"
 namespace irmv::simulation {
+namespace {
+
+bool HasFirstCommand(protocol::Operation operation) {
+  return operation == protocol::Operation::Tracking ||
+         operation == protocol::Operation::EnterExternal;
+}
+
+}  // namespace
+
 ApplicationDriver::ApplicationDriver(EndpointConfig c, SimulationClock& clock,
                                      transport::ClientTransport& t)
     : session_(std::move(c), clock, &t), transport_(t) {
@@ -135,7 +144,7 @@ bool ApplicationDriver::PrepareLifecycle(bool locomotion,
           request.supervisor_id != result.supervisor_id)
         continue;
       if (locomotion && request.request_id != armed_request_ &&
-          request.operation == protocol::Operation::Tracking &&
+          HasFirstCommand(request.operation) &&
           request.first_command.command_seq == first_seq &&
           result.status == protocol::ResultStatus::Applied &&
           result.epoch == request.proposed_epoch &&
@@ -189,7 +198,7 @@ bool ApplicationDriver::CompletePhase(const PhaseManifest& p) noexcept {
   }
   for (std::uint32_t i = 0; i < count_; ++i) {
     if (auto request = std::get_if<protocol::ExecutionRequest>(&samples_[i]);
-        request && request->operation == protocol::Operation::Tracking) {
+        request && HasFirstCommand(request->operation)) {
       FirstCommandProof proof;
       proof.request = outputs_.messages[i];
       if (!Identify(request->first_command, &proof.command)) return false;

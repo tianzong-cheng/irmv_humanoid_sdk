@@ -487,10 +487,9 @@ Json CanonicalApplication(const ApplicationConfig &config) {
 void ValidateSimulationPolicy(const ApplicationConfig &config,
                               const std::string &source,
                               protocol::TimeUs policy_period_us) {
-  if (!config.runtime.simulation) return;
+  if (!config.runtime.simulation || source == "none") return;
   if (source != "local")
-    Fail("application.locomotion_source",
-         "simulation requires local ONNX policy");
+    Fail("application.locomotion_source", "must be local or none");
   if (policy_period_us == 0 ||
       policy_period_us % config.runtime.control_period_us != 0)
     Fail("application.policy.policy_period_us",
@@ -500,7 +499,7 @@ void ValidateSimulationPolicy(const ApplicationConfig &config,
 void ValidateRealLocomotionImu(const ApplicationConfig &config,
                                const std::string &source) {
   // The source is what this run actually executes. A configuration may carry a
-  // model while the operator explicitly selects none/external: that run never
+  // model while the operator explicitly selects none: that run never
   // builds an observation from the model, so it does not need the IMU. Only a
   // local selection that will run a configured model needs it; an explicit
   // local without a model is refused later by the model check, which keeps that

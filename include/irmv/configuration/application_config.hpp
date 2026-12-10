@@ -181,7 +181,7 @@ void ValidateSimulationPolicy(const ApplicationConfig &config,
 
 // The effective locomotion source decides whether this process runs the local
 // policy, not the mere presence of `application.policy.model_path`: with an
-// explicit none/external source a Real deployment may carry a model for later
+// explicit none source a Real deployment may carry a model for later
 // use without running it. When the effective source is local and a model is
 // configured, the projected-gravity and base-angular-velocity observations are
 // built from IMU feedback, so `runtime.imu_required=false` is refused before

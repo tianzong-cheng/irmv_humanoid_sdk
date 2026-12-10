@@ -964,15 +964,15 @@ int main() {
   const auto sim_config = LoadApplicationConfig(sim_file.path());
   CHECK(sim_config.application_config_id == config.application_config_id);
   ValidateSimulationPolicy(sim_config, "local", 20000);
-  for (const auto* source : {"external", "none"}) {
-    bool rejected = false;
-    try {
-      ValidateSimulationPolicy(sim_config, source, 20000);
-    } catch (const ConfigError& error) {
-      rejected = error.field_path() == "application.locomotion_source";
-    }
-    CHECK(rejected);
+  ValidateSimulationPolicy(sim_config, "none", 0);
+  bool obsolete_source_rejected = false;
+  try {
+    ValidateSimulationPolicy(sim_config, "external", 20000);
+  } catch (const ConfigError& error) {
+    obsolete_source_rejected =
+        error.field_path() == "application.locomotion_source";
   }
+  CHECK(obsolete_source_rejected);
   for (const auto period : {0ULL, 19999ULL}) {
     bool rejected = false;
     try {

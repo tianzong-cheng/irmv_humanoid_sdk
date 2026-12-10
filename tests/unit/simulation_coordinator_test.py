@@ -1469,12 +1469,12 @@ class CoordinatorTest(unittest.TestCase):
 
     # -- release authorization under overlap ------------------------------
 
-    def armed_phase(self):
+    def armed_phase(self, operation=3):
         """Land an ingress request and start a Tracking interval armed with an
         exact application proof, leaving the step in flight (overlap)."""
         self.ready()
         command = self.command()
-        request = self.request()
+        request = self.request(operation=operation)
         self.cycle(
             messages=(request,), proofs=(dict(request=request, command=command),)
         )
@@ -1503,6 +1503,26 @@ class CoordinatorTest(unittest.TestCase):
             applied_result=result,
             tracking_state=state,
         )
+
+    def test_external_entry_proves_first_command_before_arming_release(self):
+        arm = self.armed_phase(operation=6)
+        self.send(3, "ReleaseArm", arm, 2)
+        self.assertEqual(self.c.release_state, "Armed", self.c.failure)
+
+    def test_external_arm_is_cancelled_if_tracking_expires_before_release(self):
+        arm = self.armed_phase(operation=6)
+        self.send(3, "ReleaseArm", arm, 2)
+        seal = self.inventory(3, 2)
+        self.finish(3, 2, seal)
+        self.c.advance(Event("feedback", feedback=feedback(4)), self.c.host + 1)
+        self.assertEqual(self.c.state, "RuntimeTick", self.c.failure)
+
+        self.send(2, "Torque", self.torque())
+        state = state_identity(self.c.step)
+        seal, actions = self.inventory_with_actions(2, 1, (state,))
+        self.assertEqual([a.kind for a in actions], ["send", "step"], self.c.failure)
+        self.assertFalse(actions[1].release)
+        self.assertEqual(self.c.release_state, "Fixed")
 
     def test_release_armed_during_overlap_applies_to_next_interval_exactly_once(self):
         arm = self.armed_phase()
