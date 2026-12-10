@@ -834,6 +834,13 @@ void ExecutionFsm::HandleEnterExternal(
     QueueRejected(scope, request, protocol::RejectReason::InvalidTransition);
     return;
   }
+  // A prior Ready target whose own command/source watchdog already ran out is
+  // no longer a live Tracking context. Replacing it here would rescue an
+  // expired gate in the same tick the ordinary expiry path should end it.
+  if (gate_.ExpireReason(scope.now_us) != protocol::StopReason::None) {
+    QueueRejected(scope, request, protocol::RejectReason::InvalidTransition);
+    return;
+  }
   // A lease that already ran out cannot authorize a new owner, even if this
   // tick's heartbeat would only expire it later.
   if (!LeaseValid(scope.now_us)) {
@@ -882,6 +889,13 @@ void ExecutionFsm::HandleEnterExternal(
       QueueRejected(scope, request, protocol::RejectReason::Malformed);
       return;
     }
+    // The staged candidate must prove a live phase frame: its logical stamp
+    // has to be nonzero, not future, and inside the command lifetime.
+    if (first.stamp_us == 0 || first.stamp_us > scope.now_us ||
+        scope.now_us - first.stamp_us > config_.timeouts.command_us) {
+      QueueRejected(scope, request, protocol::RejectReason::StaleSource);
+      return;
+    }
     if (!ExternalSequenceAdoptable(request.producer_id, first.command_seq,
                                    scope.now_us)) {
       QueueRejected(scope, request, protocol::RejectReason::StaleSource);
@@ -906,6 +920,16 @@ void ExecutionFsm::HandleEnterExternal(
     return;
   }
 
+  // Reserve the adopted-sequence watermark before the authorization changes.
+  // A full table of still-viable identities fails the entry closed: authorizing
+  // without a watermark would let an already-cached sequence replay later.
+  bool watermark_created = false;
+  if (!ReserveExternalWatermark(request.producer_id, scope.now_us,
+                                &watermark_created)) {
+    QueueRejected(scope, request, protocol::RejectReason::QueueFull);
+    return;
+  }
+
   // Every guard passed before the authorization change: commit the producer,
   // the epoch, the gate context and the accepted target atomically.
   gate_.Authorize(runtime_id_, session_id_, request.producer_id,
@@ -913,6 +937,9 @@ void ExecutionFsm::HandleEnterExternal(
   const GateResult gate_result =
       gate_.Accept({first, rx_us}, scope.now_us, scope.feedback);
   if (!gate_result.accepted()) {
+    if (watermark_created) {
+      ReleaseExternalWatermark(request.producer_id);
+    }
     ClearMotion(scope);
     QueueRejected(scope, request, gate_result.reason);
     return;
@@ -991,8 +1018,7 @@ bool ExecutionFsm::BuildExternalCommand(const protocol::ExternalTarget &target,
                                         protocol::JointCommand *command) const {
   if (command == nullptr || target.runtime_id != runtime_id_ ||
       target.producer_id == protocol::kNoId ||
-      target.layout_id.View() != config_.layout_id ||
-      target.joints.count != config_.joint_count()) {
+      target.layout_id.View() != config_.layout_id) {
     return false;
   }
   command->protocol_version = protocol::kProtocolVersion;
@@ -1060,6 +1086,54 @@ void ExecutionFsm::RecordExternalSequence(const protocol::Id &producer_id,
   // releases its slot above, so every live source has room. A full table of
   // live sources is a caller bug; failing closed (recording nothing) keeps the
   // existing stricter watermark rather than lowering it.
+}
+
+bool ExecutionFsm::ReserveExternalWatermark(const protocol::Id &producer_id,
+                                            protocol::TimeUs now_us,
+                                            bool *created) {
+  if (created != nullptr) {
+    *created = false;
+  }
+  for (ExternalWatermark &watermark : external_watermarks_) {
+    if (!watermark.valid || watermark.producer_id != producer_id) {
+      continue;
+    }
+    const bool expired =
+        now_us < watermark.adopted_us ||
+        now_us - watermark.adopted_us > config_.timeouts.command_us;
+    if (expired) {
+      // The identity is restarting after its freshness window: the old
+      // sequence no longer constrains it.
+      watermark.sequence = 0;
+    }
+    watermark.adopted_us = now_us;
+    return true;
+  }
+  for (ExternalWatermark &watermark : external_watermarks_) {
+    const bool expired = watermark.valid && (now_us < watermark.adopted_us ||
+                                             now_us - watermark.adopted_us >
+                                                 config_.timeouts.command_us);
+    if (!watermark.valid || expired) {
+      watermark.valid = true;
+      watermark.producer_id = producer_id;
+      watermark.sequence = 0;
+      watermark.adopted_us = now_us;
+      if (created != nullptr) {
+        *created = true;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+void ExecutionFsm::ReleaseExternalWatermark(const protocol::Id &producer_id) {
+  for (ExternalWatermark &watermark : external_watermarks_) {
+    if (watermark.valid && watermark.producer_id == producer_id) {
+      watermark = ExternalWatermark{};
+      return;
+    }
+  }
 }
 
 void ExecutionFsm::ClearExternalOwnership() {

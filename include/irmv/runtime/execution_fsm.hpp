@@ -108,8 +108,10 @@ class ExecutionFsm {
 
   // Transport-side pressure that hides part of the candidate set (a rejected
   // sample, a handoff drop or a key-slot overflow): selection must fail closed.
-  void MarkExternalDiscoveryIncomplete() {
-    external_catalog_.MarkDiscoveryIncomplete();
+  // `observed_us` is the exact local monotonic time of the pressure event when
+  // the caller knows it; zero keeps the catalog's next-observation anchor.
+  void MarkExternalDiscoveryIncomplete(protocol::TimeUs observed_us) {
+    external_catalog_.MarkDiscoveryIncomplete(observed_us);
   }
 
   // True while the current Tracking context was authorized by EnterExternal and
@@ -264,6 +266,15 @@ class ExecutionFsm {
   void RecordExternalSequence(const protocol::Id &producer_id,
                               protocol::Sequence sequence,
                               protocol::TimeUs now_us);
+
+  // Claims a watermark slot for a new external authorization before the
+  // authorization changes. Returns false when every slot still holds a viable
+  // identity, which fails the entry closed instead of adopting a sequence that
+  // could later replay. `created` reports whether a previously free/expired
+  // slot was claimed (and may be released if the commit fails).
+  bool ReserveExternalWatermark(const protocol::Id &producer_id,
+                                protocol::TimeUs now_us, bool *created);
+  void ReleaseExternalWatermark(const protocol::Id &producer_id);
 
   void ClearExternalOwnership();
 

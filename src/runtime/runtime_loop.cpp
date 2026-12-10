@@ -2477,7 +2477,7 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
           external_transport->TakeSamples(external_samples.data(),
                                           external_samples.size());
       if (external_batch.discovery_incomplete) {
-        fsm.MarkExternalDiscoveryIncomplete();
+        fsm.MarkExternalDiscoveryIncomplete(now);
       }
       for (std::size_t index = 0; index < external_batch.count; ++index) {
         static_cast<void>(

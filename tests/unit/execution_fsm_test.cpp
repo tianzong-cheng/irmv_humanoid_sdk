@@ -3525,14 +3525,17 @@ int CheckExternalRefusesAStaleSupervisionLease() {
   CHECK(f.OfferExternalTarget(f.MakeExternalTarget(
             FixtureSecondProducerId(), 1)) == ExternalOfferResult::Accepted);
   f.SetHeartbeatEnabled(false);
-  // The lease has already run out before this tick starts; a heartbeat that
+  // Step through the lease window so the local Ready hold keeps refreshing its
+  // own target: only the supervision lease is stale when the request lands.
+  // The lease has then run out before the request tick starts; a heartbeat that
   // might arrive in the same batch cannot make the authorization retroactive.
-  f.AdvanceClock(f.config.timeouts.supervisor_us + f.ControlPeriodUs());
+  f.Advance(f.config.timeouts.supervisor_us);
   const ExecutionRequest enter =
       f.MakeRequest(Operation::EnterExternal, irmv::test::kAutoSequence,
                     FixtureSecondProducerId());
   f.QueueRequest(enter);
-  const TickResult tick = f.Step();
+  f.Advance(f.ControlPeriodUs());
+  const TickResult tick = f.last_tick();
   const FixtureResult result =
       RuntimeFixture::ResultFor(tick, enter.request_id);
   CHECK(result.rejected());
@@ -3668,6 +3671,137 @@ int CheckExternalSimCandidateUsesTheStagedFrame() {
   return 0;
 }
 
+// The prior Ready hold's own watchdog is the validity of the context being
+// replaced. A request that arrives after that watchdog already ran out must not
+// authorize a new source and thereby rescue the expired target in the same
+// tick; the ordinary expiry path then falls to Damping.
+int CheckExternalRejectsExpiredPriorContext() {
+  RuntimeFixture f;
+  CHECK(ReachLocalTracking(f) == 0);
+  f.SetCommandEnabled(false);
+  CHECK(f.OfferExternalTarget(f.MakeExternalTarget(
+            FixtureSecondProducerId(), 1)) == ExternalOfferResult::Accepted);
+  f.AdvanceClock(f.config.timeouts.command_us + f.ControlPeriodUs());
+  const ExecutionRequest enter =
+      f.MakeRequest(Operation::EnterExternal, irmv::test::kAutoSequence,
+                    FixtureSecondProducerId());
+  f.QueueRequest(enter);
+  const TickResult tick = f.Step();
+  const FixtureResult result =
+      RuntimeFixture::ResultFor(tick, enter.request_id);
+  CHECK(result.rejected());
+  CHECK(result.reason == RejectReason::InvalidTransition);
+  CHECK(f.state().execution_state == kDamping);
+  CHECK(f.state().stop_reason == StopReason::CommandTimeout);
+  CHECK(!f.fsm().external_active());
+  return 0;
+}
+
+// The gate orders identity, sequence and source-state freshness before payload
+// shape. A fresh frame of the pinned producer that references an unknown or
+// expired state and also has a wrong joint count must therefore be dropped as a
+// stale source, not fault the active owner. Only once the source is valid does
+// the shape failure become an owner-command fault.
+int CheckExternalContinuationStaleSourceBeforeShape() {
+  RuntimeFixture f;
+  CHECK(ReachLocalTracking(f) == 0);
+  CHECK(f.OfferExternalTarget(f.MakeExternalTarget(
+            FixtureSecondProducerId(), 1)) == ExternalOfferResult::Accepted);
+  CHECK(f.StartExternal().applied());
+  CHECK(f.fsm().current_target().command_seq == 1);
+
+  ExternalTarget stale = f.MakeExternalTarget(FixtureSecondProducerId(), 2);
+  // Unknown at the tick that consumes it: the runtime publishes this tick's
+  // sequence only after the request phase, and the next frame below uses the
+  // same value so the catalog does not see a source-state regression.
+  stale.source_state_seq = f.state().state_seq + 2;
+  stale.joints.count = 1;
+  CHECK(f.OfferExternalTarget(stale) == ExternalOfferResult::Replaced);
+  const TickResult dropped = f.Step();
+  CHECK(dropped.new_faults == nullptr || dropped.new_faults->count == 0);
+  CHECK(CountEvents(dropped, EventCode::FaultLatched) == 0);
+  CHECK(f.state().execution_state == kTracking);
+  CHECK(f.fsm().current_target().command_seq == 1);
+
+  ExternalTarget wrong_shape =
+      f.MakeExternalTarget(FixtureSecondProducerId(), 3);
+  wrong_shape.joints.count = 1;
+  // The next tick publishes this sequence, so the frame is no longer stale and
+  // the gate reaches the shape check.
+  wrong_shape.source_state_seq = stale.source_state_seq;
+  CHECK(f.OfferExternalTarget(wrong_shape) == ExternalOfferResult::Replaced);
+  const TickResult faulted = f.Step();
+  CHECK(f.state().execution_state == kFault);
+  const FaultDetail *detail =
+      FindNewFault(faulted, FaultCondition::CommandInvalid, kNoJointIndex);
+  CHECK(detail != nullptr);
+  CHECK(detail->reason == FaultReason::CommandInvalid);
+  return 0;
+}
+
+int SimStampCandidateRejected(RuntimeFixture &f, TimeUs stamp,
+                              RejectReason expected) {
+  const ExecutionRequest candidate =
+      f.MakeRequest(Operation::EnterExternal, irmv::test::kAutoSequence,
+                    FixtureSecondProducerId());
+  ExecutionRequest stamped = candidate;
+  stamped.first_command.stamp_us = stamp;
+  const FixtureResult result = f.Send(stamped);
+  CHECK(result.rejected());
+  CHECK(result.reason == expected);
+  CHECK(!f.fsm().external_active());
+  CHECK(f.state().execution_state == kTracking);
+  return 0;
+}
+
+// The Sim candidate's logical stamp is proof that the phase staged a live
+// frame. Zero, a future logical time and a frame older than the command timeout
+// are all refused; the exact current logical time is admissible.
+int CheckExternalSimCandidateStampWindow() {
+  RuntimeConfig config = RuntimeFixture::LoadFixtureConfig();
+  config.simulation = irmv::configuration::SimulationConfig{};
+  RuntimeFixture f(config);
+  CHECK(ReachLocalTracking(f) == 0);
+  CHECK(SimStampCandidateRejected(f, 0, RejectReason::StaleSource) == 0);
+  CHECK(SimStampCandidateRejected(f, f.now_us() + 1,
+                                  RejectReason::StaleSource) == 0);
+  CHECK(SimStampCandidateRejected(
+            f, f.now_us() - f.config.timeouts.command_us - f.ControlPeriodUs(),
+            RejectReason::StaleSource) == 0);
+  const ExecutionRequest live =
+      f.MakeRequest(Operation::EnterExternal, irmv::test::kAutoSequence,
+                    FixtureSecondProducerId());
+  CHECK(f.Send(live).applied());
+  CHECK(f.fsm().external_active());
+  return 0;
+}
+
+// A Stop frees no watermark slot for an identity that is still inside its
+// freshness window. The bounded table must therefore reserve a slot before
+// entering and refuse a new source when every slot is viable, instead of
+// authorizing it without a watermark and letting a cached sequence replay.
+int CheckExternalWatermarkCapacityFailsClosed() {
+  RuntimeConfig config = RuntimeFixture::LoadFixtureConfig();
+  config.simulation = irmv::configuration::SimulationConfig{};
+  RuntimeFixture f(config);
+  CHECK(ReachLocalTracking(f) == 0);
+  for (std::size_t index = 0; index < irmv::protocol::kExternalSourceCapacity;
+       ++index) {
+    const Id producer =
+        irmv::test::MakeId(static_cast<std::uint8_t>(0x70 + index));
+    CHECK(f.StartExternal(producer).applied());
+    CHECK(f.StopRequest(Operation::Damping).applied());
+    CHECK(f.StartTracking().applied());
+  }
+  const FixtureResult ninth =
+      f.StartExternal(irmv::test::MakeId(static_cast<std::uint8_t>(0x78)));
+  CHECK(ninth.rejected());
+  CHECK(ninth.reason == RejectReason::QueueFull);
+  CHECK(!f.fsm().external_active());
+  CHECK(f.state().execution_state == kTracking);
+  return 0;
+}
+
 int main() {
   CHECK(CheckPlanExample() == 0);
   CHECK(CheckIncompleteSnapshotFaults() == 0);
@@ -3738,5 +3872,9 @@ int main() {
   CHECK(CheckExternalSequenceWatermarkSurvivesStop() == 0);
   CHECK(CheckExternalSecondProducerAfterFirstExits() == 0);
   CHECK(CheckExternalSimCandidateUsesTheStagedFrame() == 0);
+  CHECK(CheckExternalRejectsExpiredPriorContext() == 0);
+  CHECK(CheckExternalContinuationStaleSourceBeforeShape() == 0);
+  CHECK(CheckExternalSimCandidateStampWindow() == 0);
+  CHECK(CheckExternalWatermarkCapacityFailsClosed() == 0);
   return 0;
 }
