@@ -35,6 +35,30 @@ def load(path: Path) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def instance_backend_rejections(schema: dict, document: dict) -> list[str]:
+    """Evaluate the instance's backend conditionals exactly as stated.
+
+    Only the required/forbidden-field part of each `then` branch is evaluated;
+    the witness documents below already satisfy the unconditional shape rules.
+    """
+    for rule in schema["allOf"]:
+        condition = rule["if"]
+        if not all(
+            key in document and ("const" not in sub or document[key] == sub["const"])
+            for key, sub in condition["properties"].items()
+        ):
+            continue
+        then = rule["then"]
+        missing = [key for key in then.get("required", []) if key not in document]
+        forbidden = [
+            key
+            for key, allowed in then.get("properties", {}).items()
+            if allowed is False and key in document
+        ]
+        return missing + forbidden
+    return []
+
+
 def main() -> int:
     schema_path = Path(sys.argv[1])
     fixture_path = Path(sys.argv[2])
@@ -158,8 +182,8 @@ def main() -> int:
     }
 
     # The instance is the only layer that names the backend; a Real unit owns
-    # device bindings and encoder zeros, a Sim unit owns only the simulation
-    # reference, and a Fake unit owns neither.
+    # device bindings and encoder zeros, a Sim unit owns the simulation
+    # reference and may also carry Real's wiring, and a Fake unit owns neither.
     assert instance["properties"]["backend"]["enum"] == ["fake", "real", "sim"]
     assert "backend" in instance["required"]
     model_reference = instance["properties"]["robot_model"]
@@ -176,10 +200,50 @@ def main() -> int:
     assert rules["real"]["required"] == ["buses", "actuators"]
     assert rules["real"]["properties"]["simulation"] is False
     assert rules["sim"]["required"] == ["simulation"]
+    # Sim accepts the Real wiring fields and the loader drops them before
+    # validation, so no schema branch may forbid them for a Sim instance.
     for key in ("buses", "actuators", "imu"):
-        assert rules["sim"]["properties"][key] is False
+        assert key not in rules["sim"].get("properties", {}), key
     for key in ("simulation", "buses", "actuators", "imu"):
-        assert rules["fake"]["properties"][key] is False
+        assert rules["fake"]["properties"][key] is False, key
+
+    # Witnesses for the three backend outcomes. A full Real wiring set is
+    # accepted on Sim; Real still refuses to load without buses/actuators;
+    # Fake still rejects every Real-only field. The loader side of "loads" is
+    # covered by robot_layers_test's full Sim/Real/Fake documents.
+    wiring = {
+        "buses": {"can0": {"device_index": 0, "channel": 0}},
+        "actuators": {"motor_a": {"encoder_offset": 0.0}},
+        "imu": {"hardware_id": "USB VID:PID=0483:5740 SNR=sim0001"},
+    }
+    sim_wired = {
+        "schema_version": 1,
+        "robot_model": "model.json",
+        "backend": "sim",
+        "simulation": "simulation.json",
+        **wiring,
+    }
+    assert instance_backend_rejections(instance, sim_wired) == []
+    real_unwired = {
+        "schema_version": 1,
+        "robot_model": "model.json",
+        "backend": "real",
+    }
+    assert set(instance_backend_rejections(instance, real_unwired)) == {
+        "buses",
+        "actuators",
+    }
+    fake_wired = {
+        "schema_version": 1,
+        "robot_model": "model.json",
+        "backend": "fake",
+        **wiring,
+    }
+    assert set(instance_backend_rejections(instance, fake_wired)) == {
+        "buses",
+        "actuators",
+        "imu",
+    }
     bus = instance["$defs"]["busBinding"]
     assert set(bus["required"]) == {"device_index", "channel"}
     assert bus["additionalProperties"] is False
@@ -235,10 +299,15 @@ def main() -> int:
     assert actuator["properties"]["motor_model"]["minLength"] == 1
     assert model["properties"]["imu"]["required"] == ["baudrate"]
     assert model["properties"]["imu"]["properties"].keys() == {"baudrate"}
-    assert model["dependentRequired"]["parallel_bindings"] == ["buses", "actuators"]
-    assert model["dependentRequired"]["buses"] == ["actuators"]
-    assert model["dependentRequired"]["actuators"] == ["buses"]
-    assert model["dependentRequired"]["imu"] == ["buses", "actuators"]
+    # Only the URDF pair is a shared model invariant. The loader ignores the
+    # host wiring fields on Sim, so no dependency may relate them to buses or
+    # actuators and reject a document the loader accepts.
+    assert model["dependentRequired"] == {
+        "urdf_path": ["imu_link"],
+        "imu_link": ["urdf_path"],
+    }
+    for key in ("buses", "actuators", "imu", "parallel_bindings"):
+        assert key not in model["dependentRequired"], key
     fixture_model = fixtures["model"]
     for key in ("buses", "actuators", "imu", "parallel_bindings"):
         assert key not in fixture_model

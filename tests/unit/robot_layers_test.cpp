@@ -526,12 +526,14 @@ int main() {
       {"motor_a", {{"joint", "ankle_roll"}, {"actuator", "motor_a"}}}};
   write("simulation.json", motor_keyed);
   CHECK(rejects());
-  // Sim has no receive-stamp skew and must declare its native channels.
+  // A Sim run may carry the Real receive-stamp skew: it is dropped before
+  // validation and leaves the effective identity unchanged. Sim must still
+  // declare its native channels.
   write("simulation.json", sim_document);
   Json sim_skew = sim_run;
   sim_skew["parallel_feedback_skew_us"] = {{"ankle", 1000}, {"hip", 1000}};
   write("run.json", sim_skew);
-  CHECK(rejects());
+  CHECK(LoadConfig(root / "run.json").config_id == sim_config.config_id);
   write("run.json", sim_run);
   Json no_channels = sim_document;
   no_channels.erase("parallel_channels");
@@ -624,4 +626,125 @@ int main() {
   real_model.erase("imu_link");
   write("model.json", real_model);
   CHECK(rejects());
+
+  // A Sim unit is launched from the same prepared asset as a Real unit, so a
+  // full Real document must load: every Real-only field is dropped before
+  // validation and stays out of the effective identity. This model is the
+  // binding model without the URDF pair.
+  Json wired_model = real_model;
+  wired_model.erase("urdf_path");
+  Json sim_wiring_run = mixed_run;  // carries parallel_feedback_skew_us
+  write("model.json", wired_model);
+  write("instance.json", sim_instance);
+  write("run.json", sim_wiring_run);
+  write("simulation.json", sim_document);
+  const auto sim_baseline = LoadConfig(root / "run.json");
+  CHECK(!sim_baseline.hardware);
+  CHECK(sim_baseline.parallel_bindings.size() == 2);
+  CHECK(
+      sim_baseline.joint_names ==
+      std::vector<std::string>({"hip_pitch", "motor_b", "hip_yaw", "motor_a"}));
+
+  // (a) Every Real-only layer field may be present on a Sim document.
+  Json full_instance = sim_instance;
+  full_instance["buses"] = real_instance["buses"];
+  full_instance["actuators"] = real_instance["actuators"];
+  full_instance["imu"] = {{"hardware_id", "USB VID:PID=0483:5740 SNR=sim0001"}};
+  Json full_model = wired_model;
+  full_model["imu"] = {{"baudrate", 921600}};
+  write("model.json", full_model);
+  write("instance.json", full_instance);
+  write("run.json", sim_wiring_run);
+  const auto full_sim = LoadConfig(root / "run.json");
+  CHECK(full_sim.simulation.has_value());
+  CHECK(full_sim.config_id == sim_baseline.config_id);
+  const auto full_sim_id = full_sim.config_id;
+  // Changing any dropped field cannot change the effective identity.
+  full_instance["imu"]["hardware_id"] = "USB VID:PID=0483:5740 SNR=sim0002";
+  full_instance["buses"]["can0"]["device_index"] = 3;
+  full_instance["actuators"]["motor_a"]["encoder_offset"] = 0.9;
+  full_model["imu"]["baudrate"] = 115200;
+  Json other_skew = sim_wiring_run;
+  other_skew["parallel_feedback_skew_us"]["ankle"] = 4000;
+  write("model.json", full_model);
+  write("instance.json", full_instance);
+  write("run.json", other_skew);
+  CHECK(LoadConfig(root / "run.json").config_id == full_sim_id);
+
+  // (b) Unbound actuator records (including null device wiring) are ignored,
+  // and a binding-named motor's own wiring is never validated on Sim.
+  Json null_model = wired_model;
+  null_model["actuators"]["spare_a"] = {
+      {"bus", nullptr}, {"motor_id", nullptr}, {"direction", nullptr}};
+  null_model["actuators"]["spare_b"] = {{"bus", nullptr},
+                                        {"motor_id", nullptr},
+                                        {"direction", nullptr},
+                                        {"reduction_ratio", nullptr},
+                                        {"torque_constant", nullptr}};
+  for (const char *key : {"bus", "motor_id", "direction"}) {
+    null_model["actuators"]["motor_a"][key] = nullptr;
+  }
+  write("model.json", null_model);
+  write("instance.json", sim_instance);
+  write("run.json", sim_wiring_run);
+  const auto null_sim = LoadConfig(root / "run.json");
+  CHECK(null_sim.parallel_bindings.size() == 2);
+  CHECK(null_sim.position_min[1] == -0.6);
+  CHECK(null_sim.position_max[3] == 0.6);
+  // Ignored wiring and ignored records do not churn the identity.
+  CHECK(null_sim.config_id == sim_baseline.config_id);
+
+  // (c) Real still requires and validates the wiring a Sim unit drops. An
+  // unbound spare record is not ignored either: Real reads every record.
+  write("model.json", wired_model);
+  write("instance.json", real_instance);
+  write("run.json", mixed_run);
+  CHECK(!rejects());
+  Json real_missing_bus = wired_model;
+  real_missing_bus["actuators"]["motor_a"].erase("bus");
+  write("model.json", real_missing_bus);
+  CHECK(rejects());
+  Json real_bad_direction = wired_model;
+  real_bad_direction["actuators"]["motor_a"]["direction"] = 0;
+  write("model.json", real_bad_direction);
+  CHECK(rejects());
+  Json real_null_wiring = wired_model;
+  for (const char *key : {"bus", "motor_id", "direction"}) {
+    real_null_wiring["actuators"]["motor_a"][key] = nullptr;
+  }
+  write("model.json", real_null_wiring);
+  CHECK(rejects());
+  Json real_spare = wired_model;
+  real_spare["actuators"]["spare_a"] = {
+      {"bus", nullptr}, {"motor_id", nullptr}, {"direction", nullptr}};
+  write("model.json", real_spare);
+  CHECK(rejects());
+  Json real_missing_instance_bus = real_instance;
+  real_missing_instance_bus["buses"].erase("can1");
+  write("model.json", wired_model);
+  write("instance.json", real_missing_instance_bus);
+  CHECK(rejects());
+
+  // (d) A binding-named motor must still carry its four limits on Sim.
+  Json no_position = wired_model;
+  no_position["actuators"]["motor_a"].erase("position_min");
+  write("model.json", no_position);
+  write("instance.json", sim_instance);
+  write("run.json", sim_wiring_run);
+  write("simulation.json", sim_document);
+  try {
+    static_cast<void>(LoadConfig(root / "run.json"));
+    CHECK(false);
+  } catch (const ConfigError &error) {
+    CHECK(error.field_path() == "robot_model.actuators.motor_a");
+  }
+  Json no_torque = wired_model;
+  no_torque["actuators"]["motor_b"].erase("torque_limit");
+  write("model.json", no_torque);
+  try {
+    static_cast<void>(LoadConfig(root / "run.json"));
+    CHECK(false);
+  } catch (const ConfigError &error) {
+    CHECK(error.field_path() == "robot_model.actuators.motor_b.torque_limit");
+  }
 }
