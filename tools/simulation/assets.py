@@ -178,8 +178,14 @@ def verify_binding(normalized):
     policy_sha256 = None
     admitted = set()
     if policy_path != "":
-        policy_sha256 = manifest["policy_sha256"]
-        admitted = {policy_sha256, *manifest.get("policy_sha256_alternates", ())}
+        recorded = manifest.get("policy_sha256")
+        if not isinstance(recorded, str) or not recorded:
+            raise ValueError(
+                "prepared asset records no policy; re-prepare with --policy to "
+                "admit the selected local policy"
+            )
+        policy_sha256 = recorded
+        admitted = {recorded, *manifest.get("policy_sha256_alternates", ())}
         if sha256(policy_path) not in admitted:
             raise ValueError("policy digest mismatch")
     admit_engine_mapping(manifest, normalized.get("engine_config", {}))
@@ -193,7 +199,10 @@ def verify_binding(normalized):
 
 def admit_policy_sha256(manifest, policy_sha256):
     """Admit the prepared policy and any exact profile policy byte digests."""
-    admitted = {manifest["policy_sha256"]}
+    recorded = manifest.get("policy_sha256")
+    if not isinstance(recorded, str) or not recorded:
+        raise ValueError("prepared manifest records no policy")
+    admitted = {recorded}
     admitted.update(manifest.get("policy_sha256_alternates", ()))
     if policy_sha256 not in admitted:
         raise ValueError("policy digest mismatch")

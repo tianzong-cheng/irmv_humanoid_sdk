@@ -11,15 +11,11 @@ limits are preserved, never regenerated from the policy or URDF.
 from __future__ import annotations
 
 import json
-import os
-import shutil
-import subprocess
-import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from prepare_simulation_asset import _profile_policy_paths, prepare_asset
+from prepare_simulation_asset import prepare_asset
 
 from .layers import resolve
 
@@ -73,41 +69,6 @@ def model_description(layers):
     return urdf, imu_link
 
 
-def metadata_interpreter():
-    """First available interpreter that can read the policy's ONNX metadata.
-
-    The pinned simulation interpreter runs the conversion but does not carry
-    ONNX. The operator may name the reader explicitly; otherwise probe the
-    launch interpreter and the platform `python3`, exactly like the
-    `prepare_simulation_asset.py --metadata-python` default.
-    """
-
-    def usable(candidate):
-        try:
-            probe = subprocess.run(
-                [candidate, "-c", "import onnx"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=30,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return False
-        return probe.returncode == 0
-
-    explicit = os.environ.get("IRMV_ONNX_PYTHON")
-    if explicit:
-        if not usable(explicit):
-            raise RuntimeError("IRMV_ONNX_PYTHON cannot import onnx: " + explicit)
-        return explicit
-    for candidate in (sys.executable, shutil.which("python3")):
-        if candidate and usable(candidate):
-            return candidate
-    raise RuntimeError(
-        "no Python interpreter with onnx was found; "
-        "set IRMV_ONNX_PYTHON to the policy metadata reader"
-    )
-
-
 def _policy_config(document):
     application = document.get("application")
     return application.get("policy") if isinstance(application, dict) else None
@@ -126,21 +87,6 @@ def _policy_reference(run_path, policy_config):
     if not policy.is_absolute():
         policy = run_path.parent / policy
     return policy.resolve()
-
-
-def _resolve_policy_config(run_path, policy_config):
-    policy = _policy_reference(run_path, policy_config)
-    if policy is None:
-        raise ValueError(
-            f"Sim launch requires application.policy.model_path: {run_path}"
-        )
-    if not policy.is_file():
-        raise ValueError(f"policy does not exist: {policy}")
-    return policy
-
-
-def _resolve_policy(layers):
-    return _resolve_policy_config(layers.run_path, _policy_config(layers.run))
 
 
 def _rebase_profile_policy_paths(run, run_path):
@@ -208,11 +154,13 @@ def require_socket_parallel_channels(simulation):
             )
 
 
-def prepare_snapshot(config, metadata_python=None, converter=prepare_asset):
+def prepare_snapshot(config, converter=prepare_asset):
     """Stage a fresh run, reusing an already bound asset when present.
 
     An explicitly prepared model's display URDF is not a conversion input.
     Legacy configurations without a model description remain untouched.
+    A fresh conversion is attested from the model document alone; a configured
+    local policy is admitted separately by the normalized launcher.
     """
     layers = resolve(config)
     description = model_description(layers)
@@ -236,28 +184,12 @@ def prepare_snapshot(config, metadata_python=None, converter=prepare_asset):
         simulation["model_path"] = str(layers.simulation_model_path())
         simulation["socket_directory"] = str(directory / "run")
     else:
-        # Conversion still attests the base local policy. Reusing a prepared
-        # asset leaves local policy admission to the normalized launcher.
-        policy = _resolve_policy(layers)
-        if metadata_python is None:
-            metadata_python = metadata_interpreter()
-        options = {}
-        if converter is prepare_asset:
-            # Bind exact policy bytes of every provisioned selection that uses
-            # this shared asset, not only the payload that happened to prepare
-            # it. Non-default converters keep their existing call contract.
-            options["policy_sources"] = _profile_policy_paths(
-                layers.run, layers.run_path
-            )
         bundle = converter(
             urdf,
-            policy,
             directory / "asset",
             layers.simulation_path,
-            metadata_python,
-            reference_model=layers.model_path,
+            layers.model_path,
             imu_link=imu_link,
-            **options,
         )
         source = bundle["source"]
         simulation = dict(
@@ -324,7 +256,6 @@ def prepare_snapshot(config, metadata_python=None, converter=prepare_asset):
 __all__ = [
     "JsonNumber",
     "LaunchSnapshot",
-    "metadata_interpreter",
     "model_description",
     "prepare_snapshot",
     "snapshot_json",

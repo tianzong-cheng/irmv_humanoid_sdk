@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 """Explicit URDF -> free-base MuJoCo asset preparation; never edits source assets.
 
-Run in the pinned simulation Python, with --metadata-python pointing at an ONNX
-metadata reader environment. Output must be a new ignored build directory; it
-receives the built asset plus the four generated run layers: run.json,
-instance.json, model.json and simulation.json.
+Run in the pinned simulation Python. Output must be a new ignored build
+directory; it receives the built asset and its manifest. When --run is given it
+also receives the four generated run layers: run.json, instance.json,
+model.json and simulation.json.
+--model is the model document that supplies the engine joint order, joint names
+and velocity/torque limits; the URDF supplies position limits and geometry. Its
+movable-joint name set must exactly match the model's joints.
 --run is the run-layer template (runtime, application, input, telemetry, dds);
 --simulation is the preparation input (schema_version, engine, physics_dt_us and
-the physical profile in physics). Preparation never guesses missing physical
-limits: they come from positive URDF limit velocity/effort or an explicit
---model reference.
---initial-pose optionally overrides the spawn stance. By default both legs
-start at zero and other joints use the policy default_q.
+the physical profile in physics).
+--policy is optional provenance: when given, its sha256 is recorded in the
+manifest and its action joint set is verified against the model. Conversion
+never reads a policy graph and needs no ONNX reader otherwise.
+--initial-pose optionally overrides the spawn stance. By default every
+controlled joint starts at 0.0 rad (the URDF zero).
 """
 
 import argparse
@@ -50,30 +54,15 @@ PHYSICS_FIELDS = (
 )
 
 
-def initial_stance(names, movable, default_q, initial_pose):
-    """Return the prepared stance in policy-joint order.
+def initial_stance(names, movable, initial_pose=None):
+    """Return the prepared stance in engine-joint order.
 
-    Both legs start at zero unless an explicit stance supplies every angle.
-    All spawn angles must be finite and within URDF limits.
+    Every controlled joint starts at 0.0 rad (the URDF zero) unless an explicit
+    stance supplies every angle. All spawn angles must be finite and within
+    URDF limits.
     """
     if initial_pose is None:
-        leg_joints = {
-            "hip_pitch",
-            "hip_roll",
-            "hip_yaw",
-            "knee",
-            "ankle_pitch",
-            "ankle_roll",
-        }
-        initial_pose = {
-            name: (
-                0.0
-                if name.startswith(("left_", "right_"))
-                and name.split("_", 1)[1].removesuffix("_joint") in leg_joints
-                else value
-            )
-            for name, value in zip(names, default_q)
-        }
+        initial_pose = dict.fromkeys(names, 0.0)
     if not isinstance(initial_pose, dict):
         raise ValueError("initial pose must be a joint-name to angle object")
     missing = set(names) - set(initial_pose)
@@ -176,58 +165,59 @@ def _positive(value):
     return value if math.isfinite(value) and value > 0 else None
 
 
-def _reference_limits(path, names):
-    """Velocity/torque limits of an existing model document, by joint name."""
-    if path is None:
-        return {}
-    document = json.loads(Path(path).read_text())
+def _model_document(reference_model):
+    """The model document that fixes engine joint order, names and limits."""
+    if reference_model is None:
+        raise ValueError("preparation requires a model document; pass --model")
+    document = json.loads(Path(reference_model).read_text())
     if document.get("schema_version") != 1:
         raise ValueError("--model must declare schema_version 1")
     joints = document.get("joints")
-    if not isinstance(joints, list):
-        raise ValueError("--model must declare a joints list")
-    limits = {}
+    if not isinstance(joints, list) or not joints:
+        raise ValueError("--model must declare a non-empty joints list")
+    names = []
     for joint in joints:
         name = joint.get("name") if isinstance(joint, dict) else None
-        if name in names:
-            limits[name] = joint
-    return limits
+        if not isinstance(name, str) or not name:
+            raise ValueError("--model joints must each declare a non-empty name")
+        names.append(name)
+    if len(set(names)) != len(names):
+        raise ValueError("--model joints must have unique names")
+    return document
 
 
-def _model_limits(names, movable, reference):
-    """Physical requirements from the URDF, falling back to --model only."""
+def _engine_joint_order(document):
+    """Native engine order is exactly the model document's logical joint order."""
+    return [joint["name"] for joint in document["joints"]]
+
+
+def _model_limits(names, document):
+    """Velocity/torque limits are authoritative in the model document."""
+    by_name = {joint["name"]: joint for joint in document["joints"]}
     limits = []
     for name in names:
-        limit = movable[name].find("limit")
-        if limit is None:
-            raise ValueError(f"URDF joint {name} has no limit")
-        velocity = _positive(limit.get("velocity"))
-        torque = _positive(limit.get("effort"))
+        joint = by_name[name]
+        velocity = _positive(joint.get("velocity_limit"))
+        torque = _positive(joint.get("torque_limit"))
         if velocity is None or torque is None:
-            fallback = reference.get(name)
-            if fallback is None:
-                raise ValueError(
-                    f"URDF joint {name} has no positive limit velocity/effort; "
-                    "pass --model with that joint's velocity_limit and torque_limit"
-                )
-            if velocity is None:
-                velocity = _positive(fallback.get("velocity_limit"))
-            if torque is None:
-                torque = _positive(fallback.get("torque_limit"))
-            if velocity is None or torque is None:
-                raise ValueError(
-                    f"--model joint {name} lacks a positive velocity_limit/torque_limit"
-                )
+            raise ValueError(
+                f"--model joint {name} lacks a positive velocity_limit/torque_limit"
+            )
         limits.append((velocity, torque))
     return limits
 
 
-def _policy_contract(urdf, policy, metadata_python):
-    """Read the frozen deployment contract from the policy's ONNX metadata."""
+def _policy_contract(policy, document, metadata_python):
+    """Verify optional ONNX provenance against the model's joint set.
+
+    The policy graph is never a conversion input. When supplied, its frozen
+    deployment contract must name exactly the model's joints; its digest is
+    recorded in the manifest by the caller.
+    """
     contract = json.loads(
         subprocess.check_output(
             [
-                metadata_python,
+                metadata_python or "python3",
                 "-c",
                 'import onnx,sys; m=onnx.load(sys.argv[1]); print(next(p.value for p in m.metadata_props if p.key=="irmv.deployment"))',
                 str(policy),
@@ -236,8 +226,17 @@ def _policy_contract(urdf, policy, metadata_python):
             timeout=30,
         )
     )
-    if contract["source"]["asset_revision"] != sha256(urdf):
-        raise ValueError("policy source URDF digest mismatch")
+    action = contract.get("action") if isinstance(contract, dict) else None
+    named = action.get("joints") if isinstance(action, dict) else None
+    if not isinstance(named, list) or not all(isinstance(n, str) for n in named):
+        raise ValueError("policy contract declares no action joint names")
+    model_names = set(_engine_joint_order(document))
+    if set(named) != model_names:
+        raise ValueError(
+            "policy action joints differ from the model joints: "
+            f"missing={sorted(model_names - set(named))}, "
+            f"extra={sorted(set(named) - model_names)}"
+        )
     return contract
 
 
@@ -343,96 +342,53 @@ def _body(root, name):
     return None
 
 
-def _shared_model_document(reference_model):
-    if reference_model is None:
-        return None
-    document = json.loads(Path(reference_model).read_text())
-    return document if document.get("parallel_bindings") else None
-
-
-def _engine_joint_order(reference_model, policy_names):
-    """Native engine order: model logical order for a shared model.
-
-    A reversed policy action order is legal. Legacy and non-shared preparation
-    keeps the policy order exactly as before.
-    """
-    document = _shared_model_document(reference_model)
-    if document is None:
-        return list(policy_names)
-    model_names = [joint["name"] for joint in document["joints"]]
-    if set(model_names) != set(policy_names):
-        raise ValueError(
-            "shared model logical joints must exactly match the prepared policy"
-        )
-    return model_names
-
-
-def _values_in_engine_order(policy_names, values, engine_names, label):
-    if len(values) != len(policy_names):
-        raise ValueError(f"{label} must match the action joint count")
-    by_name = dict(zip(policy_names, values))
-    if set(by_name) != set(engine_names):
-        raise ValueError(f"{label} must name exactly the prepared engine joints")
-    return [by_name[name] for name in engine_names]
-
-
-def _defaults_in_engine_order(policy_names, default_q, engine_names):
-    return _values_in_engine_order(
-        policy_names, default_q, engine_names, "policy default_q"
-    )
-
-
-def _shared_engine_mapping(reference_model, engine_names):
+def _shared_engine_mapping(document, engine_names):
     """Attest the converter's ordered engine axes for a shared binding model.
 
-    Legacy or ordinary assets carry no mapping field. A shared model's prepared
-    manifest binds the exact ordered joint/actuator names the converter emitted
-    so a reordered configuration cannot reuse the same closure and stance.
+    Ordinary assets carry no mapping field. A shared model's prepared manifest
+    binds the exact ordered joint/actuator names the converter emitted so a
+    reordered configuration cannot reuse the same closure and stance.
     """
-    if _shared_model_document(reference_model) is None:
+    if not document.get("parallel_bindings"):
         return None
     return [dict(joint=name, actuator=name) for name in engine_names]
 
 
 def _prepare_asset(
     urdf,
-    policy,
     output,
     source,
-    contract,
-    initial_pose,
-    reference_model,
-    imu_link,
+    document,
+    initial_pose=None,
+    imu_link=None,
+    policy=None,
     policy_sources=(),
 ):
     """Convert one URDF into a private MJCF bundle and write its manifest.
 
+    The model document fixes the engine joint order and velocity/torque limits.
     The free base is the URDF root link, never a fixed name. The IMU site is
     mounted at the origin and identity orientation of the model-declared link,
     so its body axes are exactly that link's axes.
     """
     import mujoco as mj
 
-    policy_names = contract["action"]["joints"]
-    engine_names = _engine_joint_order(reference_model, policy_names)
-    default_q = _defaults_in_engine_order(
-        policy_names, contract["action"]["default_q"], engine_names
-    )
+    engine_names = _engine_joint_order(document)
     tree = ET.parse(urdf)
     root = tree.getroot()
     movable = {
         j.get("name"): j for j in root.findall("joint") if j.get("type") != "fixed"
     }
-    if set(movable) != set(policy_names) or any(
+    if set(movable) != set(engine_names) or any(
         j.get("type") != "revolute" for j in movable.values()
     ):
-        raise ValueError("URDF movable joints must exactly match policy")
+        raise ValueError("URDF movable joints must exactly match the model joints")
     links = {link.get("name") for link in root.findall("link")}
     if imu_link is not None and imu_link not in links:
         raise ValueError("IMU link is not in the URDF: " + str(imu_link))
     model_id = root.get("name") or urdf.stem
     urdf_limits = {}
-    for name in policy_names:
+    for name in engine_names:
         limit = movable[name].find("limit")
         if limit is None:
             raise ValueError(f"URDF joint {name} has no limit")
@@ -443,16 +399,10 @@ def _prepare_asset(
             )
         except (TypeError, ValueError):
             raise ValueError(f"URDF joint {name} has invalid limits") from None
-    q = initial_stance(engine_names, movable, default_q, initial_pose)
-    # Fail closed before creating any output: a bare URDF needs an explicit
-    # model reference for its physical velocity/torque requirements.
-    reference = _reference_limits(reference_model, policy_names)
-    physical_limits = _values_in_engine_order(
-        policy_names,
-        _model_limits(policy_names, movable, reference),
-        engine_names,
-        "physical limits",
-    )
+    q = initial_stance(engine_names, movable, initial_pose)
+    # Fail closed before creating any output: the model document is the
+    # authoritative source of physical velocity/torque requirements.
+    physical_limits = _model_limits(engine_names, document)
     base_body = _root_link(root)
     output.mkdir(parents=True, exist_ok=False)
     (output / "meshes").mkdir()
@@ -615,13 +565,7 @@ def _prepare_asset(
         initial_base_quaternion=[1, 0, 0, 0],
         initial_joint_position=q,
     )
-    primary_policy_digest = sha256(policy)
-    engine_mapping = _shared_engine_mapping(reference_model, engine_names)
-    admitted_policy_digests = {
-        sha256(path) for path in policy_sources if Path(path).is_file()
-    }
-    admitted_policy_digests.discard(primary_policy_digest)
-    alternate_policy_digests = sorted(admitted_policy_digests)
+    engine_mapping = _shared_engine_mapping(document, engine_names)
     manifest = dict(
         source_urdf_sha256=sha256(urdf),
         source_dependencies=dict(sorted(sources.items())),
@@ -629,7 +573,6 @@ def _prepare_asset(
             json.dumps(sources, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest(),
         historical_training_mesh_bytes_attested=False,
-        policy_sha256=primary_policy_digest,
         physical_profile=dict(source["physics"], physics_dt_us=source["physics_dt_us"]),
         simulation_source=source,
         conversion="MuJoCo URDF inertias/fixed links preserved; free root link/weld/direct motors/body IMU/flat plane added; STL converted to OBJ preserving binary32 triangle coordinates (no decimation); convex mesh collision; self collision disabled; no implicit PD/clipping",
@@ -643,8 +586,18 @@ def _prepare_asset(
         imu_link=imu_link,
         imu_body=imu_body,
     )
-    if alternate_policy_digests:
-        manifest["policy_sha256_alternates"] = alternate_policy_digests
+    if policy is not None:
+        primary_policy_digest = sha256(policy)
+        manifest["policy_sha256"] = primary_policy_digest
+        alternate_policy_digests = sorted(
+            {
+                sha256(path)
+                for path in policy_sources
+                if Path(path).is_file() and Path(path).resolve() != Path(policy)
+            }
+        )
+        if alternate_policy_digests:
+            manifest["policy_sha256_alternates"] = alternate_policy_digests
     if engine_mapping is not None:
         manifest["engine_mapping"] = engine_mapping
     path.with_suffix(".manifest.json").write_text(json.dumps(manifest, indent=2))
@@ -672,13 +625,13 @@ def _prepare_asset(
 
 def prepare_asset(
     urdf,
-    policy,
     output,
     simulation,
-    metadata_python,
+    reference_model,
     initial_pose=None,
-    reference_model=None,
     imu_link=None,
+    policy=None,
+    metadata_python=None,
     policy_sources=None,
 ):
     """Build only the prepared XML closure for a Sim launch.
@@ -686,45 +639,48 @@ def prepare_asset(
     Unlike `prepare`, this writes no run, instance or model layer: a launch
     preserves the operator's configured deployment and canonical model.
     """
-    urdf, policy, output = (
-        Path(urdf).resolve(),
-        Path(policy).resolve(),
-        Path(output).resolve(),
-    )
-    contract = _policy_contract(urdf, policy, metadata_python)
+    urdf, output = Path(urdf).resolve(), Path(output).resolve()
+    document = _model_document(reference_model)
+    if policy is not None:
+        policy = Path(policy).resolve()
+        _policy_contract(policy, document, metadata_python)
     source, _, _, _, _ = _preparation_source(simulation)
     return _prepare_asset(
         urdf,
-        policy,
         output,
         source,
-        contract,
+        document,
         initial_pose,
-        reference_model,
         imu_link,
+        policy,
         policy_sources or (),
     )
 
 
 def prepare(
     urdf,
-    policy,
     output,
     run,
     simulation,
-    metadata_python,
+    reference_model,
     initial_pose=None,
     model_id=None,
-    revision="1",
-    model=None,
+    revision=None,
+    policy=None,
+    metadata_python=None,
 ):
-    reference_path = model
-    urdf, policy, output = (
-        Path(urdf).resolve(),
-        Path(policy).resolve(),
-        Path(output).resolve(),
-    )
-    contract = _policy_contract(urdf, policy, metadata_python)
+    """Generate the four run layers beside an explicitly prepared asset.
+
+    The model layer remains the operator's canonical description: only the
+    joint position ranges come from the URDF, while the model document supplies
+    joint order, names and velocity/torque limits. The policy is optional
+    provenance, never a source of generated configuration.
+    """
+    urdf, output = Path(urdf).resolve(), Path(output).resolve()
+    document = _model_document(reference_model)
+    if policy is not None:
+        policy = Path(policy).resolve()
+        _policy_contract(policy, document, metadata_python)
     source, engine, physics, physics_dt, _ = _preparation_source(simulation)
     cfg = json.loads(Path(run).read_text())
     if cfg.get("schema_version") != 1:
@@ -751,8 +707,7 @@ def prepare(
             "parallel control profiles require asset-only preparation; share "
             "the existing model/geometry instead of regenerating a stripped model"
         )
-    policy_names = contract["action"]["joints"]
-    names = policy_names
+    names = _engine_joint_order(document)
     if "joint_position_limits" in cfg:
         if not isinstance(cfg["joint_position_limits"], dict):
             raise ValueError("joint_position_limits must be an object")
@@ -764,28 +719,19 @@ def prepare(
             )
     bundle = _prepare_asset(
         urdf,
-        policy,
         output,
         source,
-        contract,
+        document,
         initial_pose,
-        reference_path,
         None,
-        _profile_policy_paths(cfg, Path(run)),
+        policy,
+        _profile_policy_paths(cfg, Path(run)) if policy is not None else (),
     )
-    model_id = model_id or bundle["model_id"]
+    model_id = model_id or document.get("model_id") or bundle["model_id"]
     names = bundle["names"]
     urdf_limits = bundle["urdf_limits"]
     physical_limits = bundle["physical_limits"]
-    default_q = _values_in_engine_order(
-        policy_names, contract["action"]["default_q"], names, "policy default_q"
-    )
-    kp = _values_in_engine_order(
-        policy_names, contract["action"]["kp"], names, "policy kp"
-    )
-    kd = _values_in_engine_order(
-        policy_names, contract["action"]["kd"], names, "policy kd"
-    )
+    revision = revision or document.get("revision") or "1"
     path = bundle["path"]
 
     cfg["runtime"]["damping"]["kd"] = _named(
@@ -818,7 +764,7 @@ def prepare(
         }
     init = cfg["application"]["initialization"]
     if "target_position" not in init:
-        init["target_position"] = dict(zip(names, default_q))
+        init["target_position"] = dict.fromkeys(names, 0.0)
     else:
         init["target_position"] = _named(
             init["target_position"], names, "application.initialization.target_position"
@@ -831,19 +777,19 @@ def prepare(
                     f"application.initialization.gains.{name} must declare kp and kd"
                 )
     else:
-        init["gains"] = {
-            n: dict(kp=gain_kp, kd=gain_kd)
-            for n, gain_kp, gain_kd in zip(names, kp, kd)
-        }
-    cfg["application"]["policy"]["model_path"] = str(policy)
+        raise ValueError(
+            "run template must declare application.initialization.gains "
+            "for every model joint"
+        )
+    if policy is not None:
+        cfg["application"]["policy"]["model_path"] = str(policy)
     cfg["dds"]["domain"] = 225
     cfg["telemetry"]["directory"] = str(output / "logs")
     (output / "logs").mkdir()
     cfg["robot_instance"] = "instance.json"
     # The model carries the mechanical position range from the URDF and the
     # physical velocity/torque requirements. Neither is guessed from run
-    # safety limits: URDF limit velocity/effort are authoritative where
-    # positive, and an explicit --model reference covers a bare URDF.
+    # safety limits: the model document is authoritative for velocity/torque.
     joints = []
     for name, (velocity, torque) in zip(names, physical_limits):
         lower, upper = urdf_limits[name]
@@ -860,7 +806,9 @@ def prepare(
         schema_version=1,
         model_id=model_id,
         revision=revision,
-        units=dict(position="rad", velocity="rad_s", torque="Nm"),
+        units=document.get(
+            "units", dict(position="rad", velocity="rad_s", torque="Nm")
+        ),
         urdf_path="robot.urdf",
         imu_link=bundle["imu_body"],
         joints=joints,
@@ -913,34 +861,61 @@ def prepare(
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    for name in ("urdf", "policy", "output", "run", "simulation"):
-        p.add_argument("--" + name, required=True)
-    p.add_argument("--metadata-python", default="python3")
+    p.add_argument("--urdf", required=True)
+    p.add_argument("--output", required=True)
+    p.add_argument("--simulation", required=True)
     p.add_argument(
         "--model",
-        help="existing model document used only for velocity/torque limits the URDF does not declare positively",
+        required=True,
+        help="model document supplying joint order, names and velocity/torque limits",
+    )
+    p.add_argument(
+        "--run",
+        help="run-layer template; omit to write only the prepared asset and manifest",
+    )
+    p.add_argument(
+        "--policy",
+        help="optional ONNX policy attested as provenance (sha256 + joint set)",
+    )
+    p.add_argument(
+        "--metadata-python",
+        help="interpreter able to read --policy metadata; only used with --policy",
     )
     p.add_argument(
         "--initial-pose",
         help="JSON object (inline or file) overriding spawn joint angles only",
     )
-    p.add_argument("--model-id", help="model identity; defaults to the URDF robot name")
-    p.add_argument("--revision", default="1", help="model revision string")
+    p.add_argument("--model-id", help="model identity; defaults to the model document")
+    p.add_argument("--revision", help="model revision; defaults to the model document")
     a = p.parse_args()
-    print(
-        prepare(
-            a.urdf,
-            a.policy,
-            a.output,
-            a.run,
-            a.simulation,
-            a.metadata_python,
-            load_initial_pose(a.initial_pose),
-            a.model_id,
-            a.revision,
-            a.model,
+    initial_pose = load_initial_pose(a.initial_pose)
+    if a.run:
+        print(
+            prepare(
+                a.urdf,
+                a.output,
+                a.run,
+                a.simulation,
+                a.model,
+                initial_pose,
+                a.model_id,
+                a.revision,
+                a.policy,
+                a.metadata_python,
+            )
         )
-    )
+    else:
+        print(
+            prepare_asset(
+                a.urdf,
+                a.output,
+                a.simulation,
+                a.model,
+                initial_pose,
+                policy=a.policy,
+                metadata_python=a.metadata_python,
+            )
+        )
 
 
 if __name__ == "__main__":
