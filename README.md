@@ -108,15 +108,16 @@ Use the [isolated Real deployment](packaging/README.md#real-motion) with a
 bench-approved configuration and complete the
 [physical release gates](docs/bench-acceptance.md#before-permitting-real-writes).
 The installed launcher also forwards `--locomotion-source
-none|local|external` to the application and `--stop-all` to the selected
-launcher. `sdk_launch.py` leaves a surviving runtime running by default;
-`--stop-all` sends it `SIGTERM` after the application exits. The simulation
-launcher keeps the engine and runtime running (runtime-only) when the
+none|local` to the application and `--stop-all` to the selected launcher.
+`external` is not a startup source: the External mode is requested at runtime
+with its keyboard action. `sdk_launch.py` leaves a surviving runtime running by
+default; `--stop-all` sends it `SIGTERM` after the application exits. The
+simulation launcher keeps the engine and runtime running (runtime-only) when the
 application exits cleanly; with `--stop-all` it instead closes that session
-through the coordinator's ordered shutdown. A simulation run requires the local
-policy, so the simulation launcher refuses `none` and `external` before
-starting the engine or any child - including for `--check-config`. For live
-Studio, enable `telemetry.recorder.enabled` in the deployment config.
+through the coordinator's ordered shutdown. Simulation accepts
+`--locomotion-source none`; with no local policy it runs sourceless and an
+external producer can still be selected with the external key. For live Studio,
+enable `telemetry.recorder.enabled` in the deployment config.
 Open the URL printed by Studio itself, not by the Real SDK launcher.
 For the read-only [Bench pose view](docs/experiment-web.md), declare the robot
 description once in the model layer: `urdf_path` (relative to `model.json`) and
@@ -248,7 +249,7 @@ build/application  --config config/fake/run.json --domain 3
 ```
 
 ```text
-usage: application --config PATH [--domain N] [--locomotion-source local|external|none]
+usage: application --config PATH [--domain N] [--locomotion-source local|none]
 ```
 
 `--config` is mandatory and `--domain N` (0..230) overrides `dds.domain` exactly
@@ -261,9 +262,10 @@ digest and the same instance. The file carries the runtime section plus the
 | Key | Action |
 | --- | --- |
 | `space` | emergency stop: latch `OperatorEmergencyStop`, enter `Fault`, request `Damping`. The latch is left only by an explicit Reset |
-| `d` | damping stop: `Standby`/`Initializing`/`Ready`/`Locomotion` → `Damping` |
+| `d` | damping stop: `Standby`/`Initializing`/`Ready`/`Locomotion`/`External` → `Damping` |
 | `i` | initialize: `Damping` → `Initializing` (a trajectory towards `application.initialization.target_position`), then `Ready` once the target is reached and stable |
-| `l` | locomotion: from `Ready`, arm the source this run was started with - the local policy or the external producer process - and let the first frame it produces become the first frame of the Tracking request; the confirmed context enters `Locomotion`. Refused from any other behaviour |
+| `l` | locomotion: from `Ready`, arm the local policy this run was started with and let the first frame it produces become the first frame of the Tracking request; the confirmed context enters `Locomotion`. Inert for a sourceless run and refused from any other behaviour |
+| `g` | external: from `Ready`, select the one eligible external target producer visible at that press and ask the runtime to enter the external mode. Zero or more than one eligible source refuses this attempt without a fault; the key is inert from any other behaviour. Configurable as `start_external` |
 | `z` | zero torque: request a zero-torque stop; a confirmed `ZeroTorque` brings a non-faulted behaviour back to `Standby` |
 | `b` | Real or Sim Bench: from `ZeroTorque`, disable drive output and latch out control until runtime restart |
 | `r` | reset: the only way out of a latched `Fault`, and only into `Standby`, on a confirmed fresh `ZeroTorque` |
@@ -276,27 +278,34 @@ The bindings live in `input.bindings`. In Real and Sim the `bench` action
 defaults to `b` if omitted; other unbound bytes are inert. `emergency_stop`
 must be the space character. `w`/`a`/`s`/`f`/`q`/`e` maintain and expire the
 body-velocity intent (`input.intent_timeout_us`) that the local policy
-tracks while in `Locomotion` and that the application
-publishes to an external producer; with no source selected and no `l` pressed,
-no intent ever becomes a joint target. `start_locomotion` may stay
-unbound, and is then inert like every other unbound byte.
+tracks while in `Locomotion`; with no local source selected and no `l` pressed,
+no intent ever becomes a joint target. An external producer reads
+`RobotState` itself and receives no intent from this application.
+`start_locomotion` may stay unbound, and is then inert like every other unbound
+byte; `start_external` defaults to `g` when omitted.
 
 ### Status line
 
 ```text
-[application] behavior=<X> runtime=<Y> output=<Z> session=<owned|lost|none> pending=<operation|-> reject=<reason|-> fresh=<yes|no> init=<ok|refused|-> cause=<fault cause|-> stop=<lower stop reason|-> fault=<runtime fault reasons|->
+[application] behavior=<X> runtime=<Y> output=<Z> session=<owned|lost|none> pending=<operation|-> reject=<reason|-> fresh=<yes|no> init=<ok|refused|-> cause=<fault cause|-> stop=<lower stop reason|-> external=<->|refused|pending|owned> context=<->|id=... epoch=... candidate_seq=...> fault=<runtime fault reasons|->
 ```
 
 `behavior` is the upper behaviour (`Starting`, `Standby`, `Damping`,
-`Initializing`, `Ready`, `Locomotion`, `Fault`; `Locomotion` is entered only
-after a configured local policy or an external producer supplies a first frame
-and the runtime confirms the tracking context), `runtime`/`output` the lower
+`Initializing`, `Ready`, `Locomotion`, `External`, `Fault`, `Bench`;
+`Locomotion` is entered only after the local policy supplies a first frame and
+the runtime confirms the tracking context; `External` only after a selected
+external source is admitted by the runtime), `runtime`/`output` the lower
 layer's own `execution_state`/`output_action` (`Unknown` while no current state
 is known), `pending` the operation of the request the application waits on,
 `reject` the reason of the last refused request, `fresh` whether a `RobotState`
 arrived inside `application.supervision.state_timeout_us`, and `init` reports the
 initialization: `ok` while it runs or holds, `refused` for the iteration that
-refused an un-runnable plan.
+refused an un-runnable plan. `external` is `-` when no external attempt or
+context exists, `refused` for a press that selected zero or multiple eligible
+sources, `pending` while `ENTER_EXTERNAL` is on the wire, and `owned` once the
+runtime confirmed the pinned source. `context` names that source's process
+instance, epoch and adopted first sequence while pending or owned, and is `-`
+otherwise.
 
 `cause` is the application's own latched fault cause (`-` while it holds none,
 otherwise `OperatorEmergencyStop`, `RuntimeFault`, `RuntimeUnreachable`,
@@ -386,9 +395,10 @@ demonstration values for the fake deployment and are **not bench-approved**.
 
 The shipped configuration carries no trained policy and selects the Fake
 backend (`application.policy.model_path` is null); the opt-in real backend has
-no physical-execution evidence yet. A `Locomotion` behaviour therefore needs a
-locomotion source chosen at startup: the local model the configuration points
-at, or an external producer process. The run recorder is shipped but disabled
+no physical-execution evidence yet. A `Locomotion` behaviour therefore needs the
+local model the configuration points at, while the separate `External`
+behaviour takes over a selected external target producer at runtime. The run
+recorder is shipped but disabled
 in the shipped configuration. Nothing here is a validated machine limit - every
 gain, tolerance and limit is a nominal training or demonstration value - and the
 phase-4 bench acceptance is still owed. The upper layer never re-implements a
@@ -415,18 +425,16 @@ The runtime reads no ONNX policy.
 python3 tools/verify_policy.py before.onnx policy.onnx
 ```
 
-The source of the locomotion behaviour is chosen at startup and never hot
-swapped. With no `--locomotion-source` the application follows its
-configuration: a configured `model_path` selects the local model, and a
-configuration without one - the shipped Fake deployment - runs with no source at
-all, exactly as the earlier phases did, so pressing `l` arms nothing and the
-behaviour keeps holding `Ready`. `--locomotion-source local` demands a model
-path and fails at startup without one. `--locomotion-source external` runs the
-producer lifecycle of `docs/runtime-protocol.md` - a separate producer process
-registers, is prepared, and is authorized after the runtime applied the context
-this application asked for - and `none` states the no-source case explicitly.
-No mode is a hot swap: changing the source is a stop, an initialization and a
-new authorization, which is the next section.
+The local source is chosen at startup and never hot swapped. With no
+`--locomotion-source` the application follows its configuration: a configured
+`model_path` selects the local model, and a configuration without one - the
+shipped Fake deployment - runs with no local source at all, so pressing `l`
+arms nothing and the behaviour keeps holding `Ready`. `--locomotion-source
+local` demands a model path and fails at startup without one; `none` states the
+no-local-source case explicitly. `external` is not a CLI source: every run opens
+the independent external target feed, and the operator enters `External` from
+`Ready` with the external key. No mode is a hot swap: changing the source is a
+stop, an initialization and a new authorization, which is the next section.
 
 A recorded run carries a second file beside the samples: on every confirmed
 locomotion context the application appends one line (schema
@@ -450,44 +458,50 @@ written, and compares the outputs of the two files on a fixed input. The
 training side writes that document from the instantiated environment; see
 `docs/testing.md` for the contract the recorded run produced and for what is
 still missing before a `Locomotion` behaviour drives real hardware. The Fake
-deployment enters `Locomotion` when a source is configured; no
+deployment enters `Locomotion` when a local source is configured; no
 physical-execution claim is made.
 
-## Run an external producer (phase 3)
+## Run an external target producer
 
-The other locomotion source is a *producer process*: the application selects it,
-asks it to prepare a first frame, asks the runtime to authorize the context that
-frame belongs to, and tells it when that context ends. Nothing of the
-preparation reaches the execution topic, and the frames of the authorized
-context are published by the producer itself - the application publishes none of
-them, so the authorization has exactly one writer. The lifecycle, the six
-endpoints and their QoS are frozen in `docs/runtime-protocol.md`.
+An *external producer* is a process that reads `RobotState` and continuously
+publishes unarmed target suggestions on the independent
+`irmv/v1/external_target` topic. It never acquires a session, never needs an
+epoch, never joins a lockstep phase and never publishes
+`irmv/v1/joint_command`. The operator admits it by pressing the external key;
+only then does the runtime adopt its targets, under the selected process
+instance and a new epoch. The topic, packet and QoS are frozen in
+`docs/runtime-protocol.md`.
 
 ```bash
 # one shell: the runtime, as always
 robot_runtime --config config/fake/run.json --domain 1
-# a second shell: the application, with the producer source
-application --config config/fake/run.json --domain 1 --locomotion-source external
+# a second shell: the application, sourceless or with its local policy
+application --config config/fake/run.json --domain 1 --locomotion-source none
 # a third shell: the example producer, installed next to the two processes
 external_producer --config config/fake/run.json --domain 1 --rate 50
 ```
 
-Then the documented path: `d` (Damping), `i` (Initialize) to `Ready`, and `l`.
-The application reports `producer=selected`, then `producer=prepared` once the
-first frame is in hand, and `producer=authorized` when the runtime applied the
-context; the producer reports `producer=publishing` per frame from the sequence
-the request carried on. `d` ends the context and tells the producer to stop.
+Then the documented path: `d` (Damping), `i` (Initialize) to `Ready`, and `g`.
+The application reports `external=pending` while the entry request is on the
+wire and `external=owned` with the producer identity, epoch and adopted first
+sequence once the runtime confirms it; the producer's own log names the targets
+it publishes. `d` ends the context.
 
-A producer that is not running yet is not a startup error: the application
-supervises its link as always, reports `producer=missing timeout_us=...` once
-after `application.external_producer.registration_timeout_us`, and selects a
-producer that starts later.
+The selection is made once, at the press. Zero eligible producers or more than
+one refuse that attempt (`external=refused`), keep the `Ready` hold and latch
+nothing; the operator presses again after the source population changes. A
+producer that is not running yet is not a startup error, and a producer that
+joins after adoption never joins that context. If the pinned producer stops
+publishing, the runtime's command watchdog returns Tracking to Damping while
+keeping the session; the application follows it and does not take over another
+source. Recovery needs a new initialization to `Ready` and a new `g` press.
 
 `examples/external_producer.cpp` is an example and a test peer, not a machine
 program: the gains, amplitudes and tolerances it uses are demonstration values
 of the Fake deployment and are not a validated machine limit. It is also the
-peer of the external acceptance test, which drives the whole lifecycle through
-the real application, the real runtime and this process over real DDS.
+peer of the external acceptance test, which drives the independent feed,
+selection, adoption, fallback and re-entry through the real application, the
+real runtime and this process over real DDS.
 
 ## Recorded runs
 
@@ -558,10 +572,11 @@ Both metadata files carry `sdk_git_sha`: the commit `HEAD` of the build's source
 tree when that tree is the Git root, or `unknown` without Git/a commit. It
 identifies the build's commit, **not** a clean or exact source tree - uncommitted
 changes are not captured. The application's metadata states
-`model.status = loaded | external | none | unloaded`; only `loaded` carries a
-model name, path and SHA-256, and that SHA-256 is the application's own loaded
-model. An external source is a producer process and leaves the application's
-model block null rather than inventing a name.
+`model.status = loaded | none | unloaded`; only `loaded` carries a model name,
+path and SHA-256, and that SHA-256 is the application's own loaded model. An
+External mode entered by key does not change the configured local source and
+leaves the model block null rather than inventing a name; the adopted producer
+is recorded in the application's policy-session sidecar.
 
 Read and export a recorded run with the installed reader and the Python tool
 (the exporter consumes `read_record`'s output; it is a source tool, not an
@@ -693,8 +708,8 @@ CMake format check.
 ## Documentation
 
 * `docs/runtime-protocol.md` — the frozen topics, message fields, enums, QoS
-  and the identity/session/epoch, timeout and fault semantics, plus the external
-  producer interface and the application's side of its lifecycle.
+  and the identity/session/epoch, timeout and fault semantics, plus the
+  independent external target feed and the external entry/fallback rules.
 * `docs/testing.md` — every deterministic and real-DDS test with what it
   proves, how to run the suites, the DDS domain policy, the phase-3 acceptance
   runs with their numbers, and what this phase does not cover.

@@ -161,8 +161,8 @@ manual runs and is never used by CTest.
 | `robot_client_test` | The official supervisor client as a pure function of the states, results and times it is handed: one request at a time, the retry cadence and the final deadline, a rejection resolving immediately, an `Applied` only confirming against a state published at or after it (both arrival orders, and a terminal refusal after a contradicting state), a reordered, repeated or zero `state_seq` within one runtime instance ignored whole before it can touch the snapshot, the receive age or the session - while a new instance rebuilds the baseline and a legal next frame still witnesses an answer -, the independent lease and instance/session loss, target publication gated on a live session, the epoch proposal never repeating a value, and an abandoned request never resuming. | phase-2 client contract |
 | `application_loop_time_test` | The supervision loop's decision instant: it is never earlier than the newest receive stamp of the transport batch the iteration acts on (a newer stamp wins, an older one keeps the clock read after the drain, equal instants agree, and neither end of the unsigned range wraps). This is the structural replacement for the microsecond race that let a legal state be fresh for the client and stale for the initializer. | phase-2 loop contract |
 | `application_initialization_test` | The initialization trajectory against the runtime's own formula: the first frame stays inside the continuity bounds and the target velocity limits, a plan the runtime would refuse is refused before anything is sent, completion requires the position and velocity tolerances over the whole stability window and is bounded by the deadline: a move past `trajectory.deadline_us` fails, latches and emits nothing, while a window that completed exactly on the deadline is still `Ready`, and the Ready hold keeps publishing fresh frames or reports the sample unusable without failing. It drives a real `ExecutionFsm` through the runtime fixture, so the generator and the lower layer agree on the same numbers. | phase-2 initialization …
-| `application_fsm_test` | The behaviour FSM and the serial supervision order as a pure function over a real `RobotClient` and a recording sink: the full path with its confirmations, the emergency stop latching and preempting, the exit path, `UnexpectedContext` and `RuntimeRestarted` latching, the timeout causes, the Reset clearing the latch only into `Standby` on a fresh `ZeroTorque`, the locomotion source arming from `Ready` and entering `Locomotion` only on the context the runtime granted, a frame of another epoch never published, a late result latching `LocalPolicyFailed`, the source identity taken from the candidate (an external producer is not this application), and the replaced context staying expected while a request is in flight. | phase-2 behaviour contract |
-| `producer_supervisor_test` | The external producer supervisor, as a pure decision component: a producer is selected only when it reports itself Ready with this deployment's layout and a period inside the runtime's own target deadline (another version, a failed status, an empty process identity, another layout and a period of zero are all refused), the producer is authorized under its own process identity, one preparation is outstanding at a time with a number that never repeats, a reply of another process, another preparation or another session is ignored rather than applied, the next preparation never reuses a number, a candidate frame must have this deployment's layout and joint count with finite values and non-negative gains, a frame generated from a state this deployment never published is a failure, a replacement drops the previous producer's preparation and candidate and queues its stop notice, the authorization notice names the preparation and the granted identity, a revocation clears both and names the context, the producer stays registered for the next authorization, and `Forget` makes a restarted process register again. | §6.3 |
+| `application_fsm_test` | The behaviour FSM and the serial supervision order as a pure function over a real `RobotClient` and a recording sink: the full path with its confirmations, the emergency stop latching and preempting, the exit path, `UnexpectedContext` and `RuntimeRestarted` latching, the timeout causes, the Reset clearing the latch only into `Standby` on a fresh `ZeroTorque`, the locomotion source arming from `Ready` and entering `Locomotion` only on the context the runtime granted, a frame of another epoch never published, a late result latching `LocalPolicyFailed`, the source identity taken from the candidate (the external candidate carries the selected producer process, source sequence and source-state reference), and the replaced context staying expected while a request is in flight. | phase-2 behaviour contract |
+| `external_source_catalog_test` | The bounded external source catalog as a pure function of samples and local monotonic time: two concurrent producers keep independent newest samples under their complete source identities, freshness is judged on both the publisher stamp and the local receive time, duplicates and out-of-order offers retain the cached newest without extending its deadline, malformed or wrong-runtime or wrong-layout samples are refused whole, a fixed-capacity overflow refuses the new identity instead of evicting a live one and makes selection fail closed until the pressure window passes, and selection answers none, unique or ambiguous with no global-newest fallback. | §6.3 external target feed |
 | `input_router_test` | The keyboard router: one press is one semantic event, the repeat guard a terminal without key-up needs, the batch priority (emergency stop first, velocity intent last), and the single body-velocity intent with its deadline. | phase-2 input contract |
 
 | `deployment_test` | The frozen deployment contract of a policy ONNX: two valid documents (a two-joint one whose three joint lists are in three different orders, and a three-joint one with a non-null action clip, a scaled and a clipped observation term) parse into the contract the SDK implements, `BuildJointMapping` resolves each list against the deployment table by exact name and refuses a model joint the table does not have, and about fifty mutations are refused with the exact JSON field path of their first violation - a missing or unknown field, schema version 2, a wrong policy type, a joint list of the wrong length, a duplicate joint name, a wrong unit, frame, clip or pipeline order, a negative gain, an unsupported normalizer, a null provenance field that `source.missing` does not explain, and a document that is not readable JSON (including the NaN/Infinity tokens and a number that overflows the double range). | §3.4, review focus 1 and 2 |
@@ -185,7 +185,7 @@ entries are hang guards.
 | `dds_codec_test` | Against a live endpoint: the codec round trip and field-by-field equality of the core types - including the empty, unused first command of a session, stop or reset request and the rejection of an over-long or missing joint vector - codec rejection of malformed samples, that the running transport's readers and writers really carry the frozen QoS (durability, reliability, history depth and kind, resource limits, and `max_blocking_time` on the reliable channels) as read back from the endpoints, and that a peer process sees the published samples. It also proves the transport's own lane policy for heartbeats: a batch that receives a foreign sample after the owner's still hands the owner sample over first, and a lane that is full refuses what does not fit and counts it instead of displacing an older entry. |
 | `runtime_cli_test` | Startup rejections exit nonzero without starting DDS; normal `ZeroTorque` shutdown exits zero; an unsupervised runtime keeps running. A runtime in `Fault` stays up until signaled, then preserves the fault, finalizes its recording, and exits zero whether the host accepts or refuses the final zero-torque write. |
 | `record_export_test` | The schema-4 runtime run, exported end to end: a real runtime records for four seconds, `tools/read_record` reads the run and `tools/record_to_npz.py` builds a NumPy archive. Every column is carried by name and shape - including the IMU vectors, `imu_rx_stamp_us`, `measured_tau_est` and the `joint_valid` matrix - with `uint64` stamps/sequences that survive above 2**53, `bool` flags, `float64` joint/IMU columns and the 16-byte producer identity as text; the units, IMU convention object, schema, digests and both rates are present; the row rate is the configured 100 Hz, not the 500 Hz control rate; a window returns exactly the rows of that window; and a synthetic fault sidecar and application run prove the independent `fault_*`/`velocity_*` arrays, the association rules (the two runs agree on `linux_clock_monotonic` and `boot_id`, and the exported velocity rows carry the runtime identity), and the hold-forward `NaN` boundaries. | §8.2, §8.4, §11.1 |
-| `producer_codec_test` | The external producer interface: the six messages round-trip field by field, and every malformed one is refused whole - another protocol version, an unknown status or reason, a text count above the wire capacity, a preparation number of zero, a velocity intent with no validity period, a `READY` result without a first frame, a nested frame the execution codec refuses, and a `READY` producer that reports a failure reason at the same time. It also pins the six frozen topic names and QoS, and reads the policies back from a writer and a reader built with the frozen descriptors (a lifecycle endpoint is reliable, volatile, keep-last eight with a 10 ms blocking time; the velocity intent is best effort, volatile, keep-last one), then publishes a real `PrepareRequest` and receives it. The transport section drives the application's own `ProducerTransport` against a raw producer peer: the peer's announcement and `READY` result arrive through `TakeEvents` with their fields intact, the preparation request, the authorization, the stop notice and the velocity intent arrive at the peer, only the newest intent is written, and a publish on a stopped transport is refused and counted. | §6.3 |
+| `external_target_dds_test` | The independent external target feed over a live loopback DDS domain: keyed KEEP_LAST 1 per full producer instance, independent newest values for two publishers, a trusted local receive stamp distinct from the publisher stamp, whole-sample rejection of malformed payloads, per-source handoff isolation while a faster second source publishes, the frozen best-effort volatile keep-last-one QoS read back from live endpoints, and the discovery-pressure fence a consumer turns into fail-closed selection. | §6.3 external target feed |
 | `policy_package_test` | The SDK half of the ONNX deployment contract: `tools/verify_policy.py` accepts a package whose document agrees with the model it is embedded in and is numerically unchanged, and refuses a model without the contract, with the contract twice, with a document of another policy type, a document claiming another input, a document with an unsupported observation frame, a model whose weights moved, and a model saved at an ONNX IR version above the one the pinned runtime loads. The models are built in a temporary directory, so the check needs no simulator and no checked-in binary. | §3.4, §11.1 |
 | `policy_locomotion_test` | The acceptance of the local policy, end to end: a generated twelve-joint Fake deployment (a configuration and a policy ONNX whose document commands exactly those joints) is started as a real runtime and a real application, and the application is driven through its terminal from Standby into Damping, through Initializing into Ready, into Locomotion, and out through the ordered exit. It asserts that the policy was loaded from the configured path, that the runtime really entered Tracking, that holding the behaviour for far longer than the target and source-state deadlines produces neither a `LocalPolicyFailed` latch nor a runtime target timeout, and that the exit is confirmed. The model's weights are small on purpose: its first frame has to be a continuous target, and the runtime's own continuity guard - never a relaxed test configuration - is what enforces that. | §11 and §11.1 (local ONNX locomotion) |
 | `confirmation_test` | The test-only confirmation helper: a request is only proven when a later-published `Applied` result and an agreeing `RobotState` identify it, in both arrival orders, and a late `Applied` after a `Fault` never confirms anything. Pure protocol logic, no DDS. |
@@ -193,7 +193,7 @@ entries are hang guards.
 | `application_client_test` | The official client against a real standalone runtime, driven by hand: the same transport and request/answer rules the application ships, with the arrival order of an answer and its witness state made deterministic, so a confirmation in both orders, a session takeover, a stop preempting a pending request and the epoch watermark are proven against the real lower layer rather than only against a recording sink. |
 | `application_flow_test` | The cross-process phase acceptance: a runtime replaced under a running application (the upper reports `Fault`, binds the new instance and never returns to a tracking behaviour by itself), a `SIGSTOP`/`SIGCONT` of the runtime (the upper reports `Unknown` inside the state window plus slack, latches its own `Fault` and stays latched while the runtime keeps running), a `SIGSTOP`ped application (the runtime falls back on its own command timeout, measured from its own log) and a `SIGKILL`ed application (the runtime expires the supervisor lease, proven by its own event and by the all-zero session of its per-tick trace), a normal application exit with the runtime surviving (run through the harness on `application_normal`), the phase invariant that no run ever shows `behavior=Locomotion` (recorded as the third-phase boundary, not as a pass), and that every case claimed its own domain and left no process behind. |
 
-| `external_producer_test` | The external producer acceptance: the real application, the real runtime and `examples/external_producer.cpp` as three processes over real DDS. The application is driven from Damping into Ready, the producer registers, is selected and prepares a first frame, the locomotion key authorizes the context, and the producer's own stream is compared with the runtime's output trace: 104 adopted frames with strictly increasing sequences under the granted producer identity, none of them before the authorization, the target moving under a forward intent, and the stop that ends it. |
+| `external_producer_test` | The external target acceptance: the real application, the real runtime and `examples/external_producer.cpp` as three processes over real DDS. Starting sourceless, a press with no eligible publisher is refused without a fault, a producer that joins later is selected exactly once under its process identity, a second eligible producer makes the selection ambiguous without a request, adoption pins the first source and a later publisher never joins, the pinned publisher loss falls back through the runtime command watchdog while another keeps publishing without takeover, and an explicit reinitialization plus a new press gives the surviving producer a new epoch and a fresh sequence lineage. Adopted targets are compared with the runtime output trace and are strictly increasing under the selected identity. |
 | `application_record_test` | The application-driven recorded run (§11.1): the recorder is enabled in a copy of the shipped configuration, the real application supervises one session, and both directories are read back - the runtime run at schema 4 (the command in force, the feedback, the schema-4 IMU vectors and the output of the same tick in every tracking row, and the authorization contexts in `sessions.json`), the independent `app_run_*` velocity stream at 100 Hz with its own schema and model status, and the association by clock/boot/runtime-session identity. | §11.1 |
 | `fault_recording_test` | The fault history of a real recorded run, on the wire and on disk at once: a fake scenario disconnects joint 0, disconnects joint 1 while the first fault stays latched, lets both recover and disconnects joint 0 again, while a real DDS peer records every published `RobotState`. The published `faults` report stays the first latched fault and never changes; `faults.jsonl` carries the sustained episode once, the second condition on another joint and the recurrence after recovery, with `record_seq` increasing, and the run's index marks the stream complete. | §9 fault history, §11.1 |
 | `policy_reference_test` | The SDK half of the training-side reference sample (§11.1): the model the training repository exported and the state/command/observation/action/target it recorded for four deterministic cases, compared element by element against this SDK's observation builder, model session and action pipeline. Registered only when the artifact is present (a configure-time variable names its directory), so its absence is a configure-time statement and not a silent pass. |
@@ -368,12 +368,14 @@ the gains land on the joints the document names).
   epoch), its own deadline, and the source state it was computed from.
 * The `Locomotion` behaviour end to end on the local model
   (`policy_locomotion_test`).
-* The external producer lifecycle: the six frozen endpoints, the supervisor,
-  the example process and the whole exchange driven by the supervision loop -
-  selection, preparation, the authorization after the runtime applied the
-  context, the producer's own frame stream, the intent lane and the revocation
-  (`integration_application_external_absent` for the mode with nobody to run
-  it, `external_producer_test` for the stream itself).
+* The independent external target feed: its keyed best-effort volatile
+  keep-last-one endpoint, the bounded fail-closed source catalog, one-shot
+  selection at the key press, the `ENTER_EXTERNAL` adoption of exactly one
+  pinned process instance and epoch, the runtime's own limits, continuity and
+  watchdog fallback, and the refusal of a later producer
+  (`external_source_catalog_test`, `external_target_dds_test`,
+  `external_producer_test`). The former prepare/authorize producer lifecycle and
+  its endpoints are removed.
 * The recorder and the run reader at schema 4: one coherent sample per sampled
   tick with the measured feedback, the schema-4 IMU vectors and receive stamp,
   `measured_tau_est`, the per-joint `joint_valid` flag and the final output of
@@ -416,10 +418,11 @@ the gains land on the joints the document names).
   producer_process_id, epoch}` the runtime uses. A local context carries the
   model's file digest, its path and I/O names, the digest of the
   `irmv.deployment` document it declared, and one row per overridden gain with
-  both sides of the difference; an external one carries the producer process
-  the runtime gated and the gains its first frame declared. The run metadata's
-  model block states `loaded`, `external`, `none` or `unloaded` explicitly and
-  never fabricates a model name. `policy_locomotion_test` and
+  both sides of the difference; an external one carries the pinned producer
+  process instance, its epoch and the gains of the adopted first frame. The run
+  metadata's model block states `loaded`, `none` or `unloaded` explicitly and
+  never fabricates a model name; entering External by key does not change it.
+  `policy_locomotion_test` and
   `external_producer_test` each drive a real run with the recorder on and check
   the sidecar against the runtime's own per-tick trace, so the join is checked
   against what the runtime published.
@@ -761,7 +764,7 @@ loop send the heartbeat only after it has completed its checks, and a second
 publisher would weaken exactly that ordering.
 
 A parallel `ctest -j2` also failed one scenario, and the workspace it left
-behind said why: `integration_application_external_absent` ran on DDS domain
+behind said why: a scenario process ran on DDS domain
 228, and so does `record_export_test` - which was running at the same time. The
 scenario runner picks a domain by *probing* RTPS ports and then claiming a lock
 in the shared parent, so it excludes other *scenarios*; a test with a hardcoded
@@ -780,7 +783,7 @@ allocator keeps 190..229 with its locks:
 | 20..79 | `runtime_cli_test` (derived from the process id) |
 | 80..99 | `application_client_test` (derived from the process id) |
 | 100..109 | `dds_codec_test` (base 100, four attempts) |
-| 110 | `producer_codec_test` |
+| 111 | `external_target_dds_test` |
 | 150..153 | `record_export_test`, `application_record_test`, `policy_locomotion_test`, `external_producer_test` |
 | 190..229 | the scenario suite, allocated by `tools/run_integration.py` with one lock file per domain |
 | 230 | `application_stability_test` |
@@ -834,60 +837,39 @@ which is what makes a recorded stretch traceable to the context that produced
 it; the application run joins the runtime run on the clock/boot identity and
 the runtime/session identity, never on a row index.
 
-### The external producer acceptance (Task 6)
+### The external target acceptance
 
 `tests/integration/external_producer_test.py` runs the real application, the
 real runtime and `examples/external_producer.cpp` as three processes over real
-DDS and drives the documented path through the application's terminal:
+DDS, with the application running sourceless, and drives the documented path
+through the application's terminal:
 
 ```bash
 # what the test does, by hand
-robot_runtime --config config/fake/run.json --domain 229 &
-application  --config config/fake/run.json --domain 229 --locomotion-source external &
-external_producer --config config/fake/run.json --domain 229 --rate 50 &
-# d -> Damping, i -> Ready (the loop selects and prepares the producer),
-# l -> the authorization, w -> a forward intent, d -> the stop, x -> the exit
+robot_runtime --config config/fake/run.json --domain 153 &
+application  --config config/fake/run.json --domain 153 &
+external_producer --config config/fake/run.json --domain 153 --rate 50 &
+# d -> Damping, i -> Ready, g -> the external entry, d -> the stop, x -> the exit
 ```
 
-What it asserts, and what the run observed:
+It asserts, on the application status and the runtime's own output trace:
 
 | Measure | Value |
 |---|---|
-| lifecycle | `producer=announced`, `selected`, `preparing`, `prepared`, `authorized epoch=N first_seq=1`, `publishing seq=2..`, `stopped`, for every producer of the run |
-| producers | four: the happy path's, a restarted one, one that replaces it, and the one started after the previous was killed - each announced, prepared and authorized exactly once |
-| authorizations | epochs 3, 6, 9 and 12, one per context, every one of them naming the process that was selected at that moment |
-| frames before the authorization | none, asserted from the producer's log and from the runtime's trace |
-| contexts adopted by the runtime | eight: four initialization holds (epochs 2, 5, 8, 11, 85 to 88 frames each) and four producer contexts (epochs 3, 6, 9, 12) |
-| the producer's stream | epoch 3: 104 adopted frames, sequences 1..104 strictly increasing, one producer identity, 105 frames published (the first travelled inside the request) |
-| the walk | 26 distinct targets on the first joint, 0.00 .. 0.05 rad, inside the configuration's continuity delta |
-| the replacement | the context that was authorized after the replacement names the *replacing* producer in the runtime's trace |
-| the producer's death | the runtime falls back on its own command deadline, the application follows it into `Damping` without latching anything, and a new producer is prepared and authorized afterwards |
-| a registration during a live context | the process that announces itself while a context is authorized is *not* selected while it lives (three seconds of its 500 ms cadence, no new `producer=selected`, no frame of it published), the live context keeps adopting the selected producer's frames, it is *not* selected while the application is damping either, and it is selected, prepared and authorized once the application is idle in `Ready` again |
-| faults | none for the whole run |
+| no publisher | a press before any producer publishes is refused exactly once (`external=refused`), sends no request, keeps Ready and latches nothing |
+| late join | a producer that starts after the first press is selected exactly once on a later press, under its process instance |
+| ambiguity | with two eligible producers, the press is refused without a request, fault or output change |
+| adoption | the selected process instance, its target sequence and its source-state reference are the lineage the runtime adopts under the new epoch |
+| later producer | a producer that joins after adoption is never selected into that context and cannot refresh its watchdog |
+| loss | the pinned publisher is stopped; the runtime falls back on its command deadline to Damping, the application follows without latching, and the surviving publisher is not adopted automatically |
+| recovery | after the fallback, an explicit reinitialize and a new press give the surviving producer a newer epoch and a fresh sequence lineage |
+| target stream | every adopted target is strictly increasing under the selected producer identity and matches that producer's own published lineage |
+| faults and records | no fault for the run; the recorded external session joins the runtime session and carries no fabricated model identity |
 
-Two rules keep the selection and the authorization the same process, and the
-last two rows are what hold them:
-
-* A registration is taken while the application is idle in `Ready`. A process
-  that announces itself at any other time is ignored, not lost: it announces
-  itself again on its own cadence, and the `Ready` that follows a context is
-  when it is taken. Without this, a process that started at the wrong moment
-  would take the selection away from the producer the runtime is gating, and the
-  replaced one - whose frames the live context is made of - would be told to
-  stop mid-motion.
-* The supervisor refuses a replacement while a preparation or a candidate of the
-  selected producer is in flight. The frame it produced is the first frame the
-  next Tracking request may carry, and the runtime gates the context it
-  authorizes against the process whose frame it adopted; a replacement in that
-  window would leave the authorization naming one process and the notice that
-  tells a producer to publish naming another. The notice itself is built from
-  the identity the behaviour stamped on the request, not from whichever producer
-  happens to be selected when the context is confirmed.
-
-The frames the test compares are read from the *runtime's* output trace, not
-from the command topic: a frame the producer published but nobody accepted -
-which is exactly what a missing routing identity produces - cannot appear in it,
-and did not, before the defect below was fixed.
+The producer never waits for a handshake, authorization or permit; the test
+starts and stops its publications directly and asserts that only the runtime's
+accepted targets appear in the trace. A frame the producer published but nobody
+accepted cannot pass the comparison.
 
 ### The training-side reference sample (§11.1)
 
@@ -958,7 +940,7 @@ make: the SDK's observation, the model's action and the resulting joint position
 target are the training environment's own numbers for the same state and the
 same velocity command.
 
-### The installed tree runs the external lifecycle
+### The installed tree runs the external target feed
 
 `cmake --install build --prefix <tmp>` produces the four binaries, the pinned
 CycloneDDS pair, the pinned ONNX Runtime and the configuration under
@@ -966,9 +948,9 @@ CycloneDDS pair, the pinned ONNX Runtime and the configuration under
 
 * the installed `application`, `robot_runtime` and `external_producer`, started
   from a directory that is neither the source nor the build tree, complete the
-  whole external lifecycle - registration, preparation, the authorization, the
-  producer's frame stream and the stop (`external_producer_test` driven with the
-  installed binaries);
+  independent feed path - selection, `ENTER_EXTERNAL` adoption, the producer's
+  target stream and the watchdog fallback (`external_producer_test` driven with
+  the installed binaries);
 * every installed binary's only rpath entry is the relative one, which the
   install rules check with `file(RPATH_CHECK)` - including `external_producer`,
   which failed to load its DDS libraries from `<prefix>/bin` before that entry
@@ -985,7 +967,6 @@ pass.
 
 | # | Item | Fix and evidence |
 |---|---|---|
-| P0 | The external producer was never wired: `--locomotion-source external` was a startup refusal | The supervision loop opens the six producer endpoints in that mode and drives the whole exchange; `examples/external_producer.cpp` is a real producer process; `integration_application_external_absent` drives the mode with nobody to run it, `external_producer_test` drives registration, preparation, the authorization, the producer's own stream (cross-checked against the runtime's output trace) and the stop |
 | P0 | Task 9's acceptance evidence was missing | This section, the recorded run and the stability run below |
 | P1 | A local inference result was checked against its `generation` only, and a result of a step already written off as late could still drive a frame | `JudgePolicyResult` (identity whole, deadline of the result itself) and `PolicySourceStateUsable` (a state the runtime can still look the target up against, inclusive window like the runtime's own), both pure functions with unit tests, wired into the loop before it touches `last_action` or a candidate |
 | P1 | The inference worker could lose a wakeup | The take of a request and the reset of the flag it was woken for are one critical section of the mutex `Submit` sets the flag under; a churn test submits into that window |
@@ -993,38 +974,27 @@ pass.
 | P1 | A truncated chunk could be read out as rows whose missing joint columns defaulted to zero | A truncation inside the column-major joint columns returns no rows and reports the truncation; a truncation inside the fixed per-row fields still returns the complete rows before it |
 | P1 | The record did not carry a complete snapshot, and no policy session | Schema version 2 adds the measured feedback and the final output of the same tick; the runtime records one event per authorization context on its own bounded channel, with the model digest written as the literal `unknown` |
 | P2 | The `last_action` contract was accepted by the parser and ignored by the application | `ResetLastAction` starts an authorization from the contract's `initial` values and `LastActionFromAction` stores each step in the stage the contract names, with numeric tests for both stages |
-| P2 | `Observe` ignored the instant it was given, so an expired preparation reply could still become a candidate | The deadline is applied inside `Observe` itself; a caller no longer has to expire the preparation first, and `ExpirePreparation` remains the way a caller reports it |
 | P2 | A recorder sampling rate that did not divide the control rate was rounded, so a run recorded another rate than the one it declared | `LoadConfig` refuses the combination (200 Hz on a 500 Hz loop), and the runtime derives the stride from the two periods instead of rounding their ratio |
 | P2 | The NPZ archive lost the run's units and the per-row producer identity, and narrowed microsecond stamps to float64 | The reader prints both, the archive carries them (the identity losslessly, the stamps as `uint64`), and the export test re-reads every column against the reader's own output, including a stamp above 2**53 |
-| P2 | The application could not be configured for the external producer at all | `application.external_producer.{prepare_timeout_us,registration_timeout_us}` are configuration like any other, validated and digested |
 
-Two further defects were found by the new acceptance runs rather than by the
-review, and both are fixed and pinned:
+A further defect was found by the new acceptance runs rather than by the
+review, and it is fixed and pinned:
 
 1. **A locomotion request faulted the behaviour on a legal state.** Asking for a
-   new context while the previous one was still live - which is what both
-   sources do from `Ready` - read the runtime's own state, published before it
-   applied the request, as an authorization nobody asked for, and latched
-   `UnexpectedContext`; the external acceptance could not reach its
-   authorization at all. The FSM now remembers the context it had confirmed
-   until it proposes the request and accepts it while the request is pending,
-   dropping the memory on every path that withdraws the context.
-   `LocomotionRequestToleratesTheReplacedContext` pins both halves.
-   The external acceptance then found the second half of the same hole: a
-   request the runtime *refuses* leaves the context it refused for exactly
-   where it was, and the next proposal was written over the memory of it, so the
-   same fault came back one refusal later - the behaviour sat in `Ready` and
-   every later proposal faulted. The memory is now only written when there is a
-   confirmed context to record, and never by a refusal.
-2. **The example producer published into a context it did not name.** Its frames
-   carried the producer, the epoch, the sequence and the source state but
-   neither the runtime identity nor the session, so the runtime's command gate
-   dropped every one of them as a foreign sample: the context kept the first
-   frame of the application's request, its source aged out, and the runtime
-   ended it with `SourceStateTimeout` while the producer was logging a healthy
-   stream. The acceptance reads the runtime's own trace of adopted targets, so a
-   frame nobody accepted cannot pass; it failed before the fix and passes after
-   it.
+   new context while the previous one was still live - which is what a local
+   policy or an external entry does from `Ready` - read the runtime's own state,
+   published before it applied the request, as an authorization nobody asked
+   for, and latched `UnexpectedContext`; the external target acceptance could
+   not reach its authorization at all. The FSM now remembers the context it had
+   confirmed until it proposes the request and accepts it while the request is
+   pending, dropping the memory on every path that withdraws the context.
+   `LocomotionRequestToleratesTheReplacedContext` pins both halves. The
+   acceptance then found the second half of the same hole: a request the
+   runtime *refuses* leaves the context it refused for exactly where it was, and
+   the next proposal was written over the memory of it, so the same fault came
+   back one refusal later - the behaviour sat in `Ready` and every later
+   proposal faulted. The memory is now only written when there is a confirmed
+   context to record, and never by a refusal.
 
 ## Hardware and packaging entries
 
@@ -1065,9 +1035,6 @@ listed in `docs/bench-acceptance.md`.
     [Phase 3 so far](#phase-3-so-far-the-onnx-deployment-contract). The earlier
     statement that the upper layer ships no policy at all is therefore no longer
     accurate.
-  * **No external producer lifecycle**: a producer that registers, warms up and
-    publishes velocity intents is not part of this phase. The one body-velocity
-    intent the keyboard maintains and expires has no consumer.
   * **No `Recorder`**: nothing records a long run, and no statistical check of
     the host receive rate, gaps or latency exists.
   * **No real backend**: every process runs the fake backend with scripted
@@ -1085,9 +1052,10 @@ listed in `docs/bench-acceptance.md`.
   * **No real hardware emergency stop**: the `space` key is a software latch on
     this host and this DDS link.
 * Later phases stay out of scope and are not simulated as done: ONNX inference
-  consistency, the lifecycle of an external producer, long-running recorder
-  tests and the hardware acceptance of the overall report are not covered by any
-  test in this phase.
+  consistency, long-running recorder tests and the hardware acceptance of the
+  overall report are not covered by any test in this phase. The independent
+  external target feed is covered by `external_target_dds_test`,
+  `external_source_catalog_test` and `external_producer_test`.
 * The test client `runtime_client`, the confirmation helper, the flow test's
   own helpers and the fake scenario files under `tests/support/` are test
   artifacts. They are not a delivered client API, they are not installed, and

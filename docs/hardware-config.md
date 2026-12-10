@@ -299,6 +299,16 @@ by the run must be available before tracking. A Real run that selects the local
 policy must set `runtime.imu_required: true`: the projected-gravity and
 base-angular-velocity observations use the IMU.
 
+`External` is not a local policy source and is not selected with
+`--locomotion-source`: every run opens the independent external target feed, and
+the operator enters the mode from `Ready` with the external key. A Real
+deployment that intends to use it must run the approved producer on the same
+DDS domain and interface (see
+[network isolation and trust boundary](../packaging/README.md#network-isolation-and-trust-boundary)).
+The producer reads `RobotState` read-only and publishes unarmed targets; the
+runtime's position, velocity, torque, continuity, source-state and watchdog
+rules still apply to every adopted target.
+
 The local ONNX policy must carry the `irmv.deployment` contract. The SDK
 validates the embedded contract at startup. Its `source` fields record
 training provenance; the checkpoint and training configuration files do not

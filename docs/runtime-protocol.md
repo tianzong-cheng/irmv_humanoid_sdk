@@ -1,4 +1,4 @@
-# Runtime protocol (version 2)
+# Runtime protocol (version 4)
 
 The wire contract between `robot_runtime` and a supervision client. Everything
 in this document is frozen for the phase: the topics, the QoS, the field layout,
@@ -6,18 +6,22 @@ the identity rules and the timing semantics are the ones the implementation and
 its real-DDS tests enforce. The IDL is `protocol/execution.idl` (module
 `irmv::protocol::wire`), the C++ mirror is `include/irmv/protocol/types.hpp`.
 
-The [external producer interface](#external-producer-interface) below is a
-second, independent contract between the *application* and a producer process,
-frozen in the same module: `protocol/producer.idl` and
-`include/irmv/protocol/producer.hpp`. It does not change any of the five
-messages or topics on this page.
+The [external target feed](#external-target-feed) below is a second,
+independent contract between an external producer, the runtime and the
+application, frozen in its own IDL: `protocol/external_target.idl` and the C++
+mirror `include/irmv/protocol/external_target.hpp`. It does not change any of
+the five execution messages or topics on this page. The former producer
+prepare/authorize lifecycle (`protocol/producer.idl`) has been removed: there is
+no registration, preparation, authorization notice or stop notice endpoint.
 
 ## Encoding and bounds
 
-* `protocol_version` is `3`. A packet with any other value is rejected
-  (`VersionMismatch`) and never changes runtime state. Version 3 adds the
-  Bench operation, state and no-drive-output action; topic names and QoS are
-  unchanged. Upgrade the runtime and its DDS peers together.
+* `protocol_version` is `4`. A packet with any other value is rejected
+  (`VersionMismatch`) and never changes runtime state. Version 4 adds the
+  `ENTER_EXTERNAL` operation and the independent external target feed; version 3
+  added the Bench operation, state and no-drive-output action. Topic names and
+  QoS of the execution messages are unchanged. Upgrade the runtime and its DDS
+  peers together.
 * Up to **64 joints** per packet. Collections are fixed-size IDL arrays
   (`JointValues[64]`, `JointFeedback[64]`, `FaultDetail[64]`, `Text64Bytes[64]`,
   `Text256Bytes[256]`) plus an explicit count, so a receiver never allocates for
@@ -31,9 +35,11 @@ messages or topics on this page.
 
 ## Topics and QoS
 
-Five topics carry the whole contract. The QoS values are frozen; the runtime
-creates its readers and writers with exactly these policies, and
-`dds_codec_test` reads them back from the live endpoints.
+Five topics carry the execution contract. The QoS values are frozen; the
+runtime creates its readers and writers with exactly these policies, and
+`dds_codec_test` reads them back from the live endpoints. The independent
+external target feed is a separate topic, not a sixth execution lane; see
+[External target feed](#external-target-feed).
 
 | Topic | Direction (runtime) | Reliability | Durability | History | Resource limits (max samples / instances / per instance) | `max_blocking_time` |
 |---|---|---|---|---|---|---|
@@ -72,23 +78,23 @@ by exactly one `ExecutionResult`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `protocol_version` | `unsigned long` | 3 |
+| `protocol_version` | `unsigned long` | 4 |
 | `supervisor_id` | `Id` | the requesting supervisor; the issued session is bound to it |
 | `request_id` | `unsigned long long` | request identity, unique per supervisor; the retry key |
 | `session_id` | `Id` | the session the request acts on; **empty for `AcquireSession`** |
 | `runtime_id` | `Id` | the live instance; any other value, the empty id included, is `WrongInstance` |
 | `expected_epoch` | `unsigned long long` | the authorization watermark the requester believes is current |
-| `proposed_epoch` | `unsigned long long` | the new watermark a `Tracking` request proposes |
-| `producer_id` | `Id` | the source of the target commands (`Tracking` only) |
+| `proposed_epoch` | `unsigned long long` | the new watermark a `Tracking` or `EnterExternal` request proposes |
+| `producer_id` | `Id` | the source of the target commands (`Tracking` and `EnterExternal`); non-empty for both |
 | `fault_id` | `unsigned long long` | the fault a `Reset` clears |
 | `operation` | `Operation` | see below |
-| `first_command` | `JointCommand` | the first target frame of a `Tracking` request; every other operation leaves it unused, and an empty one (`joints.count == 0`) is accepted for them and ignored by the runtime |
+| `first_command` | `JointCommand` | the first target frame of a `Tracking` request. An `EnterExternal` request carries the selected frame as the proof a simulation phase seals; the ordinary runtime ignores the nested frame and samples that producer's newest raw target itself. Every other operation leaves it unused, and an empty one (`joints.count == 0`) is accepted for them |
 
 ### `ExecutionResult` — `irmv/v1/execution_result`
 
 | Field | Type | Meaning |
 |---|---|---|
-| `protocol_version` | `unsigned long` | 3 |
+| `protocol_version` | `unsigned long` | 4 |
 | `supervisor_id`, `request_id` | `Id`, `unsigned long long` | echo of the answered request |
 | `session_id` | `Id` | the session the answer belongs to |
 | `runtime_id` | `Id` | the runtime instance that answered |
@@ -110,7 +116,7 @@ The continuous target lane, one producer per session.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `protocol_version` | `unsigned long` | 3 |
+| `protocol_version` | `unsigned long` | 4 |
 | `runtime_id`, `session_id`, `producer_id` | `Id` | routing identity; all three must match the authorized session and producer |
 | `epoch` | `unsigned long long` | must equal the current watermark (`EpochMismatch` otherwise) |
 | `command_seq` | `unsigned long long` | strictly increasing per producer; older or repeated values are `StaleRequest` |
@@ -123,7 +129,7 @@ The continuous target lane, one producer per session.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `protocol_version` | `unsigned long` | 3 |
+| `protocol_version` | `unsigned long` | 4 |
 | `supervisor_id`, `session_id`, `runtime_id` | `Id` | the owner of the session and the instance it talks to |
 | `heartbeat_seq` | `unsigned long long` | **strictly increasing**; an equal or older value does not refresh the lease |
 | `stamp_us` | `unsigned long long` | sender stamp |
@@ -134,13 +140,13 @@ Published by the runtime as the machine state of record.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `protocol_version` | `unsigned long` | 3 |
+| `protocol_version` | `unsigned long` | 4 |
 | `runtime_id`, `session_id`, `producer_id` | `Id` | live instance, session and authorizing producer |
 | `epoch` | `unsigned long long` | authorization watermark |
 | `state_seq` | `unsigned long long` | strictly increasing state sequence |
 | `stamp_us` | `unsigned long long` | publication stamp |
-| `execution_state` | `ExecutionState` | `BOOT`, `ZERO_TORQUE`, `DAMPING`, `TRACKING`, `FAULT` |
-| `output_action` | `OutputAction` | `OUTPUT_ZERO_TORQUE`, `OUTPUT_DAMPING`, `OUTPUT_TRACKING` |
+| `execution_state` | `ExecutionState` | `BOOT`, `ZERO_TORQUE`, `DAMPING`, `TRACKING`, `FAULT`, `BENCH` |
+| `output_action` | `OutputAction` | `OUTPUT_ZERO_TORQUE`, `OUTPUT_DAMPING`, `OUTPUT_TRACKING`, `NO_DRIVE_OUTPUT` |
 | `stop_reason` | `StopReason` | why the last stop was applied |
 | `fault_id` | `unsigned long long` | latched fault, 0 when none |
 | `last_applied_command_seq` | `unsigned long long` | command sequence of the applied target |
@@ -167,7 +173,8 @@ ExecutionState { BOOT=0, ZERO_TORQUE=1, DAMPING=2, TRACKING=3, FAULT=4, BENCH=5 
 OutputAction   { OUTPUT_ZERO_TORQUE=0, OUTPUT_DAMPING=1, OUTPUT_TRACKING=2,
                  NO_DRIVE_OUTPUT=3 }
 Operation      { ACQUIRE_SESSION=0, REQUEST_DAMPING=1, REQUEST_ZERO_TORQUE=2,
-                 REQUEST_TRACKING=3, RESET=4, ENTER_BENCH=5 }
+                 REQUEST_TRACKING=3, RESET=4, ENTER_BENCH=5,
+                 ENTER_EXTERNAL=6 }
 ResultStatus   { APPLIED=0, REJECTED=1 }
 ```
 
@@ -176,7 +183,7 @@ Reject reasons (frozen set, `REJECT_NONE` for an applied request):
 | Reason | Raised when |
 |---|---|
 | `MALFORMED` | a field violates its bounds: version-independent layout, counts, joint indices, text bounds, missing identity |
-| `VERSION_MISMATCH` | `protocol_version` is not 3 |
+| `VERSION_MISMATCH` | `protocol_version` is not 4 |
 | `WRONG_INSTANCE` | `runtime_id` is neither empty nor the live instance |
 | `WRONG_SESSION` | the addressed session is not the live one (or the operation needs one and none is given), or the request does not come from the supervisor the session is bound to |
 | `SESSION_BUSY` | `ACQUIRE_SESSION` while another supervisor owns the session |
@@ -258,6 +265,38 @@ Stop reasons: `STOP_NONE`, `STOP_REQUESTED`, `COMMAND_TIMEOUT`,
   old epoch stops being executable the moment the switch is committed, and a
   true replay is answered from the stored result without re-authorizing.
 
+### Entering External
+
+`ENTER_EXTERNAL` is the one operation that admits an external target producer.
+It is accepted only from an established `Tracking` context that is not already
+external (the application's `Ready` hold is such a context in the lower layer),
+carries a non-empty `producer_id`, the current `expected_epoch` and a strictly
+greater `proposed_epoch`. The request is refused as `InvalidTransition` from any
+other execution state or from an already expired command or source-state
+deadline, as `StaleRequest` while the supervisor lease is already invalid, and
+as `EpochMismatch` when a watermark guard fails.
+
+The runtime re-checks the selected source at execution time. For a normal
+runtime it samples the newest raw target of exactly that producer, not the
+nested `first_command`, and requires the target to be fresh, to reference a
+state generation the runtime still retains inside
+`runtime.timeouts.source_state_us`, to pass every command bound, and to satisfy
+the ordinary first-frame continuity checks. A missing or expired target, an
+unadoptable sequence or a stale source reference is `STALE_SOURCE`; an invalid
+frame is `INVALID_COMMAND`; a jump beyond the continuity limits is
+`DISCONTINUITY`. A refused entry changes no authorization and the existing
+`Ready` hold keeps its output.
+
+Only a fully accepted entry commits the producer identity, the new epoch, the
+gate's first target and the adopted-sequence watermark, atomically. From then on
+only newer targets of that pinned producer instance are adopted into that
+epoch. Other producers never join the output channel, cannot refresh the
+pinned producer's watchdog, and cannot replace it in place. A producer restart
+creates a new process instance identity, so it cannot continue the old
+authorization even when its display name is the same. A local `TRACKING`
+authorization, an explicit stop, a fault or the loss of the session ends the
+external ownership; it is never transferred to another source automatically.
+
 `ENTER_BENCH` is accepted from `ZERO_TORQUE` in Real and Sim. It latches out
 motion before disabling drive output. Real submits individual drive-disable
 requests; Sim holds virtual actuator input disabled without stopping feedback
@@ -331,133 +370,129 @@ erroneous never earns a grace tick of its own: it is judged, not excused.
 The command deadline is deliberately anchored to the transport receive stamp,
 not to the sender's `stamp_us`: a delayed packet is judged by when the runtime
 received it. A stalled producer therefore costs the session its target, not its
-session; a dead supervisor costs it the session.
+session; a dead supervisor costs it the session. These are the only fallbacks an
+external context gets: the pinned producer's silence expires the command or
+source-state deadline, `Tracking` returns to `Damping`, and no other source is
+substituted or adopted automatically.
 
-## External producer interface
+## External target feed
 
-The five messages above are the contract between `robot_runtime` and its
-supervisor. An **external producer** speaks a second, independent interface with
-the *application*: it never acquires a session, never requests a mode, never
-resets and never publishes a supervision heartbeat, and the runtime never learns
-that a target came from one. The IDL is `protocol/producer.idl` (the same
-`irmv::protocol::wire` module, compiled with `execution.idl` included so the
-identity, the bounded texts, `JointCommand` and `StopReason` have exactly one
-definition), and the C++ mirror is `include/irmv/protocol/producer.hpp`.
+`irmv/v1/external_target` is the independent feed of an external producer. A
+producer reads `RobotState` (read-only) and publishes an unarmed target
+suggestion continuously while it has valid robot state and a valid reference of
+its own; it never acquires a session, never proposes an epoch, never publishes
+`irmv/v1/joint_command` and never receives a lifecycle notice. The feed is not
+an execution message and reading it grants nothing: only an accepted
+`ENTER_EXTERNAL` request can move the robot. The wire layout is
+`protocol/external_target.idl`, the C++ mirror is
+`include/irmv/protocol/external_target.hpp`, and its protocol version is
+`1`, independent of the execution protocol version.
 
-| Topic | Direction | RELIABILITY | DURABILITY | HISTORY | Resource limits | `max_blocking_time` |
+### Topic and QoS
+
+| Topic | Direction | Reliability | Durability | History | Resource limits (max samples / instances / per instance) | `max_blocking_time` |
 |---|---|---|---|---|---|---|
-| `irmv/v1/producer/announcement` | producer → application | RELIABLE | VOLATILE | KEEP_LAST 8 | 8 / 1 / 8 | 10 ms |
-| `irmv/v1/producer/prepare_request` | application → producer | RELIABLE | VOLATILE | KEEP_LAST 8 | 8 / 1 / 8 | 10 ms |
-| `irmv/v1/producer/prepare_result` | producer → application | RELIABLE | VOLATILE | KEEP_LAST 8 | 8 / 1 / 8 | 10 ms |
-| `irmv/v1/producer/authorization` | application → producer | RELIABLE | VOLATILE | KEEP_LAST 8 | 8 / 1 / 8 | 10 ms |
-| `irmv/v1/producer/stop` | application → producer | RELIABLE | VOLATILE | KEEP_LAST 8 | 8 / 1 / 8 | 10 ms |
-| `irmv/v1/producer/velocity_intent` | application → producer | BEST_EFFORT | VOLATILE | KEEP_LAST 1 | 1 / 1 / 1 | – |
+| `irmv/v1/external_target` | producer → runtime and application | BEST_EFFORT | VOLATILE | KEEP_LAST 1 | 64 / 64 / 1 | – |
 
-The joint-level target is not a seventh message: a producer publishes
-`JointCommand` on `irmv/v1/joint_command`, exactly like the initialization
-generator and the local policy. These six messages carry only the lifecycle
-around it.
+Notes:
 
-| Message | Fields |
-|---|---|
-| `ProducerAnnouncement` | `protocol_version`, `producer_process_id`, `runtime_id`, `layout_id`, `target_period_us`, `reads_robot_state`, `status`, `reason`, `detail` |
-| `PrepareRequest` | `protocol_version`, `producer_process_id`, `prepare_id`, `runtime_id`, `session_id`, `producer_id`, `epoch`, `target_period_us`, `intent` |
-| `PrepareResult` | the request's association fields, `status`, `reason`, `detail`, `first_command` |
-| `AuthorizationNotice` | `protocol_version`, `producer_process_id`, `prepare_id`, `runtime_id`, `session_id`, `producer_id`, `epoch`, `first_command_seq` |
-| `StopNotice` | `protocol_version`, `producer_process_id`, `runtime_id`, `session_id`, `producer_id`, `epoch`, `reason` |
-| `VelocityIntentMessage` | `protocol_version`, `producer_process_id`, `seq`, `forward`, `lateral`, `yaw`, `send_stamp_us`, `valid_for_us` |
+* The topic is keyed by both `runtime_id` and `producer_id`, so each complete
+  source has its own keep-last-1 instance. A later target of one producer can
+  never overwrite another producer's newest sample.
+* Best effort and volatile are the newest-value policy: an older sample that
+  lost the race is worthless, and waiting for one would only delay the next.
+* The DDS reader holds up to 64 keyed instances, which is deliberately more than
+  the catalog's fixed capacity of 8 full source identities. An excess producer
+  therefore reaches the catalog and becomes an observable pressure event instead
+  of being trimmed silently inside DDS.
 
-### Rules
+### Packet
 
-* **The association key** of a preparation is
-  `{producer_process_id, prepare_id, runtime_id, session_id}`. A result or a
-  notice whose key does not match the preparation the application opened belongs
-  to another run and is dropped; an equal `prepare_id` from another process
-  instance is never accepted. `prepare_id` is never zero.
-* **A registration is taken while the application is idle in `Ready`.** A
-  process that announces itself while a locomotion context exists - preparing,
-  prepared, authorized or damping out of one - is ignored rather than accepted:
-  the frames of a live context belong to the process whose frame the runtime
-  adopted, and replacing it would tell that process to stop mid-context. The
-  announcement is not lost, because a producer announces itself on its own
-  cadence and is taken from the `Ready` that follows. The supervisor refuses the
-  replacement itself while a preparation or a candidate of the selected producer
-  is in flight, so the rule holds whatever the caller does.
-* **Ready means a frame.** A `PrepareResult` may only be `READY` or `FAILED`. A
-  `READY` carries the complete first frame that the application will put into
-  its `TRACKING` request; a `READY` without one, or with a frame the execution
-  codec refuses, is malformed. A `FAILED` carries a reason.
-* **The authorization notice follows the runtime's answer**, never leads it. It
-  is sent only after the `TRACKING` request was applied and a later state showed
-  the context, and its `epoch`/`producer_id` are the ones that request proposed
-  and the frame carried. A producer that receives it may publish frames with a
-  strictly increasing `command_seq` from the first frame's sequence on.
-* **The stop notice is a notice.** It tells a producer that its context ended so
-  it can stop computing, but it is not what withdraws the right to publish: the
-  runtime withdraws the epoch on its own when the target times out, the
-  supervisor heartbeats stop, the context is replaced or the session ends. A
-  producer that never receives a stop notice, or that ignores one, is refused by
-  the runtime all the same the moment it publishes a frame of a withdrawn epoch.
-* **The velocity intent expires.** `valid_for_us` is non-zero, and a producer
-  that sees no fresh intent inside it tracks zero. The intent travels inside the
-  `PrepareRequest` as well, so a producer prepares for the velocity it is being
-  asked to track rather than for the last one it happened to see.
-* **Identity fields are not authentication.** `producer_process_id`,
-  `producer_id` and the session identify a run so that a stale or duplicated
-  sender cannot be mistaken for the current one; they do not prove who sent a
-  sample. The default deployment trusts its DDS network, and a deployment that
-  admits untrusted participants needs sender authentication of its own.
+| Field | Type | Meaning |
+|---|---|---|
+| `protocol_version` | `unsigned long` | `1` for this feed |
+| `runtime_id` | `Id` (key) | the live runtime instance the target describes |
+| `producer_id` | `Id` (key) | producer process instance; a process-lifetime random value, not a display name |
+| `_sequence` | `unsigned long long` | strictly increasing target sequence of this producer (the C++ field is `sequence`) |
+| `source_state_seq` | `unsigned long long` | the `RobotState.state_seq` the target was actually computed from |
+| `stamp_us` | `unsigned long long` | the producer's host-monotonic send time |
+| `layout_id` | `Text64` | the joint layout the target is expressed in |
+| `joints` | `JointVector` | `count` plus `q`, `dq`, `tau_ff`, `kp`, `kd`; radians and the protocol's units |
 
-### The application's side of the lifecycle
+A sample is structurally valid only when the version is `1`, both identities
+are non-zero, both sequences are greater than zero, the text count and joint
+count are within their wire bounds, and every value of every used joint is
+finite. A sample that fails any of these is discarded whole and never partially
+applied. An old or zero `stamp_us` is not a malformed sample; it is stale, and
+the catalog classifies it as such.
 
-`--locomotion-source external` makes the application the party above: it opens
-the six producer endpoints, selects and prepares a producer, and asks the
-runtime for the authorization the producer will publish under. The sequence is
-fixed and each step is gated on the one before it:
+### Freshness and discovery
 
-1. **Selection.** Every `ProducerAnnouncement` is offered to the supervisor,
-   which accepts it only when it is `READY`, carries this protocol version, this
-   layout, a `target_period_us` below `runtime.timeouts.command_us` and a
-   non-zero process identity. A second producer replaces the first, and the
-   replaced one is told to stop.
-2. **Preparation.** Once a producer is selected, a session is live and the
-   behaviour is `Ready` - the only state a locomotion authorization can be asked
-   from - the application sends one `PrepareRequest`, carrying the operator's
-   current velocity intent. A preparation that is not answered inside
-   `application.external_producer.prepare_timeout_us` is over; a result that
-   arrives after that deadline is refused on its own, so nothing depends on the
-   caller expiring the preparation first. The producer stays registered.
-3. **The candidate.** A `READY` result whose frame has this deployment's layout
-   and joint count, every value finite, non-negative gains and a
-   `source_state_seq` this deployment has actually published becomes the
-   application's candidate. It is not published: it is held as the first frame
-   of the next authorization, and it stops being usable after
-   `application.external_producer.prepare_timeout_us`, at which point the
-   application prepares again.
-4. **Authorization.** The operator's locomotion key asks the behaviour to
-   propose a `TRACKING` request; the candidate travels inside it as
-   `first_command`, under the producer identity the announcement registered. The
-   runtime applies it as it applies any other request. Only once a later state
-   showed that context does the application send the `AuthorizationNotice`, with
-   the epoch the request proposed, the producer identity it named and the
-   command sequence of the frame the request carried.
-5. **The stream.** The producer publishes the frames from that sequence on. The
-   application publishes none: the authorization has exactly one writer, and a
-   second sequence interleaved into it would be a discontinuity the runtime's
-   command gate is right to refuse.
-6. **Revocation.** A stop, a fault, the exit, or the runtime withdrawing the
-   context by itself ends the authorization: the application tells the producer
-   to stop and drops the preparation and its candidate, so nothing of a
-   withdrawn context can prepare the next one. A producer that keeps publishing
-   is refused by the runtime from the first frame of the withdrawn epoch.
+Two clocks travel with a sample and mean different things. `stamp_us` is the
+publisher's provenance; the SDK transport additionally stamps its own local
+monotonic receive time when it reads the sample. A target is eligible only while
+both are inside the freshness window (250 ms by default in the protocol layer;
+the application uses the runtime's command deadline). A cached or replayed
+sample cannot extend either deadline, and a duplicate sequence retains the
+cached sample and its original receive time.
 
-The application's own registration window,
-`application.external_producer.registration_timeout_us`, is a diagnostic: a
-producer that has not announced itself by then is reported once
-(`producer=missing timeout_us=...`), the loop keeps supervising its link exactly
-as before, and a producer that starts later is still selected, prepared and
-authorized. Selecting this source therefore needs no producer to be running at
-startup, and never falls back to another source.
+The catalog stores at most 8 complete source identities and the newest valid
+target of each. Its capacity is fail-closed: a live entry is never evicted to
+make room for a new identity, and while the resulting discovery-pressure fence
+is active, selection refuses to call any apparent single entry unique because
+the denied identity could still be a candidate. `LatestFor` on an exact
+identity deliberately ignores the fence so an active owner keeps receiving its
+own continuations. Discovery answers three cases only: no eligible source,
+exactly one, or ambiguous; there is no global-newest fallback.
+
+### Operator entry and fallback
+
+`start_external` is an application input action, default key `g`, accepted only
+from the `Ready` behaviour (a fresh lower `Tracking` hold). At the press the
+application enumerates the eligible sources visible at that decision instant.
+Eligibility means a fresh structurally valid target for this runtime and
+layout, the configured joint count, joint targets inside the runtime's bounds,
+and a `source_state_seq` that names a state the runtime has published and still
+retains. Zero eligible sources or more than one refuse that attempt: no request
+is sent, the `Ready` hold keeps its output, no fault is latched and nothing is
+armed for a later press. The status line reports `external=refused`.
+
+Exactly one eligible source becomes the candidate. The application sends
+`ENTER_EXTERNAL` under that full producer instance identity; the runtime
+re-checks the source and commits the producer, epoch and first target only if
+every guard in [Entering External](#entering-external) passes. A later producer
+never joins the adopted context, cannot refresh its watchdog and cannot replace
+it. A producer restart is a new process instance and cannot resume the old
+epoch.
+
+When the pinned source stops publishing, its targets age out and the runtime's
+own command or source-state watchdog ends the context: `Tracking` falls back to
+`Damping`, the session is kept, and `RobotState.stop_reason` names
+`STOP_COMMAND_TIMEOUT` or `STOP_SOURCE_STATE_TIMEOUT`. The application follows
+that lower fallback into `Damping`; it does not substitute the local policy, does
+not retry and does not admit another producer. Recovery is deliberate: a new
+initialization to `Ready` and a new press of `start_external`, which starts a new
+selection and a new epoch. A loss of the supervisor lease, an explicit stop or
+a fault follows the same rule against automatic takeover.
+
+The runtime remains authoritative for every limit, continuity check, source
+state, watchdog and fault rule. The application's pre-checks only reject a
+reference it already knows the runtime would refuse; they never authorize a
+frame the runtime would not accept.
+
+### Simulation
+
+The Sim runtime has no direct raw-feed listener. The application is the one that
+observes the feed, and it stages at most one unseen target of the pinned source
+per application phase, inside the existing phase manifest and after the normal
+inventory, permit and message-consistency checks. A target whose source-state
+reference is already stale is rejected before the phase is sealed. The staged
+frame reaches the runtime through the protected execution lane and the runtime
+adopts it with the phase's logical stamp; the producer never participates in a
+simulation tick or phase and is never sent one. Limits, continuity, source-state
+and command watchdogs still run in the runtime. No new target in a phase is not
+an error and does not refresh the watchdog; a lost source falls back exactly as
+in Real.
 
 ## Faults
 
@@ -596,10 +631,12 @@ The application's `meta.json` declares `schema` = `irmv.application_velocity`,
 configuration digests, the layout, the sample rate, the loop period and whether sampling was
 paced by the deadline, the clock identity, the units and an explicit model
 block. `model.status` is `loaded` (local model: the actual file name, path and
-SHA-256), `external` (a producer process supplied the stream), `none` (no
-locomotion source) or `unloaded` (local source without a loaded model). Only
-`loaded` carries a name, path or digest; the others carry `null` rather than a
-fabricated model identity.
+SHA-256), `none` (no configured local source) or `unloaded` (local source
+without a loaded model). Only `loaded` carries a name, path or digest; the
+others carry `null` rather than a fabricated model identity. An External mode is
+entered by key and does not change the configured source or invent a model
+block; a confirmed external context is recorded in `policy_sessions.jsonl` with
+the producer process instance and the gains of its adopted first frame.
 
 `velocity.jsonl` has one row per accepted sampling deadline: `stamp_us`,
 `sample_seq`, `identity_known`, `runtime_id`, `session_id`,

@@ -184,14 +184,18 @@ bus; it does not authenticate a peer.
   shared-memory transport if the stack uses it. File modes, the dedicated
   `irmv-sdk` UID, the device lease and the udev rules protect those resources; the
   network namespace does not.
-* **External locomotion source:** if `--locomotion-source external` is used,
-  start the armed transient `irmv-sdk-real.service` with that option, then run
-  the approved producer explicitly in `/run/netns/irmv-dds` (`sudo ip netns
-  exec irmv-dds ...`, or a transient `systemd-run` with the same
+* **External target producer:** the External mode is requested at runtime with
+  the application's external key, not with a startup source option. Start the
+  armed transient `irmv-sdk-real.service`, then run the approved producer
+  explicitly in `/run/netns/irmv-dds` (`sudo ip netns exec irmv-dds ...`, or a
+  transient `systemd-run` with the same
   `NetworkNamespacePath=/run/netns/irmv-dds`) while that armed unit is running.
-  Use the same run configuration and DDS domain for both. A producer on the
-  host outside the namespace or on another machine cannot be discovered. Do
-  not use the shipped unarmed `irmv-sdk.service` for this mode.
+  The producer reads `RobotState` and publishes unarmed targets on
+  `irmv/v1/external_target`; press the external key only after the application
+  is `Ready` and exactly that producer is eligible. Use the same run
+  configuration and DDS domain for both. A producer on the host outside the
+  namespace or on another machine cannot be discovered. Do not use the shipped
+  unarmed `irmv-sdk.service` for this mode.
 
 The packaged unit does not change DDS types, topics or QoS. The supported armed
 form is a transient system service created by the administrator, not a

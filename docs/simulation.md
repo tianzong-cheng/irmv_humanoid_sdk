@@ -411,6 +411,20 @@ later execution. Initialization uses logical time and can take longer in wall
 time when physics is slow. The viewer's BASE HELD label does not mean keyboard
 input was lost: it remains held through initialization and Ready.
 
+Simulation also accepts `--locomotion-source none`: a run without a local
+policy is still supervised and can request the `External` mode with the
+external key (default `g`). The application reads the independent external
+target feed, and at most one unseen target of the pinned producer is staged per
+application phase, inside the existing manifest and after its normal checks. A
+target whose source-state reference is already stale is rejected before the
+phase is sealed. The producer never ticks, waits for a phase or receives a
+permit. The runtime adopts the staged target with the phase's logical stamp and
+keeps its own limits, continuity, source-state and command watchdogs; no new
+target in a phase does not refresh them, and a lost source falls back to
+Damping. Selection is made once at the key press: zero or multiple eligible
+producers refuse that attempt without a fault, and a later producer never joins
+an adopted context. Recovery needs a new initialization and a new press.
+
 The application continues to own terminal mode and stdin; the launcher only
 mirrors the existing child-owned log, with bounded reads rather than placing a
 pipe in the SDK output path. Application `x` restores terminal attributes and
@@ -481,8 +495,18 @@ interpreter teardown. The actual native probe then closed with exit0.
 ### Simulation time versus wall time
 
 The overlay shows completed **logical simulation time**, not wall time, along
-with base release status and the latest mode reported by `application`. Current
-warm local RTX3070 measurements with MuJoCo/MuJoCo Warp3.9.0, Warp1.15.0 and the
+with a completed-step speed suffix, base release status and the latest mode
+reported by `application` (including `External`). The suffix is
+`Simulation 12.340s  1.00x`: the ratio of completed simulated-time increase to
+host-monotonic time increase over a rolling window of about 2 s, taken from
+completed physics steps and their completion stamps, never from render frames or
+display arrivals. It is red only below `0.80x`; a missing, stale or paused
+measurement shows `--` in the normal color, not a fabricated slow ratio. The
+MuJoCo overlay font is ASCII-only, so the display spells the suffix with `x`
+and the unavailable value with `--`.
+
+Current warm local RTX3070 measurements with MuJoCo/MuJoCo Warp3.9.0,
+Warp1.15.0 and the
 matched CycloneDDS 11.0.1 pair, held base, Standby and zero torque:
 
 |Mode|Mean host milliseconds per 2 ms control interval|Simulation/wall time|
