@@ -359,8 +359,14 @@ starts reception only. A Real run requires an operator's `--arm-real`; without
 it the runtime refuses startup before opening devices. Deploy the runtime and
 application together in the [private DDS namespace](../packaging/README.md#real-motion).
 On an authorized start, runtime services and signal handlers are set up before
-device initialization.
-The backend submits zero torque before enabling individual motors, then submits
+device initialization. While waiting for initial feedback, the launcher
+reports fresh motor counts per bus and lists missing physical CAN addresses
+and actuator names. `NO FEEDBACK` means no configured motor on that bus has
+fresh feedback. It cannot establish whether the bus is physically empty.
+No motor commands are submitted during this wait or after a first-frame
+timeout. An operator Reset after recovery repeats the Boot checks.
+
+Once the pre-activation healthy window passes, the backend submits zero torque before enabling individual motors, then submits
 zero again. On a partial startup failure it attempts zero torque and per-motor
 disable under the device lease. These are host send results, not proof of
 drive state. `heartbeat-decode` never sends a frame; see the separate

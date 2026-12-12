@@ -1209,6 +1209,42 @@ void LogHeartbeatModeChanges(telemetry::Logger &logger,
   }
 }
 
+// Report physical motor freshness independently of logical pair validity.
+// StderrFormat uses bounded writes and the launcher relays only this prefix.
+void ReportMotorFeedback(const configuration::RuntimeConfig &config,
+                         const protocol::FeedbackSnapshot &feedback,
+                         protocol::TimeUs now) {
+  if (!config.hardware) return;
+  const auto &motors = config.hardware->joints;
+  const auto fresh = [&](std::size_t i) {
+    if (i >= feedback.count || i >= feedback.joints.size()) return false;
+    const auto &joint = feedback.joints[i];
+    return joint.connected && joint.rx_stamp_us && joint.rx_stamp_us <= now &&
+           now - joint.rx_stamp_us <= config.timeouts.feedback_us;
+  };
+  for (const auto &bus : config.hardware->buses) {
+    std::size_t expected = 0;
+    std::size_t received = 0;
+    for (std::size_t i = 0; i < motors.size(); ++i) {
+      if (motors[i].bus != bus.name) continue;
+      ++expected;
+      if (fresh(i)) ++received;
+    }
+    if (!expected) continue;
+    const char *status = received == expected ? "OK"
+                         : received          ? "PARTIAL"
+                                             : "NO FEEDBACK";
+    StderrFormat("robot_runtime: feedback %s %zu/%zu %s\n", bus.name.c_str(),
+                 received, expected, status);
+  }
+  for (std::size_t i = 0; i < motors.size(); ++i) {
+    if (fresh(i)) continue;
+    const auto &motor = motors[i];
+    StderrFormat("robot_runtime: feedback missing %s 0x%03X %s\n",
+                 motor.bus.c_str(), motor.motor_id, motor.name.c_str());
+  }
+}
+
 struct LoopCounters {
   std::uint64_t ticks{0};
   std::uint64_t overruns{0};
@@ -2420,6 +2456,8 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
   ShutdownPlanner shutdown;
   HeartbeatModeState heartbeat_modes;
   bool startup_pending = !simulation_driver;
+  // Avoid reporting the normal empty snapshot immediately after opening.
+  auto next_motor_report_us = MonotonicUs() + kStatusIntervalUs;
 
   while (true) {
     if (simulation_driver) {
@@ -2643,6 +2681,13 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
           trace->TryRecord(MakeTraceRecord(fsm, result, written[index]));
         }
       }
+    }
+
+    if (startup_pending && backend->ReceiveOnly() &&
+        (now >= next_motor_report_us || result.arm_requested ||
+         result.state.execution_state == protocol::ExecutionState::Fault)) {
+      ReportMotorFeedback(config, feedback, now);
+      next_motor_report_us = now + 5 * kStatusIntervalUs;
     }
 
     // Keep synchronous vendor activation outside the FSM. A stop racing

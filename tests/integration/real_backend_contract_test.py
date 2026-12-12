@@ -439,6 +439,12 @@ def main() -> int:
                 runtime.reader.join(timeout=5)
 
             runtime.check_passive()
+            for diagnostic in (
+                "feedback can0 1/1 OK",
+                "feedback can1 0/1 NO FEEDBACK",
+                "feedback missing can1 0x007 test_right",
+            ):
+                check(diagnostic in runtime.output(), f"missing {diagnostic}")
 
         # The real DDS handshake enters Tracking and a nonzero target reaches
         # the port. The closing stop sends a zero frame after it.
