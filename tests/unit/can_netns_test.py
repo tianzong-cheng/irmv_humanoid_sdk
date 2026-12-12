@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import struct
 import sys
 import tempfile
 import unittest
@@ -17,6 +18,22 @@ import irmv_sdk  # noqa: E402
 
 
 class LinkCommandTest(unittest.TestCase):
+    def test_health_passively_counts_driver_errors_by_interface(self):
+        with patch.object(can.socket, "socket") as factory:
+            listener = factory.return_value.__enter__.return_value
+            flag = can.socket.CAN_ERR_FLAG
+            listener.recvfrom.side_effect = [
+                (struct.pack("=I", flag | 0x20), ("can4",)),
+                (struct.pack("=I", flag | 0x40), ("can4",)),
+                (struct.pack("=I", flag | 0x20), ("can3",)),
+                (struct.pack("=I", 0x20), ("can0",)),
+                TimeoutError(),
+            ]
+            self.assertEqual(can.observe_errors(3), {"can4": (1, 1), "can3": (1, 0)})
+            listener.bind.assert_called_once_with(("",))
+            listener.send.assert_not_called()
+            listener.sendto.assert_not_called()
+
     def test_move_commands(self):
         with patch.object(can.subprocess, "run") as execute:
             can.move("can0", False)

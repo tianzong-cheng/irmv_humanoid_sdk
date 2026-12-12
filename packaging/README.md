@@ -229,6 +229,20 @@ sudo /opt/irmv/bin/irmv-can-netns check --adapters FFFFFFF0 FFFFFFF1 FFFFFFF2
 sudo ip -n irmv-dds -brief link show
 ```
 
+To inspect the assigned buses while the SDK runs, use the passive health check.
+
+```bash
+sudo ip netns exec irmv-dds /opt/irmv/bin/irmv-can-netns health
+```
+
+It listens for ACK and BUS-OFF error frames for three seconds and prints
+SocketCAN controller states and available error counters. It sends no probes
+and leaves controller settings unchanged. Adapter support and existing error
+reporting settings determine which events are visible. A silent receive-only
+bus may report no errors even when no motor is powered. Use the launcher's
+per-bus feedback counts and logged motor receive timestamps alongside this
+snapshot.
+
 For this example, `can0`–`can4` move into `irmv-dds` and `can5` stays on
 the host. Repeating `apply` leaves assigned links alone. Moved interfaces
 are down until the driver configures them. The helper sends no motor
