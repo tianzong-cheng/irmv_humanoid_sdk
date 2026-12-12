@@ -361,6 +361,30 @@ class LiveStoreTest(unittest.TestCase):
         keys = {(p["t"], p["seq"]) for p in snapshot["series"][0]["points"]}
         self.assertEqual(len(keys), len(snapshot["series"][0]["points"]))
 
+    def test_partial_real_measurements(self) -> None:
+        run = runtime_run(self.root, "run_partial")
+        meta = run / "meta.json"
+        meta.write_text(json.dumps({**json.loads(meta.read_text()), "backend": "real"}))
+        run_id = run_id_for_directory(self.root, run)
+        self.store.ingest(envelope(run, "runtime", 1, "hello", {}))
+        for seq, state in enumerate((0, 4, 3), 1):
+            sample = runtime_sample(seq * 1000, seq)
+            sample.update(
+                execution_state=state,
+                feedback_valid=False,
+                joint_valid=[True, False],
+                command_present=False,
+            )
+            self.store.ingest(envelope(run, "runtime", seq + 1, "sample", sample))
+        for field in ("measured_q", "measured_dq", "measured_tau_est"):
+            ids = [f"runtime/j1/{field}", f"runtime/j2/{field}", "runtime/j1/q"]
+            series = self.store.Snapshot(run_id, ids, 0, 5000, 100)["series"]
+            self.assertEqual(
+                [p["valid"] for p in series[0]["points"]], [True, True, False]
+            )
+            for row in series[1:]:
+                self.assertFalse(any(p["valid"] for p in row["points"]))
+
     def test_transport_loss_and_out_of_order_samples_do_not_stitch(self) -> None:
         run = runtime_run(self.root, "run_loss")
         run_id = run_id_for_directory(self.root, run)

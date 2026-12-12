@@ -281,9 +281,13 @@ Json RuntimeSignals(const telemetry::RunMetadata &metadata) {
   Json signals = Json::array();
   for (const std::string &joint : metadata.joints) {
     for (const JointField &field : kJointFields) {
+      const bool real_measurement =
+          metadata.backend == "real" &&
+          std::string_view(field.validity) == "feedback_valid+joint_valid";
+      const char *validity =
+          real_measurement ? "joint_valid_in_boot_or_fault" : field.validity;
       signals.push_back(Signal("runtime", joint, field.field, field.label,
-                               field.unit, field.quantity, "scalar",
-                               field.validity));
+                               field.unit, field.quantity, "scalar", validity));
     }
   }
   // A paired run exposes the same three physical signals on all four axes:
@@ -984,11 +988,17 @@ bool RuntimeSignalValid(const telemetry::RecordSample &sample,
   if (signal.validity == "command_present") {
     return sample.command_present;
   }
-  if (signal.validity == "feedback_valid+joint_valid") {
-    if (!sample.feedback_valid || signal.joint_index < 0) {
-      return false;
-    }
-    return sample.joint_valid[static_cast<std::size_t>(signal.joint_index)];
+  const bool real_measurement =
+      signal.validity == "joint_valid_in_boot_or_fault";
+  if (real_measurement || signal.validity == "feedback_valid+joint_valid") {
+    // Match Studio's live tail. A partial Real pose is diagnostic only.
+    const bool partial =
+        real_measurement &&
+        (sample.execution_state == protocol::ExecutionState::Boot ||
+         sample.execution_state == protocol::ExecutionState::Fault);
+    return (sample.feedback_valid || partial) && signal.joint_index >= 0 &&
+           static_cast<std::size_t>(signal.joint_index) < sample.joint_count &&
+           sample.joint_valid[static_cast<std::size_t>(signal.joint_index)];
   }
   if (signal.validity == "output_valid") {
     return sample.output_valid;

@@ -78,12 +78,13 @@ RecorderConfig MakeRecorderConfig(const std::filesystem::path &directory) {
 }
 
 std::string RuntimeMeta(const std::vector<std::string> &joints,
-                        const std::string &boot_id) {
+                        const std::string &boot_id,
+                        const std::string &backend) {
   Json metadata;
   metadata["schema_version"] = irmv::telemetry::kRecordSchemaVersion;
   metadata["config_id"] = std::string(64, 'a');
   metadata["layout_id"] = std::string(64, 'b');
-  metadata["backend"] = "fake";
+  metadata["backend"] = backend;
   metadata["control_hz"] = 500.0;
   metadata["sample_hz"] = 100;
   metadata["joint_count"] = joints.size();
@@ -139,11 +140,12 @@ bool WriteRuntime(const std::filesystem::path &root,
                   const std::vector<std::string> &joints,
                   const std::vector<RecordSample> &samples,
                   const std::vector<RecordedFault> &faults,
-                  std::filesystem::path *directory) {
+                  std::filesystem::path *directory,
+                  const std::string &backend = "fake") {
   Recorder recorder;
   std::string error;
   if (!recorder.Start(MakeRecorderConfig(root),
-                      RuntimeMeta(joints, "boot-range"), &error)) {
+                      RuntimeMeta(joints, "boot-range", backend), &error)) {
     std::cerr << "runtime recorder: " << error << '\n';
     return false;
   }
@@ -337,6 +339,18 @@ int main(int /*argc*/, char ** /*argv*/) {
   const std::filesystem::path root = MakeRoot();
   const std::vector<std::string> joints{"left_hip", "right_hip"};
 
+  auto partial = MakeSample(1000, 1, joints);
+  partial.feedback_valid = false;
+  partial.joint_valid[1] = false;
+  partial.measured_q[0] = 0.375;
+  partial.execution_state = ExecutionState::Boot;
+  auto fault = partial;
+  fault.stamp_us = 2000;
+  fault.state_seq = 2;
+  fault.execution_state = ExecutionState::Fault;
+  std::filesystem::path partial_run;
+  CHECK(WriteRuntime(root, joints, {partial, fault}, {}, &partial_run, "real"));
+
   // A cursor run: the middle bucket holds a much larger value than the sample
   // nearest the cursor. A cursor must return the raw sample, not the bucket
   // max.
@@ -437,6 +451,30 @@ int main(int /*argc*/, char ** /*argv*/) {
   CHECK(!fault_id.empty());
   CHECK(!corrupt_id.empty());
   CHECK(!app_id.empty());
+
+  const auto partial_id = RunIdByName(catalog, partial_run.filename().string());
+  const Json measured = {"runtime/left_hip/measured_q",
+                         "runtime/right_hip/measured_q", "runtime//feedback_valid"};
+  Json live = Call(&query, {{"op", "range"},
+                            {"run_id", partial_id},
+                            {"signal_ids", measured},
+                            {"begin_us", "0"},
+                            {"end_us", "3000"},
+                            {"pixel_width", 10}});
+  CHECK(live["ok"] == true);
+  CHECK(live["series"][0]["points"].size() == 2);
+  for (const auto &point : live["series"][0]["points"]) {
+    CHECK(point["valid"] == true);
+    CHECK(point["v"] == 0.375);
+  }
+  const auto at_fault = Call(&query, {{"op", "cursor"},
+                                      {"run_id", partial_id},
+                                      {"signal_ids", measured},
+                                      {"cursor_us", "2000"}});
+  CHECK(at_fault["ok"] == true);
+  CHECK(at_fault["series"][0]["valid"] == true);
+  CHECK(at_fault["series"][1]["valid"] == false);
+  CHECK(at_fault["series"][2]["value"] == 0.0);
 
   // Range: half-open, bounded, and the narrow spike keeps its own timestamp.
   Json range = Call(&query, {{"op", "range"},
