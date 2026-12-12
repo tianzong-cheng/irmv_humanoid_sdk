@@ -2386,6 +2386,9 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
     }
     try {
       backend->Initialize();
+      if (auto *real = dynamic_cast<hardware::RealBackend *>(backend.get())) {
+        real->Arm();
+      }
     } catch (const std::exception &error) {
       StderrFormat("robot_runtime: backend start failed: %s\n", error.what());
       return abort_arming();
