@@ -21,7 +21,9 @@ void ExecutionFsm::EnterBoot(TickScope &scope) {
   // waits for a first frame of every required input, whatever an earlier boot
   // saw.
   observed_ = FeedbackObservation{};
-  output_action_ = protocol::OutputAction::ZeroTorque;
+  output_action_ = scope.backend->ReceiveOnly()
+                       ? protocol::OutputAction::NoDriveOutput
+                       : protocol::OutputAction::ZeroTorque;
 }
 
 void ExecutionFsm::LeaveBoot(TickScope &scope) {
@@ -130,6 +132,12 @@ hardware::TorqueOutput ExecutionFsm::StepBoot(TickScope &scope) {
     }
     if (scope.now_us - boot_window_start_us_ >=
         config_.boot.healthy_window_us) {
+      if (scope.backend->ReceiveOnly()) {
+        scope.out->arm_requested = true;
+        boot_window_started_ = false;
+        self_check_start_us_ = scope.now_us;
+        return ZeroTorqueOutput();
+      }
       SetState(protocol::ExecutionState::ZeroTorque, scope,
                EventCode::BootCompleted);
     }

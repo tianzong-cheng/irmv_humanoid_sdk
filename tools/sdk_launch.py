@@ -345,7 +345,7 @@ def main(argv: list[str]) -> int:
     if startup == "motor-timeout" and options.arm_real:
         print(
             "sdk_launch: missing motor feedback after 30 s. Runtime in Fault "
-            "with zero torque commanded. Supervision will continue.",
+            "in receive-only mode. No motor commands sent. Supervision will continue.",
             file=sys.stderr,
             flush=True,
         )

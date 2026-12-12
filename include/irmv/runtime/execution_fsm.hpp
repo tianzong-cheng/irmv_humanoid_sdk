@@ -446,6 +446,7 @@ class ExecutionFsm {
   void EnterBoot(TickScope &scope);
   void LeaveBoot(TickScope &scope);
   void UpdateMotorWait(protocol::TimeUs now_us, const hardware::Backend &backend);
+  void SubmitOutput(TickScope &scope, hardware::Backend &backend);
   bool BootReady(TickScope &scope) const;
   hardware::TorqueOutput StepBoot(TickScope &scope);
   protocol::RejectReason BootAllows(protocol::Operation operation) const;

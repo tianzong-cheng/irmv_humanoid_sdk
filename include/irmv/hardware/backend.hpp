@@ -162,6 +162,9 @@ class Backend {
 
   virtual void Initialize() = 0;
 
+  // An opened Real device remains passive until authorized activation.
+  virtual bool ReceiveOnly() const noexcept { return false; }
+
   // Non-blocking coherent read of the current feedback. A backend that has not
   // produced a frame yet reports the configured joint count with every sample
   // at its all-default value - unobserved, unconnected, no receive stamp, no

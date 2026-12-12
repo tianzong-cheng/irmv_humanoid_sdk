@@ -95,10 +95,12 @@ struct TickResult {
   std::array<RuntimeEvent, kEventCapacity> events{};
   hardware::TorqueOutput output;
   bool output_valid{false};
-  // False when the tick deliberately attempted no device write (the latched
-  // bench state). It is not the same as a refused write: no frame was sent.
+  // Boot completed its passive checks. The runtime must arm between ticks
+  // and pass a fresh healthy window before leaving Boot.
+  bool arm_requested{false};
+  // Receive-only and latched bench ticks deliberately attempt no write.
   bool write_attempted{true};
-  // True only while the bench latch commands no drive. The local simulation
+  // True when the tick commands no drive. The local simulation
   // phase transports this as an explicit no-drive frame, never as an accepted
   // zero-torque write and never as a replay of an earlier torque.
   bool no_drive{false};

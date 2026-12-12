@@ -219,30 +219,45 @@ TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
 
   // 9. Output for the resulting state.
   out.output = ComputeStateOutput(scope);
-  if (bench_latched_) {
-    // The latch is absolute: no torque, damping fallback, zero frame or enable
-    // and no post-latch write of any kind leaves this runtime. The output is
-    // the explicit no-drive action, not a zero-torque command. Results of this
-    // tick are released as if the latch itself were the committed action.
+  if (bench_latched_ || backend.ReceiveOnly()) {
+    // Both states prohibit every torque submission. Only Bench has physical
+    // disable evidence. Receive-only can commit session and reset requests,
+    // never motion, and never reports a successful write.
     output_action_ = protocol::OutputAction::NoDriveOutput;
     out.output = ZeroTorqueOutput();
     out.output_valid = false;
     out.write_attempted = false;
     out.no_drive = true;
-    out.write_result =
-        hardware::WriteResult{false, hardware::kBenchLatchedError};
-    bench_status_ = backend.BenchEvidence(now_us);
-    out.bench_latched = true;
-    out.bench_ready = bench_status_.ready;
+    if (bench_latched_) {
+      out.write_result.error_code = hardware::kBenchLatchedError;
+      bench_status_ = backend.BenchEvidence(now_us);
+      out.bench_latched = true;
+      out.bench_ready = bench_status_.ready;
+    }
     CommitPendingResults(scope, true);
-    fault_tracker_.SetOutputActionForTick(output_action_);
-    PublishState(scope);
-    fault_tracker_.EndTick();
-    out.new_faults = &fault_tracker_.NewObservations();
-    out.dropped_result_count = dropped_results_;
-    out.dropped_event_count = dropped_events_;
-    return out;
+  } else {
+    SubmitOutput(scope, backend);
   }
+  // 10b. The tick's output is final now: a failed write and its fallback have
+  //      already degraded the action to zero torque. Every observation of this
+  //      tick - including a write failure recorded after the safety check -
+  //      must name the action the machine actually commands, not the
+  //      provisional damping rule applied before the output was decided.
+  fault_tracker_.SetOutputActionForTick(output_action_);
+
+  // 11. Publish the state of this tick.
+  PublishState(scope);
+
+  fault_tracker_.EndTick();
+  out.new_faults = &fault_tracker_.NewObservations();
+  out.dropped_result_count = dropped_results_;
+  out.dropped_event_count = dropped_events_;
+  return out;
+}
+
+void ExecutionFsm::SubmitOutput(TickScope &scope, hardware::Backend &backend) {
+  auto &out = *scope.out;
+  const auto now_us = scope.now_us;
   out.output_valid = true;
 
   // 10. One write per tick, confirmed before any applied result is released.
@@ -268,22 +283,6 @@ TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
     }
   }
   CommitPendingResults(scope, write.accepted);
-
-  // 10b. The tick's output is final now: a failed write and its fallback have
-  //      already degraded the action to zero torque. Every observation of this
-  //      tick - including a write failure recorded after the safety check -
-  //      must name the action the machine actually commands, not the
-  //      provisional damping rule applied before the output was decided.
-  fault_tracker_.SetOutputActionForTick(output_action_);
-
-  // 11. Publish the state of this tick.
-  PublishState(scope);
-
-  fault_tracker_.EndTick();
-  out.new_faults = &fault_tracker_.NewObservations();
-  out.dropped_result_count = dropped_results_;
-  out.dropped_event_count = dropped_events_;
-  return out;
 }
 
 void ExecutionFsm::ProcessRequests(TickScope &scope, const TickInput &input) {
@@ -487,6 +486,11 @@ void ExecutionFsm::PublishState(TickScope &scope) {
                               scope.now_us, 0, "latched fault without details");
   } else {
     state.faults = scope.report->details;
+  }
+  if (scope.backend->ReceiveOnly()) {
+    for (std::size_t i = 0; i < state.faults.count; ++i) {
+      state.faults.details[i].output_action = output_action_;
+    }
   }
 }
 
@@ -719,10 +723,15 @@ void ExecutionFsm::HandleReset(
   recovery_window_start_us_ = 0;
   recovery_ready_ = false;
   stop_reason_ = protocol::StopReason::None;
-  SetState(protocol::ExecutionState::ZeroTorque, scope, EventCode::None);
+  // Reset of a passive fault restarts the full boot gate. Reconnection
+  // alone cannot request activation or grant motion.
+  const auto next = scope.backend->ReceiveOnly()
+                        ? protocol::ExecutionState::Boot
+                        : protocol::ExecutionState::ZeroTorque;
+  SetState(next, scope, EventCode::None);
   stop_applied_this_tick_ = true;
-  EmitEvent(scope, EventCode::ResetApplied, previous,
-            protocol::ExecutionState::ZeroTorque, protocol::RejectReason::None,
+  EmitEvent(scope, EventCode::ResetApplied, previous, next,
+            protocol::RejectReason::None,
             protocol::FaultReason::None, protocol::StopReason::None,
             request.request_id);
   QueueApplied(scope, request);

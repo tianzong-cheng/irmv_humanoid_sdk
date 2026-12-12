@@ -92,6 +92,13 @@ class Runtime:
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
 
+    def check_passive(self):
+        check(self.log_path.read_text() == "", "unexpected torque submission")
+        check(
+            Path(str(self.log_path) + ".commands").read_text() == "",
+            "unexpected motor command",
+        )
+
     def _read(self):
         for line in self.process.stdout:
             with self.lock:
@@ -381,6 +388,9 @@ def main() -> int:
                     runtime.stop()
                 runtime.reader.join(timeout=5)
 
+            if fault and script != "write-refused":
+                runtime.check_passive()
+
         # A missing first frame must outlast the launcher's old 20 s timeout.
         # Observe the same live outlet that feeds Studio across the transition.
         document = load_json(imu_config)
@@ -408,7 +418,12 @@ def main() -> int:
                         faults.append(stamp)
                     elif row["execution_state"] != 0 or faults:
                         raise AssertionError(f"unexpected state: {row}")
-                    if row["joint_valid"] != [True, False] or row["output_action"] != 0:
+                    if (
+                        row["joint_valid"] != [True, False]
+                        or row["output_action"] != 3
+                        or row["send_accepted"]
+                        or row["output_valid"]
+                    ):
                         raise AssertionError(f"unexpected partial pose: {row}")
                 check(
                     len(faults) == 3
@@ -422,6 +437,8 @@ def main() -> int:
             finally:
                 runtime.stop()
                 runtime.reader.join(timeout=5)
+
+            runtime.check_passive()
 
         # The real DDS handshake enters Tracking and a nonzero target reaches
         # the port. The closing stop sends a zero frame after it.
@@ -448,6 +465,11 @@ def main() -> int:
             "contract client failed\n" + client_result.stdout + client_result.stderr,
         )
         contract.stop()
+        check(
+            (workspace / "contract.jsonl.commands").read_text().splitlines()
+            == ["enable", "enable"],
+            "the healthy run must enable each motor exactly once",
+        )
         contract_log = workspace / "contract.jsonl"
         if check(contract_log.exists(), "contract run wrote no send log"):
             records = [

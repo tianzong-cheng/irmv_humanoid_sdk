@@ -46,7 +46,7 @@ class RealBackend final : public Backend {
 
   // Open under the exclusive lease for feedback only. No motor commands.
   void Initialize() override;
-  bool ReceiveOnly() const noexcept {
+  bool ReceiveOnly() const noexcept override {
     return phase_ == Phase::ReceiveOnly;
   }
 
