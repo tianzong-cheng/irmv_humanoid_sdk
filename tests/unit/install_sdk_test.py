@@ -209,6 +209,21 @@ class ConfigAssetTest(unittest.TestCase):
                 self.assertEqual(urdf, version / self.urdf)
                 self.assertEqual(urdf.read_bytes(), urdf_bytes)
 
+    def test_fixed_neck_description_stays_beside_its_meshes(self):
+        self.onnx.write_bytes(b"operator policy")
+        model_path = self.config / "model.json"
+        model = json.loads(model_path.read_bytes())
+        name = "irmv_v3_fixed_neck.urdf"
+        model["urdf_path"] = f"../../deps/irmv-humanoid-v3-description/{name}"
+        model_path.write_text(json.dumps(model), encoding="utf-8")
+        target = self.version / "share/irmv/robot_description" / name
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"fixed neck")
+        flows._migrate_config(self.args, self.source, self.version, None)
+        root = self.version / "etc/irmv"
+        installed = json.loads((root / "model.json").read_bytes())
+        self.assertEqual((root / installed["urdf_path"]).resolve(), target)
+
     def test_missing_policy_is_reported_during_preflight(self):
         with self.assertRaisesRegex(layout.LayoutError, re.escape(str(self.onnx))):
             layout.check_config_dir(self.config)

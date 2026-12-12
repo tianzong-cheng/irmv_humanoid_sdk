@@ -276,12 +276,16 @@ def copy_config_dir(config_dir: Path, version_dir: Path, source: Path) -> list[s
     if model_path.is_file():
         model = _read_config(model_path)
         urdf_ref = model.get("urdf_path")
-        bundled = source / "deps/irmv-humanoid-v3-description/urdf/irmv_v3.urdf"
-        if (
-            isinstance(urdf_ref, str)
-            and (model_path.parent / urdf_ref).resolve() == bundled.resolve()
-        ):
-            target = version_dir / "share/irmv/robot_description/urdf/irmv_v3.urdf"
+        bundled = source / "deps/irmv-humanoid-v3-description"
+        for relative in ("urdf/irmv_v3.urdf", "irmv_v3.urdf", "irmv_v3_fixed_neck.urdf"):
+            if not isinstance(urdf_ref, str) or (
+                model_path.parent / urdf_ref
+            ).resolve() != (bundled / relative).resolve():
+                continue
+            target = version_dir / "share/irmv/robot_description" / relative
+            # The lower-body example also ships with the older ROS layout.
+            if relative == "urdf/irmv_v3.urdf" and not target.is_file():
+                target = target.parent.parent / target.name
             if not target.is_file():
                 raise LayoutError(
                     f"{model_path}: CMake did not install the robot description at "
@@ -289,6 +293,7 @@ def copy_config_dir(config_dir: Path, version_dir: Path, source: Path) -> list[s
                 )
             model["urdf_path"] = os.path.relpath(target, config_root)
             rewrites["model.json"] = model
+            break
 
     names = ("run.json", "instance.json", "model.json", "simulation.json")
     for name in names:

@@ -240,10 +240,8 @@ if(IRMV_INSTALL_PACKAGING)
   )
 endif()
 
-# The robot description is a pinned submodule, never a copy in this tree. Its
-# URDF keeps the ROS package layout (`urdf/irmv_v3.urdf` beside `meshes/`), so
-# a `package://<package>/meshes/...` reference resolves against the installed
-# package root. Only the meshes this URDF actually references are installed.
+# Keep each bundled URDF relative to its meshes. Older descriptions use
+# package:// references under urdf/, newer ones use meshes/ from the root.
 #
 # A Fake-only build does not need the description, so an uninitialized
 # submodule warns instead of failing; the install then simply omits it.
@@ -253,10 +251,18 @@ set(
   CACHE PATH "Checkout of the pinned robot-description submodule"
 )
 if(IRMV_INSTALL_ROBOT_DESCRIPTION)
-  set(_irmv_description_urdf
-      "${IRMV_ROBOT_DESCRIPTION_SOURCE_DIR}/urdf/irmv_v3.urdf")
-  if(EXISTS "${_irmv_description_urdf}")
-    file(READ "${_irmv_description_urdf}" _irmv_description_text)
+  set(_irmv_description_text "")
+  foreach(_relative IN ITEMS urdf/irmv_v3.urdf irmv_v3.urdf irmv_v3_fixed_neck.urdf)
+    set(_urdf "${IRMV_ROBOT_DESCRIPTION_SOURCE_DIR}/${_relative}")
+    if(EXISTS "${_urdf}")
+      file(READ "${_urdf}" _text)
+      string(APPEND _irmv_description_text "\n${_text}")
+      get_filename_component(_dir "${_relative}" DIRECTORY)
+      install(FILES "${_urdf}"
+              DESTINATION "${CMAKE_INSTALL_DATADIR}/irmv/robot_description/${_dir}")
+    endif()
+  endforeach()
+  if(_irmv_description_text)
     string(REGEX MATCHALL "filename=\"[^\"]+\"" _irmv_description_refs
            "${_irmv_description_text}")
     list(REMOVE_DUPLICATES _irmv_description_refs)
@@ -288,10 +294,6 @@ if(IRMV_INSTALL_ROBOT_DESCRIPTION)
           "${CMAKE_INSTALL_DATADIR}/irmv/robot_description/${_irmv_description_dir}"
       )
     endforeach()
-    install(
-      FILES "${_irmv_description_urdf}"
-      DESTINATION "${CMAKE_INSTALL_DATADIR}/irmv/robot_description/urdf"
-    )
   else()
     message(
       WARNING
