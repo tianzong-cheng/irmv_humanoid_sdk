@@ -1,0 +1,572 @@
+{
+  "schema_version": 1,
+  "model_id": "irmv-v3-fixed-neck",
+  "revision": "v3-sdk-2026-12-10-fixed-neck",
+  "urdf_path": "../../../deps/irmv-humanoid-v3-description/irmv_v3_fixed_neck.urdf",
+  "imu_link": "pelvis",
+  "imu": {
+    "baudrate": 921600
+  },
+  "units": {
+    "position": "rad",
+    "velocity": "rad_s",
+    "torque": "Nm"
+  },
+  "joints": [
+    {
+      "name": "waist_yaw_joint",
+      "position_min": -0.4188790204788,
+      "position_max": 0.4188790204788,
+      "velocity_limit": 15.707963267949,
+      "torque_limit": 50,
+      "actuator": "waist_yaw_motor"
+    },
+    {
+      "name": "left_shoulder_pitch_joint",
+      "position_min": -3.470412684666,
+      "position_max": 3.470412684666,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25,
+      "actuator": "left_shoulder_pitch_motor"
+    },
+    {
+      "name": "left_shoulder_roll_joint",
+      "position_min": -0.7993607974128998,
+      "position_max": 2.9286624848459,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25,
+      "actuator": "left_shoulder_roll_motor"
+    },
+    {
+      "name": "left_shoulder_yaw_joint",
+      "position_min": -3.470412684666,
+      "position_max": 3.470412684666,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25,
+      "actuator": "left_shoulder_yaw_motor"
+    },
+    {
+      "name": "left_elbow_joint",
+      "position_min": -0.7330382858380997,
+      "position_max": 2.8274333882311,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25,
+      "actuator": "left_elbow_motor"
+    },
+    {
+      "name": "left_wrist_roll_joint",
+      "position_min": -2.8420941539472,
+      "position_max": 2.8420941539472,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25,
+      "actuator": "left_wrist_roll_motor"
+    },
+    {
+      "name": "left_wrist_pitch_joint",
+      "position_min": -1.376017582272,
+      "position_max": 1.376017582272,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25,
+      "actuator": "left_wrist_pitch_motor"
+    },
+    {
+      "name": "right_shoulder_pitch_joint",
+      "position_min": -3.470412684666,
+      "position_max": 3.470412684666,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25,
+      "actuator": "right_shoulder_pitch_motor"
+    },
+    {
+      "name": "right_shoulder_roll_joint",
+      "position_min": -2.9286624848459,
+      "position_max": 0.7993607974128998,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25,
+      "actuator": "right_shoulder_roll_motor"
+    },
+    {
+      "name": "right_shoulder_yaw_joint",
+      "position_min": -3.470412684666,
+      "position_max": 3.470412684666,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25,
+      "actuator": "right_shoulder_yaw_motor"
+    },
+    {
+      "name": "right_elbow_joint",
+      "position_min": -0.7330382858380997,
+      "position_max": 2.8274333882311,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25,
+      "actuator": "right_elbow_motor"
+    },
+    {
+      "name": "right_wrist_roll_joint",
+      "position_min": -2.8420941539472,
+      "position_max": 2.8420941539472,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25,
+      "actuator": "right_wrist_roll_motor"
+    },
+    {
+      "name": "right_wrist_pitch_joint",
+      "position_min": -1.376017582272,
+      "position_max": 1.376017582272,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25,
+      "actuator": "right_wrist_pitch_motor"
+    },
+    {
+      "name": "left_hip_pitch_joint",
+      "actuator": "left_hip_pitch_motor",
+      "position_min": -3.768,
+      "position_max": 3.768,
+      "velocity_limit": 15.707963267949,
+      "torque_limit": 50
+    },
+    {
+      "name": "left_hip_roll_joint",
+      "actuator": "left_hip_roll_motor",
+      "position_min": -1.4140000000000004,
+      "position_max": 3.5540000000000003,
+      "velocity_limit": 15.707963267949,
+      "torque_limit": 50
+    },
+    {
+      "name": "left_hip_yaw_joint",
+      "actuator": "left_hip_yaw_motor",
+      "position_min": -1.38,
+      "position_max": 1.38,
+      "velocity_limit": 15.707963267949,
+      "torque_limit": 50
+    },
+    {
+      "name": "left_knee_joint",
+      "actuator": "left_knee_motor",
+      "position_min": -1.4140000000000004,
+      "position_max": 3.5540000000000003,
+      "velocity_limit": 15.707963267949,
+      "torque_limit": 50
+    },
+    {
+      "name": "left_ankle_pitch_joint",
+      "position_min": -0.9239999999999999,
+      "position_max": 0.9239999999999999,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25
+    },
+    {
+      "name": "left_ankle_roll_joint",
+      "position_min": -0.264,
+      "position_max": 0.264,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25
+    },
+    {
+      "name": "right_hip_pitch_joint",
+      "actuator": "right_hip_pitch_motor",
+      "position_min": -3.768,
+      "position_max": 3.768,
+      "velocity_limit": 15.707963267949,
+      "torque_limit": 50
+    },
+    {
+      "name": "right_hip_roll_joint",
+      "actuator": "right_hip_roll_motor",
+      "position_min": -3.5540000000000003,
+      "position_max": 1.4140000000000004,
+      "velocity_limit": 15.707963267949,
+      "torque_limit": 50
+    },
+    {
+      "name": "right_hip_yaw_joint",
+      "actuator": "right_hip_yaw_motor",
+      "position_min": -1.38,
+      "position_max": 1.38,
+      "velocity_limit": 15.707963267949,
+      "torque_limit": 50
+    },
+    {
+      "name": "right_knee_joint",
+      "actuator": "right_knee_motor",
+      "position_min": -1.4140000000000004,
+      "position_max": 3.5540000000000003,
+      "velocity_limit": 15.707963267949,
+      "torque_limit": 50
+    },
+    {
+      "name": "right_ankle_pitch_joint",
+      "position_min": -0.9239999999999999,
+      "position_max": 0.9239999999999999,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25
+    },
+    {
+      "name": "right_ankle_roll_joint",
+      "position_min": -0.264,
+      "position_max": 0.264,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25
+    }
+  ],
+  "buses": [
+    {
+      "name": "can0",
+      "device_type": 41,
+      "arbitration_bps": 1000000,
+      "data_bps": 5000000,
+      "iso_mode": true,
+      "resistance_enabled": false
+    },
+    {
+      "name": "can1",
+      "device_type": 41,
+      "arbitration_bps": 1000000,
+      "data_bps": 5000000,
+      "iso_mode": true,
+      "resistance_enabled": false
+    }
+  ],
+  "actuators": {
+    "left_hip_pitch_motor": {
+      "bus": "can0",
+      "motor_id": 1,
+      "direction": 1,
+      "reduction_ratio": 1,
+      "torque_constant": 2.2
+    },
+    "left_hip_roll_motor": {
+      "bus": "can0",
+      "motor_id": 2,
+      "direction": 1,
+      "reduction_ratio": 1,
+      "torque_constant": 2.2
+    },
+    "left_hip_yaw_motor": {
+      "bus": "can0",
+      "motor_id": 3,
+      "direction": -1,
+      "reduction_ratio": 1,
+      "torque_constant": 2.2
+    },
+    "left_knee_motor": {
+      "bus": "can0",
+      "motor_id": 4,
+      "direction": 1,
+      "reduction_ratio": 1,
+      "torque_constant": 2.2
+    },
+    "left_ankle_upper_motor": {
+      "bus": "can0",
+      "motor_id": 5,
+      "direction": -1,
+      "reduction_ratio": 1,
+      "torque_constant": 0.45,
+      "position_min": -2.5,
+      "position_max": 2.5,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25
+    },
+    "left_ankle_lower_motor": {
+      "bus": "can0",
+      "motor_id": 6,
+      "direction": -1,
+      "reduction_ratio": 1,
+      "torque_constant": 0.45,
+      "position_min": -2.5,
+      "position_max": 2.5,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25
+    },
+    "right_hip_pitch_motor": {
+      "bus": "can1",
+      "motor_id": 7,
+      "direction": -1,
+      "reduction_ratio": 1,
+      "torque_constant": 2.2
+    },
+    "right_hip_roll_motor": {
+      "bus": "can1",
+      "motor_id": 8,
+      "direction": 1,
+      "reduction_ratio": 1,
+      "torque_constant": 2.2
+    },
+    "right_hip_yaw_motor": {
+      "bus": "can1",
+      "motor_id": 9,
+      "direction": -1,
+      "reduction_ratio": 1,
+      "torque_constant": 2.2
+    },
+    "right_knee_motor": {
+      "bus": "can1",
+      "motor_id": 10,
+      "direction": -1,
+      "reduction_ratio": 1,
+      "torque_constant": 2.2
+    },
+    "right_ankle_upper_motor": {
+      "bus": "can1",
+      "motor_id": 11,
+      "direction": -1,
+      "reduction_ratio": 1,
+      "torque_constant": 0.45,
+      "position_min": -2.5,
+      "position_max": 2.5,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25
+    },
+    "right_ankle_lower_motor": {
+      "bus": "can1",
+      "motor_id": 12,
+      "direction": -1,
+      "reduction_ratio": 1,
+      "torque_constant": 0.45,
+      "position_min": -2.5,
+      "position_max": 2.5,
+      "velocity_limit": 20.943951023932,
+      "torque_limit": 25
+    },
+    "waist_yaw_motor": {
+      "bus": null,
+      "motor_id": null,
+      "direction": null,
+      "reduction_ratio": 1,
+      "torque_constant": 2.2
+    },
+    "left_shoulder_pitch_motor": {
+      "bus": null,
+      "motor_id": null,
+      "direction": null,
+      "reduction_ratio": 1,
+      "torque_constant": 0.45
+    },
+    "left_shoulder_roll_motor": {
+      "bus": null,
+      "motor_id": null,
+      "direction": null,
+      "reduction_ratio": 1,
+      "torque_constant": 0.45
+    },
+    "left_shoulder_yaw_motor": {
+      "bus": null,
+      "motor_id": null,
+      "direction": null,
+      "reduction_ratio": 1,
+      "torque_constant": 0.45
+    },
+    "left_elbow_motor": {
+      "bus": null,
+      "motor_id": null,
+      "direction": null,
+      "reduction_ratio": 1,
+      "torque_constant": 0.45
+    },
+    "left_wrist_roll_motor": {
+      "bus": null,
+      "motor_id": null,
+      "direction": null,
+      "reduction_ratio": 1,
+      "torque_constant": 0.45
+    },
+    "left_wrist_pitch_motor": {
+      "bus": null,
+      "motor_id": null,
+      "direction": null,
+      "reduction_ratio": 1,
+      "torque_constant": 0.45
+    },
+    "right_shoulder_pitch_motor": {
+      "bus": null,
+      "motor_id": null,
+      "direction": null,
+      "reduction_ratio": 1,
+      "torque_constant": 0.45
+    },
+    "right_shoulder_roll_motor": {
+      "bus": null,
+      "motor_id": null,
+      "direction": null,
+      "reduction_ratio": 1,
+      "torque_constant": 0.45
+    },
+    "right_shoulder_yaw_motor": {
+      "bus": null,
+      "motor_id": null,
+      "direction": null,
+      "reduction_ratio": 1,
+      "torque_constant": 0.45
+    },
+    "right_elbow_motor": {
+      "bus": null,
+      "motor_id": null,
+      "direction": null,
+      "reduction_ratio": 1,
+      "torque_constant": 0.45
+    },
+    "right_wrist_roll_motor": {
+      "bus": null,
+      "motor_id": null,
+      "direction": null,
+      "reduction_ratio": 1,
+      "torque_constant": 0.45
+    },
+    "right_wrist_pitch_motor": {
+      "bus": null,
+      "motor_id": null,
+      "direction": null,
+      "reduction_ratio": 1,
+      "torque_constant": 0.45
+    }
+  },
+  "parallel_bindings": [
+    {
+      "name": "left_ankle",
+      "actuators": [
+        "left_ankle_upper_motor",
+        "left_ankle_lower_motor"
+      ],
+      "logical_joints": [
+        "left_ankle_pitch_joint",
+        "left_ankle_roll_joint"
+      ],
+      "mechanism": "two_rod_ankle",
+      "geometry": {
+        "rods": [
+          {
+            "pivot": [
+              -0.022,
+              0,
+              0.185
+            ],
+            "crank_cos": [
+              0,
+              -0.018,
+              0
+            ],
+            "crank_sin": [
+              0,
+              0,
+              0.018
+            ],
+            "foot_attachment": [
+              -0.022,
+              -0.018,
+              0
+            ],
+            "length": 0.185,
+            "branch": 1
+          },
+          {
+            "pivot": [
+              -0.022,
+              0,
+              0.15
+            ],
+            "crank_cos": [
+              0,
+              0.018,
+              0
+            ],
+            "crank_sin": [
+              0,
+              0,
+              -0.018
+            ],
+            "foot_attachment": [
+              -0.022,
+              0.018,
+              0
+            ],
+            "length": 0.15,
+            "branch": -1
+          }
+        ],
+        "roll_origin": [
+          -0.022,
+          0,
+          -0.012
+        ],
+        "seed": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "name": "right_ankle",
+      "actuators": [
+        "right_ankle_upper_motor",
+        "right_ankle_lower_motor"
+      ],
+      "logical_joints": [
+        "right_ankle_pitch_joint",
+        "right_ankle_roll_joint"
+      ],
+      "mechanism": "two_rod_ankle",
+      "geometry": {
+        "rods": [
+          {
+            "pivot": [
+              -0.022,
+              0,
+              0.15
+            ],
+            "crank_cos": [
+              0,
+              0.018,
+              0
+            ],
+            "crank_sin": [
+              0,
+              0,
+              -0.018
+            ],
+            "foot_attachment": [
+              -0.022,
+              0.018,
+              0
+            ],
+            "length": 0.15,
+            "branch": -1
+          },
+          {
+            "pivot": [
+              -0.022,
+              0,
+              0.185
+            ],
+            "crank_cos": [
+              0,
+              -0.018,
+              0
+            ],
+            "crank_sin": [
+              0,
+              0,
+              0.018
+            ],
+            "foot_attachment": [
+              -0.022,
+              -0.018,
+              0
+            ],
+            "length": 0.185,
+            "branch": 1
+          }
+        ],
+        "roll_origin": [
+          -0.022,
+          0,
+          -0.012
+        ],
+        "seed": [
+          0,
+          0
+        ]
+      }
+    }
+  ]
+}
