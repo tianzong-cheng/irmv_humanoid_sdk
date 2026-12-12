@@ -449,9 +449,8 @@ bool RobotClient::Begin(protocol::Operation operation, protocol::TimeUs now_us,
     return false;
   }
 
-  // Both authorization operations carry the full producer identity and a first
-  // frame: Tracking starts a locally generated context, EnterExternal names the
-  // selected raw source whose candidate proves the handover point.
+  // Tracking carries the locally generated first frame. EnterExternal names
+  // the selected raw source and carries the application's selection hint.
   if (operation == protocol::Operation::Tracking ||
       operation == protocol::Operation::EnterExternal) {
     if (producer_id == protocol::kNoId || first_command == nullptr) {
@@ -467,9 +466,7 @@ bool RobotClient::Begin(protocol::Operation operation, protocol::TimeUs now_us,
     if (operation == protocol::Operation::EnterExternal &&
         (first_command->source_state_seq == 0 ||
          first_command->command_seq == 0)) {
-      // The external proof is a raw sample: its source state and source
-      // sequence are the lineage the runtime will check, so a candidate that
-      // carries neither cannot authorize anything.
+      // Reject an incomplete hint before sending a selection request.
       return false;
     }
   }
@@ -497,9 +494,8 @@ bool RobotClient::Begin(protocol::Operation operation, protocol::TimeUs now_us,
   request.fault_id = fault_id;
   if (operation == protocol::Operation::Tracking ||
       operation == protocol::Operation::EnterExternal) {
-    // Both authorization requests propose the next epoch and carry the first
-    // frame of the new behaviour stage; their routing identity is the same
-    // completion a continuous target gets.
+    // Both requests propose the next epoch and carry the nested wire field,
+    // even when the runtime will take its target from the independent feed.
     const protocol::Sequence proposed = next_epoch();
     if (proposed <= epoch_watermark_) {
       return false;

@@ -50,10 +50,16 @@ class ExecutionFsm {
   ExecutionFsm &operator=(const ExecutionFsm &) = delete;
 
   // Runs one control tick. `feedback` must be the snapshot read for this tick;
-  // the backend is used for Write only.
+  // the backend is used for Write only. `external_now_us` is the host clock the
+  // caller used to stamp and judge the raw external samples (catalog storage,
+  // freshness and discovery); zero means the tick clock, which is the host
+  // clock for a Real runtime. A Sim runtime's tick clock is its logical clock,
+  // so it passes the host clock separately while every gate deadline stays
+  // logical.
   TickResult Tick(protocol::TimeUs now_us,
                   const protocol::FeedbackSnapshot &feedback,
-                  const TickInput &input, hardware::Backend &backend);
+                  const TickInput &input, hardware::Backend &backend,
+                  protocol::TimeUs external_now_us = 0);
 
   protocol::ExecutionState execution_state() const { return state_; }
 
@@ -97,12 +103,13 @@ class ExecutionFsm {
 
   // ---- independent external target feed ----------------------------------
   //
-  // The ordinary runtime caches the decoded raw samples of every observed
-  // producer here, keyed by full identity, and EnterExternal samples the exact
-  // producer the current supervisor names. The Sim runtime has no direct raw
-  // listener: it verifies the candidate carried by the request instead. The
-  // control tick never performs DDS work and never reads a clock, so the caller
-  // offers the transport's decoded samples with their trusted receive stamps.
+  // Every runtime, Sim included, caches the decoded raw samples of each
+  // observed producer here, keyed by full identity, and EnterExternal samples
+  // the exact producer the current supervisor names. The request's nested
+  // candidate is context only and never trusted. The control tick never
+  // performs DDS work and never reads a clock: the caller offers the
+  // transport's decoded samples with their trusted host receive stamps, and
+  // passes the host clock used for catalog freshness into Tick.
   protocol::ExternalOfferResult OfferExternalTarget(
       const protocol::ExternalTarget &target, protocol::TimeUs received_us);
 
@@ -119,8 +126,8 @@ class ExecutionFsm {
   bool external_active() const { return external_active_; }
 
   // Sequence of the first external frame the runtime adopted for this context,
-  // zero while no external context is active. Task 4 uses it to prove the Sim
-  // phase bridge adopted a fresh frame rather than replaying an older one.
+  // zero while no external context is active. It is always the sequence of the
+  // raw catalog sample, never the request's nested hint.
   protocol::Sequence external_first_command_seq() const {
     return external_first_command_seq_;
   }
@@ -189,6 +196,9 @@ class ExecutionFsm {
   // src/runtime/states/*.cpp.
   struct TickScope {
     protocol::TimeUs now_us{0};
+    // Host clock for the raw external catalog (storage, freshness, discovery).
+    // Equal to now_us for a Real runtime; a Sim runtime's now_us is logical.
+    protocol::TimeUs external_now_us{0};
     const protocol::FeedbackSnapshot *feedback{nullptr};
     const SafetyReport *report{nullptr};
     const TickInput *unprocessed_heartbeats{nullptr};
@@ -241,14 +251,23 @@ class ExecutionFsm {
   void ProcessCommands(TickScope &scope, const TickInput &input);
 
   // Feeds the pinned producer's newest raw frame through the ordinary command
-  // gate while a direct (non-Sim) external context is active. Duplicates and
-  // out-of-order frames never refresh a deadline.
+  // gate while an external context is active, for Real and Sim alike.
+  // Duplicates and out-of-order frames never refresh a deadline.
   void ProcessExternalContinuation(TickScope &scope);
 
-  // True when this runtime consumes the external feed directly rather than the
-  // staged request/command lane. The Sim runtime is the only exception: its
-  // samples reach the runtime through the protected execution lane.
-  bool ExternalFromCatalog() const { return !config_.simulation.has_value(); }
+  // True when the tick clock is a simulation's logical clock rather than the
+  // host clock. It affects only the gate receive stamp: the catalog is always
+  // judged on the host clock supplied to Tick.
+  bool ExternalClockIsLogical() const { return config_.simulation.has_value(); }
+
+  // The receive stamp the command gate judges. A Real runtime preserves the
+  // frame's actual host receive time; a Sim runtime maps the adoption of a new
+  // raw frame onto the current logical tick so the command watchdog and the
+  // source-state check stay on the logical clock.
+  protocol::TimeUs ExternalGateRxUs(const protocol::ExternalSourceView &view,
+                                    protocol::TimeUs now_us) const {
+    return ExternalClockIsLogical() ? now_us : view.received_us;
+  }
 
   // Maps one raw external target into the ordinary command envelope of the
   // current session and epoch. Returns false for a wrong instance/layout/count
@@ -307,9 +326,9 @@ class ExecutionFsm {
                       const Received<protocol::ExecutionRequest> &packet);
 
   // The external authorization: every entry guard runs before the existing
-  // Tracking context, producer and epoch change. The ordinary runtime samples
-  // the newest fresh raw frame of the named producer; the Sim runtime verifies
-  // the request's nested candidate instead.
+  // Tracking context, producer and epoch change. Every runtime samples the
+  // newest host-fresh raw frame of the named producer; the request's nested
+  // candidate is ignored.
   void HandleEnterExternal(TickScope &scope,
                            const Received<protocol::ExecutionRequest> &packet);
 
@@ -556,9 +575,9 @@ class ExecutionFsm {
   protocol::Sequence epoch_{0};
   protocol::Sequence last_applied_command_seq_{0};
 
-  // The raw feed cache of the ordinary runtime. Its freshness window is the
-  // command timeout: a target and its source stamp older than that are not a
-  // live continuation. The Sim runtime never offers a sample here.
+  // The raw feed cache of every runtime, Sim included. Its freshness window is
+  // the command timeout on the host clock: a target and its source stamp older
+  // than that are not a live continuation.
   protocol::ExternalSourceCatalog external_catalog_;
 
   // One adopted-sequence watermark per cached source identity. It is not

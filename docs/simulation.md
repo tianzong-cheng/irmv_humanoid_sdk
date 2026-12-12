@@ -118,9 +118,15 @@ rendering/inference/physics must not manufacture another application cycle or
 age logical commands while the lockstep phase is waiting. Frozen termination
 can accept a fresh zero write without advancing physics/logical time.
 
+The external DDS producer is not a lockstep participant. As in ordinary
+runtime mode, the application selects a producer on operator request and the
+runtime reads that producer's latest target directly. The next runtime tick
+checks the target without waiting for a new frame. Reusing the current target
+does not renew its watchdog; a missing producer cannot block physics.
+
 The base is held by a solver weld, not mathematical fixation. Release requires
-actual application Locomotion intent, the matching first command accepted by
-runtime, and application consumption of Applied plus Tracking. The next worker
+operator-authorized Locomotion or External, a matching command accepted by
+runtime, and confirmation of the live Tracking context. The next worker
 interval disables the weld once; q/dq/base state remain continuous. Feet/plane
 placement and finite feedback are experiment admission requirements, not added
 runtime safety rules or evidence of balance.

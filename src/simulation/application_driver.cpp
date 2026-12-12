@@ -2,9 +2,11 @@
 namespace irmv::simulation {
 namespace {
 
-bool HasFirstCommand(protocol::Operation operation) {
-  return operation == protocol::Operation::Tracking ||
-         operation == protocol::Operation::EnterExternal;
+bool NeedsFirstCommandProof(protocol::Operation operation) {
+  // EnterExternal carries a wire-required selection hint only. The runtime
+  // adopts its own raw target, so only local RequestTracking has an application
+  // first-command proof to declare.
+  return operation == protocol::Operation::Tracking;
 }
 
 }  // namespace
@@ -144,7 +146,7 @@ bool ApplicationDriver::PrepareLifecycle(bool locomotion,
           request.supervisor_id != result.supervisor_id)
         continue;
       if (locomotion && request.request_id != armed_request_ &&
-          HasFirstCommand(request.operation) &&
+          request.operation == protocol::Operation::Tracking &&
           request.first_command.command_seq == first_seq &&
           result.status == protocol::ResultStatus::Applied &&
           result.epoch == request.proposed_epoch &&
@@ -198,7 +200,7 @@ bool ApplicationDriver::CompletePhase(const PhaseManifest& p) noexcept {
   }
   for (std::uint32_t i = 0; i < count_; ++i) {
     if (auto request = std::get_if<protocol::ExecutionRequest>(&samples_[i]);
-        request && HasFirstCommand(request->operation)) {
+        request && NeedsFirstCommandProof(request->operation)) {
       FirstCommandProof proof;
       proof.request = outputs_.messages[i];
       if (!Identify(request->first_command, &proof.command)) return false;

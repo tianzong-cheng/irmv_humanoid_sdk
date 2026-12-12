@@ -1916,8 +1916,7 @@ endif()
 if(IRMV_BUILD_APPLICATION AND TARGET external_producer)
   # The Sim external acceptance: the real application and runtime in the
   # lockstep coordinator, plus the real reference producer on the same private
-  # domain. It is the only entry that proves the producer's raw frames enter
-  # execution only through the application's own control-phase inventory.
+  # domain. It proves direct raw DDS ingestion without application staging.
   add_test(NAME simulation_external_test COMMAND "${Python3_EXECUTABLE}"
     "${PROJECT_SOURCE_DIR}/tests/integration/simulation_external_test.py"
     "$<TARGET_FILE:application>" "$<TARGET_FILE:robot_runtime>"

@@ -3644,29 +3644,31 @@ int CheckExternalSecondProducerAfterFirstExits() {
   return 0;
 }
 
-int CheckExternalSimCandidateUsesTheStagedFrame() {
+int CheckExternalSimUsesTheRawFeed() {
   RuntimeConfig config = RuntimeFixture::LoadFixtureConfig();
-  // The effective source is a runtime configuration fact: the Sim runtime has
-  // no direct raw listener and adopts the candidate carried by the request.
+  // A Sim runtime must consume the same raw input as an ordinary runtime.
   config.simulation = irmv::configuration::SimulationConfig{};
   RuntimeFixture f(config);
   CHECK(ReachLocalTracking(f) == 0);
+  CHECK(f.OfferExternalTarget(f.MakeExternalTarget(
+            FixtureSecondProducerId(), 100)) == ExternalOfferResult::Accepted);
 
   const ExecutionRequest candidate =
       f.MakeRequest(Operation::EnterExternal, irmv::test::kAutoSequence,
                     FixtureSecondProducerId());
   CHECK(f.Send(candidate).applied());
   CHECK(f.fsm().external_active());
-  CHECK(f.fsm().external_first_command_seq() ==
-        candidate.first_command.command_seq);
-  CHECK(f.fsm().current_target().command_seq ==
-        candidate.first_command.command_seq);
+  CHECK(f.fsm().external_first_command_seq() == 100);
+  CHECK(f.fsm().current_target().command_seq == 100);
 
-  // The staged continuation arrives on the ordinary command lane and advances
-  // the accepted target with the same owner and epoch.
-  const Sequence before = f.fsm().current_target().command_seq;
+  // Physics ticks don't wait for a producer, and a cached frame doesn't
+  // masquerade as a new command. Only a newer raw DDS target advances it.
   f.Step();
-  CHECK(f.fsm().current_target().command_seq > before);
+  CHECK(f.fsm().current_target().command_seq == 100);
+  CHECK(f.OfferExternalTarget(f.MakeExternalTarget(
+            FixtureSecondProducerId(), 101)) == ExternalOfferResult::Replaced);
+  f.Step();
+  CHECK(f.fsm().current_target().command_seq == 101);
   CHECK(f.state().producer_id == FixtureSecondProducerId());
   return 0;
 }
@@ -3739,48 +3741,81 @@ int CheckExternalContinuationStaleSourceBeforeShape() {
   return 0;
 }
 
-int SimStampCandidateRejected(RuntimeFixture &f, TimeUs stamp,
-                              RejectReason expected) {
-  const ExecutionRequest candidate =
-      f.MakeRequest(Operation::EnterExternal, irmv::test::kAutoSequence,
-                    FixtureSecondProducerId());
-  ExecutionRequest stamped = candidate;
-  stamped.first_command.stamp_us = stamp;
-  const FixtureResult result = f.Send(stamped);
-  CHECK(result.rejected());
-  CHECK(result.reason == expected);
-  CHECK(!f.fsm().external_active());
-  CHECK(f.state().execution_state == kTracking);
-  return 0;
-}
-
-// The Sim candidate's logical stamp is proof that the phase staged a live
-// frame. Zero, a future logical time and a frame older than the command timeout
-// are all refused; the exact current logical time is admissible.
-int CheckExternalSimCandidateStampWindow() {
+// The Sim request's nested candidate is context only. A zero, future or stale
+// hint neither admits nor blocks an entry the raw feed supports, and the
+// adopted sequence is the raw sample's.
+int CheckExternalSimIgnoresNestedCandidateHint() {
   RuntimeConfig config = RuntimeFixture::LoadFixtureConfig();
   config.simulation = irmv::configuration::SimulationConfig{};
   RuntimeFixture f(config);
   CHECK(ReachLocalTracking(f) == 0);
-  CHECK(SimStampCandidateRejected(f, 0, RejectReason::StaleSource) == 0);
-  CHECK(SimStampCandidateRejected(f, f.now_us() + 1,
-                                  RejectReason::StaleSource) == 0);
-  CHECK(SimStampCandidateRejected(
-            f, f.now_us() - f.config.timeouts.command_us - f.ControlPeriodUs(),
-            RejectReason::StaleSource) == 0);
-  const ExecutionRequest live =
-      f.MakeRequest(Operation::EnterExternal, irmv::test::kAutoSequence,
-                    FixtureSecondProducerId());
-  CHECK(f.Send(live).applied());
-  CHECK(f.fsm().external_active());
+
+  const std::array<TimeUs, 3> hints = {
+      0, f.now_us() + 1,
+      f.now_us() - f.config.timeouts.command_us - f.ControlPeriodUs()};
+  for (std::size_t index = 0; index < hints.size(); ++index) {
+    const Id producer =
+        irmv::test::MakeId(static_cast<std::uint8_t>(0x66 + index));
+    const Sequence sequence = 10 + static_cast<Sequence>(index);
+    CHECK(f.OfferExternalTarget(f.MakeExternalTarget(producer, sequence)) ==
+          ExternalOfferResult::Accepted);
+    ExecutionRequest candidate = f.MakeRequest(
+        Operation::EnterExternal, irmv::test::kAutoSequence, producer);
+    candidate.first_command.stamp_us = hints[index];
+    const FixtureResult entered = f.Send(candidate);
+    CHECK(entered.applied());
+    CHECK(f.fsm().external_active());
+    CHECK(f.fsm().external_first_command_seq() == sequence);
+    CHECK(f.fsm().current_target().command_seq == sequence);
+    CHECK(f.StopRequest(Operation::Damping).applied());
+    CHECK(f.StartTracking().applied());
+  }
   return 0;
 }
 
-// A Stop frees no watermark slot for an identity that is still inside its
-// freshness window. The bounded table must therefore reserve a slot before
-// entering and refuse a new source when every slot is viable, instead of
-// authorizing it without a watermark and letting a cached sequence replay.
-int CheckExternalWatermarkCapacityFailsClosed() {
+// A Sim entry is only as live as the raw feed: a publisher stamp outside the
+// freshness window, or in the future, never reaches the catalog, so no request
+// can authorize it even when its nested candidate looks current. A fresh raw
+// sample is sufficient on its own.
+int CheckExternalSimRequiresFreshRawFrame() {
+  RuntimeConfig config = RuntimeFixture::LoadFixtureConfig();
+  config.simulation = irmv::configuration::SimulationConfig{};
+  RuntimeFixture f(config);
+  CHECK(ReachLocalTracking(f) == 0);
+
+  const TimeUs too_old =
+      f.now_us() - f.config.timeouts.command_us - f.ControlPeriodUs();
+  ExternalTarget stale = f.MakeExternalTarget(
+      FixtureSecondProducerId(), 20, irmv::test::kAutoSequence, too_old);
+  CHECK(f.OfferExternalTarget(stale) == ExternalOfferResult::NotFresh);
+  const FixtureResult refused = f.StartExternal();
+  CHECK(refused.rejected());
+  CHECK(refused.reason == RejectReason::StaleSource);
+  CHECK(!f.fsm().external_active());
+  CHECK(f.state().execution_state == kTracking);
+
+  ExternalTarget future = f.MakeExternalTarget(
+      FixtureSecondProducerId(), 21, irmv::test::kAutoSequence, f.now_us() + 1);
+  CHECK(f.OfferExternalTarget(future) == ExternalOfferResult::NotFresh);
+  const FixtureResult future_refused = f.StartExternal();
+  CHECK(future_refused.rejected());
+  CHECK(future_refused.reason == RejectReason::StaleSource);
+  CHECK(!f.fsm().external_active());
+
+  CHECK(f.OfferExternalTarget(f.MakeExternalTarget(
+            FixtureSecondProducerId(), 22)) == ExternalOfferResult::Accepted);
+  const FixtureResult entered = f.StartExternal();
+  CHECK(entered.applied());
+  CHECK(f.fsm().external_first_command_seq() == 22);
+  return 0;
+}
+
+// Direct admission gives the catalog and the adopted-watermark table the same
+// bound: every runtime, Sim included, admits a source only from the catalog.
+// Eight live identities fill both; a ninth fresh sample is refused rather than
+// evicting one, and an identity that was never stored cannot be authorized. A
+// stored identity still continues past the discovery fence.
+int CheckExternalCatalogCapacityFailsClosed() {
   RuntimeConfig config = RuntimeFixture::LoadFixtureConfig();
   config.simulation = irmv::configuration::SimulationConfig{};
   RuntimeFixture f(config);
@@ -3789,16 +3824,27 @@ int CheckExternalWatermarkCapacityFailsClosed() {
        ++index) {
     const Id producer =
         irmv::test::MakeId(static_cast<std::uint8_t>(0x70 + index));
+    CHECK(f.OfferExternalTarget(f.MakeExternalTarget(producer, 1)) ==
+          ExternalOfferResult::Accepted);
     CHECK(f.StartExternal(producer).applied());
     CHECK(f.StopRequest(Operation::Damping).applied());
     CHECK(f.StartTracking().applied());
   }
-  const FixtureResult ninth =
-      f.StartExternal(irmv::test::MakeId(static_cast<std::uint8_t>(0x78)));
-  CHECK(ninth.rejected());
-  CHECK(ninth.reason == RejectReason::QueueFull);
+  const Id ninth = irmv::test::MakeId(0x78);
+  CHECK(f.OfferExternalTarget(f.MakeExternalTarget(ninth, 1)) ==
+        ExternalOfferResult::CapacityExceeded);
+  const FixtureResult refused = f.StartExternal(ninth);
+  CHECK(refused.rejected());
+  CHECK(refused.reason == RejectReason::StaleSource);
   CHECK(!f.fsm().external_active());
   CHECK(f.state().execution_state == kTracking);
+
+  const Id stored = irmv::test::MakeId(0x70);
+  CHECK(f.OfferExternalTarget(f.MakeExternalTarget(stored, 2)) ==
+        ExternalOfferResult::Replaced);
+  const FixtureResult resumed = f.StartExternal(stored);
+  CHECK(resumed.applied());
+  CHECK(f.state().producer_id == stored);
   return 0;
 }
 
@@ -3871,10 +3917,11 @@ int main() {
   CHECK(CheckExternalOwnerContinuationAndForeignFrames() == 0);
   CHECK(CheckExternalSequenceWatermarkSurvivesStop() == 0);
   CHECK(CheckExternalSecondProducerAfterFirstExits() == 0);
-  CHECK(CheckExternalSimCandidateUsesTheStagedFrame() == 0);
+  CHECK(CheckExternalSimUsesTheRawFeed() == 0);
   CHECK(CheckExternalRejectsExpiredPriorContext() == 0);
   CHECK(CheckExternalContinuationStaleSourceBeforeShape() == 0);
-  CHECK(CheckExternalSimCandidateStampWindow() == 0);
-  CHECK(CheckExternalWatermarkCapacityFailsClosed() == 0);
+  CHECK(CheckExternalSimIgnoresNestedCandidateHint() == 0);
+  CHECK(CheckExternalSimRequiresFreshRawFrame() == 0);
+  CHECK(CheckExternalCatalogCapacityFailsClosed() == 0);
   return 0;
 }

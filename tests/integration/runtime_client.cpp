@@ -1205,9 +1205,8 @@ ExecutionRequest Client::MakeRequest(Operation operation, Sequence request_id) {
   request.producer_id = irmv::protocol::kNoId;
   request.fault_id = 0;
   request.operation = operation;
-  // Tracking and EnterExternal consume the nested frame. The ordinary runtime
-  // ignores an external candidate, but the Sim runtime adopts it and the codec
-  // rejects an empty one, so the sender always provides it.
+  // The wire codec requires a nested frame for both operations, even though
+  // the runtime adopts a raw target instead for EnterExternal.
   if (operation == irmv::protocol::Operation::Tracking ||
       operation == irmv::protocol::Operation::EnterExternal) {
     request.first_command.protocol_version = irmv::protocol::kProtocolVersion;

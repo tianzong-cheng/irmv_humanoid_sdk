@@ -1469,12 +1469,12 @@ class CoordinatorTest(unittest.TestCase):
 
     # -- release authorization under overlap ------------------------------
 
-    def armed_phase(self, operation=3):
-        """Land an ingress request and start a Tracking interval armed with an
-        exact application proof, leaving the step in flight (overlap)."""
+    def armed_phase(self):
+        """Land a local RequestTracking and start a Tracking interval armed with
+        an exact application proof, leaving the step in flight (overlap)."""
         self.ready()
         command = self.command()
-        request = self.request(operation=operation)
+        request = self.request()
         self.cycle(
             messages=(request,), proofs=(dict(request=request, command=command),)
         )
@@ -1504,13 +1504,180 @@ class CoordinatorTest(unittest.TestCase):
             tracking_state=state,
         )
 
-    def test_external_entry_proves_first_command_before_arming_release(self):
-        arm = self.armed_phase(operation=6)
-        self.send(3, "ReleaseArm", arm, 2)
-        self.assertEqual(self.c.release_state, "Armed", self.c.failure)
+    def external_entry(
+        self,
+        *,
+        command_changes=None,
+        state_changes=None,
+        result_changes=None,
+        include_result=True,
+    ):
+        """Consume an EnterExternal request with its wire-required hint but no
+        FirstCommandProof, then land the runtime's accepted first command."""
+        self.ready()
+        self.cycle()
+        request = self.request(
+            operation=6, request_id=9, proposed_epoch=8, content_digest=b"r" * 32
+        )
+        self.cycle(messages=(request,))
+        command = self.command(epoch=8, sequence=5, source_state_seq=2, stamp_us=4001)
+        command.update(command_changes or {})
+        state = state_identity(self.c.step, command)
+        state.update(state_changes or {})
+        result = identity(
+            2,
+            supervisor_id=request["supervisor_id"],
+            request_id=9,
+            session_id=b"u" * 16,
+            producer_id=b"p" * 16,
+            epoch=8,
+            stamp_us=state["stamp_us"],
+            execution_state=3,
+            output_action=2,
+            content_digest=b"z" * 32,
+        )
+        result.update(result_changes or {})
+        torque = self.torque()
+        torque["command"] = command
+        torque["state_seq"] = state["sequence"]
+        self.send(2, "Torque", torque)
+        seal, actions = self.inventory_with_actions(
+            2, 1, (state,) + ((result,) if include_result else ())
+        )
+        return request, command, state, result, seal, actions
 
-    def test_external_arm_is_cancelled_if_tracking_expires_before_release(self):
-        arm = self.armed_phase(operation=6)
+    def complete_external_entry(self):
+        request, command, state, result, seal, actions = self.external_entry()
+        self.assertEqual([a.kind for a in actions], ["send", "step"], self.c.failure)
+        self.finish(2, 1, seal)
+        seal = self.inventory(3, 2)
+        self.finish(3, 2, seal)
+        self.c.advance(
+            Event("feedback", feedback=feedback((self.c.step + 1) * 2), released=True),
+            self.c.host + 1,
+        )
+        self.assertEqual(self.c.state, "RuntimeTick", self.c.failure)
+        return request, command, state, result
+
+    def test_external_entry_arms_release_from_actual_accepted_torque(self):
+        request, command, state, result, seal, actions = self.external_entry()
+        self.assertEqual([a.kind for a in actions], ["send", "step"], self.c.failure)
+        self.assertTrue(actions[1].release)
+        self.assertEqual(self.c.release_state, "Releasing", self.c.failure)
+        self.assertEqual(self.c.arm["tracking_request"], request)
+        self.assertEqual(self.c.arm["first_command"], command)
+        self.assertEqual(self.c.arm["applied_result"], result)
+        self.assertEqual(self.c.arm["tracking_state"], state)
+        self.assertEqual(self.c.current_target[0], command)
+        self.assertEqual(
+            self.c.external_context,
+            {
+                k: command[k]
+                for k in ("runtime_id", "session_id", "producer_id", "epoch")
+            },
+        )
+        # No application ReleaseArm or FirstCommandProof was involved.
+        self.assertNotIn(dict(request=request, command=command), self.c.proofs)
+
+        self.finish(2, 1, seal)
+        seal = self.inventory(3, 2)
+        self.finish(3, 2, seal)
+        self.c.advance(
+            Event("feedback", feedback=feedback((self.c.step + 1) * 2), released=True),
+            self.c.host + 1,
+        )
+        self.assertEqual(self.c.release_state, "Released", self.c.failure)
+
+        # Continuation under the same exact owner context needs no fresh
+        # application proof and never issues a second release.
+        step = self.c.step
+        next_command = dict(
+            command,
+            sequence=6,
+            source_state_seq=state["sequence"],
+            stamp_us=state["stamp_us"] + 1,
+            content_digest=b"e" * 32,
+        )
+        self.cycle(next_command)
+        self.assertEqual(self.c.current_target[0], next_command, self.c.failure)
+        self.assertEqual(self.c.release_state, "Released")
+        self.assertEqual([e[0] for e in self.c.release_events], ["Armed", "Released"])
+        self.assertEqual(self.c.release_events[0][1], step - 1)
+        self.assertEqual(self.c.release_events[1][1], step)
+
+    def test_external_entry_rejects_any_missing_or_changed_runtime_lineage(self):
+        for name, change in (
+            ("no applied result", dict(include_result=False)),
+            ("rejected result", dict(result_changes=dict(status=1))),
+            ("other request", dict(result_changes=dict(request_id=10))),
+            ("other stamp", dict(result_changes=dict(stamp_us=1))),
+            ("wrong epoch", dict(command_changes=dict(epoch=7))),
+            ("unknown source", dict(command_changes=dict(source_state_seq=999))),
+            ("no digest", dict(command_changes=dict(content_digest=bytes(32)))),
+            ("state lost command seq", dict(state_changes=dict(source_state_seq=4))),
+        ):
+            with self.subTest(change=name):
+                self.setUp()
+                self.external_entry(**change)
+                self.assertEqual(self.c.state, "Failed", name)
+                self.assertNotIn(
+                    "step",
+                    [a.kind for a in self.c.advance(Event("poll"), self.c.host + 1)],
+                )
+
+    def test_external_continuation_ends_with_its_owner_context(self):
+        self.complete_external_entry()
+        changed = dict(self.c.current_target[0], producer_id=b"x" * 16)
+        torque = self.torque()
+        torque["command"] = changed
+        self.send(2, "Torque", torque)
+        state = state_identity(self.c.step, changed)
+        seal, actions = self.inventory_with_actions(2, 1, (state,))
+        self.assertEqual(self.c.state, "Failed", self.c.failure)
+        self.assertNotIn("step", [a.kind for a in actions])
+        self.assertIsNone(self.c.current_target)
+        self.assertIsNone(self.c.external_context)
+
+    def test_enter_external_rejects_a_nested_first_command_proof(self):
+        self.ready()
+        self.send(2, "Torque", self.torque())
+        seal = self.inventory(2, 1)
+        self.finish(2, 1, seal)
+        request = self.request(operation=6, request_id=9, proposed_epoch=8)
+        command = self.command(epoch=8, sequence=5, source_state_seq=2)
+        self.send(
+            3,
+            "FirstCommandProof",
+            dict(request=request, command=command),
+            phase=2,
+        )
+        seal = self.inventory(3, 2, (request,))
+        self.finish(3, 2, seal)
+        self.assertEqual(self.c.state, "Failed", self.c.failure)
+        self.assertIn(
+            "RequestTracking requires exact first-command proof", self.c.failure
+        )
+
+    def test_application_release_arm_cannot_arm_external(self):
+        request, command, state, result, seal, _ = self.external_entry()
+        self.finish(2, 1, seal)
+        self.assertEqual(self.c.state, "ApplicationPhase", self.c.failure)
+        self.send(
+            3,
+            "ReleaseArm",
+            dict(
+                tracking_request=request,
+                first_command=command,
+                applied_result=result,
+                tracking_state=state,
+            ),
+            2,
+        )
+        self.assertEqual(self.c.state, "Failed", self.c.failure)
+        self.assertIn("ReleaseArm lacks", self.c.failure)
+
+    def test_local_release_arm_is_cancelled_if_tracking_expires_before_release(self):
+        arm = self.armed_phase()
         self.send(3, "ReleaseArm", arm, 2)
         seal = self.inventory(3, 2)
         self.finish(3, 2, seal)

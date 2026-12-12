@@ -250,24 +250,8 @@ bool ExternalSourceEligible(const configuration::ApplicationConfig &config,
          lag <= (max_age - newest_age) / config.runtime.control_period_us;
 }
 
-struct SourceState {
-  protocol::Sequence sequence{0};
-  protocol::TimeUs stamp_us{0};
-};
-
-bool HasSimSource(const std::vector<SourceState> &states,
-                  protocol::Sequence sequence, protocol::TimeUs logical_now,
-                  protocol::TimeUs max_age) {
-  if (states.empty()) return true;  // Real checks its published-state history.
-  const SourceState &state = states[sequence % states.size()];
-  return state.sequence == sequence && state.stamp_us <= logical_now &&
-         logical_now - state.stamp_us <= max_age;
-}
-
-// One raw external target as the candidate proof of an EnterExternal request.
-// The producer identity, raw source sequence, source state reference and
-// producer stamp are carried unchanged; the runtime fills only the routing and
-// authorization context from the request envelope.
+// The request carries a selection hint for diagnostics. The runtime adopts
+// its own latest eligible raw target from the selected producer.
 void ExternalCandidateFrame(const protocol::ExternalSourceView &source,
                             protocol::JointCommand *frame) {
   const protocol::ExternalTarget &target = source.target;
@@ -1070,13 +1054,6 @@ int RunApplication(const ApplicationOptions &options,
   // check; the application only rejects a reference it already knows is stale.
   const protocol::TimeUs external_freshness_us =
       config.runtime.timeouts.command_us;
-  // Sim seals exact source-state references. Allocate the ring once.
-  std::vector<SourceState> sim_source_states(
-      simulation_driver && external_transport
-          ? config.runtime.state_window_capacity
-          : 0);
-  protocol::Sequence staged_external_epoch = 0;
-  protocol::Sequence staged_external_sequence = 0;
   // The locomotion context the previous iteration observed, for either source:
   // the session record is written on the transition into one.
   bool locomotion_previously = false;
@@ -1263,16 +1240,8 @@ int RunApplication(const ApplicationOptions &options,
     // own outcome handling.
     const protocol::TimeUs poll_start_us = MonotonicUs();
     const ClientView view = client.Poll(decision_now);
-    if (!sim_source_states.empty() && view.state_known && view.state_fresh) {
-      const auto sequence = view.state.state_seq;
-      sim_source_states[sequence % sim_source_states.size()] = {
-          sequence, view.state.stamp_us};
-    }
     const auto eligible_source = [&](const protocol::ExternalSourceView &item) {
-      return ExternalSourceEligible(config, view, item, decision_now) &&
-             HasSimSource(sim_source_states, item.target.source_state_seq,
-                          decision_now,
-                          config.runtime.timeouts.source_state_us);
+      return ExternalSourceEligible(config, view, item, decision_now);
     };
     const protocol::TimeUs poll_us = MonotonicUs() - poll_start_us;
     if (poll_us > worst_rx_us) {
@@ -1316,7 +1285,6 @@ int RunApplication(const ApplicationOptions &options,
           if (selection.kind == protocol::ExternalSelectionKind::Unique) {
             protocol::JointCommand candidate;
             ExternalCandidateFrame(selection.source, &candidate);
-            if (simulation_clock) candidate.stamp_us = decision_now;
             fsm.OfferExternalCandidate(candidate, decision_now);
           }
         }
@@ -1346,28 +1314,6 @@ int RunApplication(const ApplicationOptions &options,
       }
       if (behavior.exit_ready || event == InputEvent::None) {
         break;
-      }
-    }
-    // A phase admits at most one unseen raw target from the confirmed owner.
-    // No new sample is not an error; it does not refresh runtime's watchdog.
-    if (simulation_driver && external_catalog && fsm.external_owned() &&
-        behavior.state == BehaviorState::External) {
-      const auto epoch = fsm.external_epoch();
-      if (epoch != staged_external_epoch) {
-        staged_external_epoch = epoch;
-        staged_external_sequence = fsm.external_first_command_seq();
-      }
-      protocol::ExternalSourceView sample;
-      if (external_catalog->LatestFor(fsm.external_producer(),
-                                      external_host_now, &sample) &&
-          sample.target.sequence > staged_external_sequence &&
-          eligible_source(sample)) {
-        protocol::JointCommand command;
-        ExternalCandidateFrame(sample, &command);
-        command.epoch = epoch;
-        if (!client.SendCommand(&command, decision_now))
-          return kExitStopUnknown;
-        staged_external_sequence = command.command_seq;
       }
     }
     if (sends_us > worst_tx_us) {
@@ -1719,14 +1665,10 @@ int RunApplication(const ApplicationOptions &options,
     // it was asked for is over: either a fresh lower state shows the damping
     // stop, or the sequence reached its own deadline and proved nothing.
     if (simulation_driver) {
-      const bool external =
-          behavior.state == BehaviorState::External && fsm.external_owned();
       const bool local = behavior.state == BehaviorState::Locomotion &&
                          behavior.locomotion_armed;
-      const auto first_sequence = external ? fsm.external_first_command_seq()
-                                           : fsm.locomotion_first_command_seq();
       if (!simulation_driver->PrepareLifecycle(
-              (local || external) && !behavior.exit_ready, first_sequence,
+              local && !behavior.exit_ready, fsm.locomotion_first_command_seq(),
               behavior.exit_ready))
         return kExitStopUnknown;
       const auto end = simulation::DriverHostUs() +

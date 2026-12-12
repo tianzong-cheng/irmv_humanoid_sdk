@@ -11,8 +11,13 @@ from dataclasses import dataclass, fields
 
 from . import protocol as p
 
-# Execution protocol operations that carry a nested first JointCommand.
-TRACKING_ENTRY_OPERATIONS = frozenset((3, 6))  # REQUEST_TRACKING, ENTER_EXTERNAL
+# Local RequestTracking still carries a nested first JointCommand and an
+# application ReleaseArm. EnterExternal carries a wire-required selection hint
+# only: its actual first command is the runtime's accepted torque target, which
+# the coordinator authenticates itself.
+TRACKING_OPERATION = 3
+EXTERNAL_OPERATION = 6
+TRACKING_ENTRY_OPERATIONS = frozenset((TRACKING_OPERATION, EXTERNAL_OPERATION))
 TRACKING_CONTEXT = ("runtime_id", "session_id", "producer_id", "epoch")
 
 
@@ -140,6 +145,10 @@ class SimulationCoordinator:
         self.consumed = ()
         self.highest_state_seq = 0
         self.current_target = None  # Pinned (command, actual source state) pair.
+        # Exact context of an external owner whose current_target was derived
+        # from the runtime's accepted torque, not from an application hint.
+        # Continuation is trusted only while this context stays unchanged.
+        self.external_context = None
         # Overlapped step: [t,t+dt) may already be executing while the phase
         # handshakes for step t finish. Completion and the next tick are held
         # until both proofs and this feedback exist.
@@ -272,7 +281,7 @@ class SimulationCoordinator:
         # EngineAdapter validates incremental float32 accumulation at each substep.
         # Integer physics_step is authoritative, engine time is diagnostic only.
 
-    def source_state(self, command):
+    def source_state(self, command, sealed=None):
         for state in reversed(self.states):
             if state["sequence"] == command["source_state_seq"]:
                 return state
@@ -281,23 +290,116 @@ class SimulationCoordinator:
             and self.current_target[1]["sequence"] == command["source_state_seq"]
         ):
             return self.current_target[1]
+        # A direct external target may name the state sealed in this very tick.
+        # It is still an actual runtime-published state fact, never a hint.
+        if sealed is not None and sealed["sequence"] == command["source_state_seq"]:
+            return sealed
         return None
 
+    def revoke_external(self):
+        # Direct provenance may not outlive its exact owner context. The old
+        # command is dropped with it so no later exact-match lookup can revive
+        # a target the runtime no longer authorizes.
+        if self.external_context is not None:
+            self.external_context = None
+            self.current_target = None
+
+    def external_entry(self, command, state):
+        # The only authority for an EnterExternal first command is the runtime's
+        # actual accepted torque. It must belong to a request this coordinator
+        # already sealed and consumed and to the Applied result the runtime
+        # reported for that same request in the tick state it also sealed.
+        if command["kind"] != 5:
+            return None
+        for request in reversed(self.requests):
+            if request["operation"] != EXTERNAL_OPERATION:
+                continue
+            if (
+                any(
+                    request[k] != command[k]
+                    for k in ("runtime_id", "session_id", "producer_id")
+                )
+                or request["proposed_epoch"] != command["epoch"]
+            ):
+                continue
+            matched = None
+            # The Applied result may still be in the runtime's current sealed
+            # phase; the request itself must already be consumed by an earlier
+            # application phase. An already-consumed result is equally valid.
+            for result in tuple(self.inventory) + tuple(self.consumed):
+                if (
+                    result["kind"] != 2
+                    or result["status"] != 0
+                    or result["request_id"] != request["request_id"]
+                    or result["supervisor_id"] != request["supervisor_id"]
+                    or any(result[k] != command[k] for k in TRACKING_CONTEXT)
+                    or result["stamp_us"] != state["stamp_us"]
+                    or result["execution_state"] != 3
+                    or result["output_action"] != 2
+                ):
+                    continue
+                if matched is not None:
+                    raise ValueError("ambiguous Applied EnterExternal context")
+                matched = result
+            if matched is not None:
+                return request, matched
+        return None
+
+    def bind_external_target(self, command, state, entry=None):
+        if (
+            command["sequence"] == 0
+            or command["source_state_seq"] == 0
+            or not any(command["content_digest"])
+        ):
+            raise ValueError("external command lacks exact identity metadata")
+        source = self.source_state(command, state)
+        if source is None:
+            raise ValueError("external command source state is not a known fact")
+        self.current_target = (command, source)
+        if entry is None:
+            return
+        request, result = entry
+        self.external_context = {k: command[k] for k in TRACKING_CONTEXT}
+        # The release decision comes from this actual accepted command and its
+        # sealed Applied EnterExternal lineage, never from the request's
+        # wire-required selection hint or an application ReleaseArm.
+        self.set_arm(
+            dict(
+                tracking_request=request,
+                first_command=command,
+                applied_result=result,
+                tracking_state=state,
+            )
+        )
+
+    def set_arm(self, v):
+        if self.release_state == "Released":
+            return
+        if self.release_state == "Releasing":
+            raise ValueError("release already in flight")
+        self.arm = v
+        self.release_state = "Armed"
+        if len(self.release_events) == 64:
+            self.release_event_drops += 1
+        self.release_events.append(("Armed", self.step, v))
+
     def commit_ingress(self):
-        # A request's nested first command is not a separate DDS sample.
+        # A request's nested first command is not a separate DDS sample, and
+        # only the local RequestTracking path supplies that auxiliary proof.
         requests = [
             m
             for m in self.inventory
             if m["kind"] == 1 and m["operation"] in TRACKING_ENTRY_OPERATIONS
         ]
-        if len(requests) != len(self.first_commands):
-            raise ValueError("tracking entry requires exact first-command proof")
+        tracking = [m for m in requests if m["operation"] == TRACKING_OPERATION]
+        if len(tracking) != len(self.first_commands):
+            raise ValueError("RequestTracking requires exact first-command proof")
         targets = [(m, self.source_state(m)) for m in self.inventory if m["kind"] == 5]
         for proof in self.first_commands:
             request, command = proof["request"], proof["command"]
-            if request not in requests:
+            if request not in tracking:
                 raise ValueError(
-                    "first-command proof is not in sealed request inventory"
+                    "first-command proof is not in sealed RequestTracking inventory"
                 )
             if (
                 request["runtime_id"] != command["runtime_id"]
@@ -313,8 +415,17 @@ class SimulationCoordinator:
         self.candidates.append(tuple(targets))
         self.requests.extend(m for m in self.inventory if m["kind"] == 1)
         self.proofs.extend(self.first_commands)
-        if any(m["kind"] == 1 and m["operation"] in (1, 2, 4) for m in self.inventory):
-            self.cancel_arm()
+        if any(
+            m["kind"] == 1 and m["operation"] in (TRACKING_OPERATION, 1, 2, 4)
+            for m in self.inventory
+        ):
+            # A local Tracking authorization replaces external ownership, and a
+            # stop revokes it. Either way, direct continuation ends here.
+            self.revoke_external()
+            if any(
+                m["kind"] == 1 and m["operation"] in (1, 2, 4) for m in self.inventory
+            ):
+                self.cancel_arm()
 
     def bind_tick_target(self, state):
         command = self.torque["command"]
@@ -337,27 +448,39 @@ class SimulationCoordinator:
                     "non-Tracking output must name exact no-active-command metadata"
                 )
             self.current_target = None
+            self.external_context = None
             # Revoked targets cannot be resurrected from an old evidence cache.
             self.candidates.clear()
             return
         if state["execution_state"] != 3 or command["kind"] != 5:
             raise ValueError("Tracking output requires an actual Command target")
-        evidence = [self.current_target] if self.current_target else []
-        evidence.extend(target for phase in self.candidates for target in phase)
-        target = next((target for target in evidence if target[0] == command), None)
-        if target is None or target[1] is None:
-            raise ValueError(
-                "tick target has no completed ingress/source-state provenance"
-            )
+        context = {k: command[k] for k in TRACKING_CONTEXT}
+        if self.external_context is not None and context != self.external_context:
+            # A direct continuation is only trusted inside its exact owner
+            # context; it never follows the runtime into somebody else's.
+            self.revoke_external()
+        if self.external_context is not None:
+            self.bind_external_target(command, state)
+        else:
+            entry = self.external_entry(command, state)
+            if entry is not None:
+                self.bind_external_target(command, state, entry)
+            else:
+                evidence = [self.current_target] if self.current_target else []
+                evidence.extend(target for phase in self.candidates for target in phase)
+                target = next(
+                    (target for target in evidence if target[0] == command), None
+                )
+                if target is None or target[1] is None:
+                    raise ValueError(
+                        "tick target has no completed ingress/source-state provenance"
+                    )
+                self.current_target = target
         if (
-            any(
-                state[k] != command[k]
-                for k in ("runtime_id", "session_id", "producer_id", "epoch")
-            )
+            any(state[k] != command[k] for k in TRACKING_CONTEXT)
             or state["source_state_seq"] != command["sequence"]
         ):
             raise ValueError("tick state and actual current_target metadata disagree")
-        self.current_target = target
 
     def cancel_arm(self):
         if self.release_state == "Armed":
@@ -372,6 +495,7 @@ class SimulationCoordinator:
         if self.feedback is None or 2 not in self.peers:
             return self.fail("shutdown stopped-unproven: runtime/feedback unavailable")
         step = self.step if stop_step is None else stop_step
+        self.revoke_external()
         self.cancel_arm()
         self.enter("StopTick", 4)
         self.stop_step = stop_step
@@ -536,7 +660,7 @@ class SimulationCoordinator:
         if (
             dict(request=request, command=command) not in self.proofs
             or request not in self.requests
-            or request["operation"] not in TRACKING_ENTRY_OPERATIONS
+            or request["operation"] != TRACKING_OPERATION
             or result not in self.consumed
             or state not in self.consumed
             or state != self.states[-1]
@@ -563,11 +687,7 @@ class SimulationCoordinator:
             return
         if self.release_state == "Releasing":
             raise ValueError("release already in flight")
-        self.arm = v
-        self.release_state = "Armed"
-        if len(self.release_events) == 64:
-            self.release_event_drops += 1
-        self.release_events.append(("Armed", self.step, v))
+        self.set_arm(v)
 
     def leave(self, v):
         request, result, state = (
@@ -626,6 +746,7 @@ class SimulationCoordinator:
             raise ValueError(
                 "LeaveReady lacks actual stopped or no-drive consumption proof"
             )
+        self.revoke_external()
         self.cancel_arm()
         self.runtime_only = True
         committed = self.send(

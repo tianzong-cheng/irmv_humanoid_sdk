@@ -2332,14 +2332,10 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
   }
 
   transport::DdsTransport transport(config);
-  // The independent target feed is read directly by the ordinary runtime. The
-  // Sim runtime has no raw listener: its staged frames travel with the phase
-  // request/command envelope instead.
-  std::unique_ptr<transport::ExternalTargetTransport> external_transport;
-  if (!config.simulation) {
-    external_transport =
-        std::make_unique<transport::ExternalTargetTransport>(config);
-  }
+  // The independent target feed is read directly by every runtime, Sim
+  // included; the phase bridge selects a source but never carries its frames.
+  std::unique_ptr<transport::ExternalTargetTransport> external_transport =
+      std::make_unique<transport::ExternalTargetTransport>(config);
   std::unique_ptr<simulation::RuntimeDriver> simulation_driver;
   if (simulation_clock) {
     if (!transport.ConfigureSimulation(*simulation_clock))
@@ -2472,18 +2468,25 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
     const protocol::FeedbackSnapshot feedback = backend->Read(read_started_us);
     const protocol::TimeUs now =
         simulation_clock ? simulation_clock->NowUs() : MonotonicUs();
+    protocol::TimeUs external_now_us = now;
     if (external_transport) {
       const transport::ExternalTargetBatch external_batch =
           external_transport->TakeSamples(external_samples.data(),
                                           external_samples.size());
+      // The catalog is judged on the host clock even when the tick clock is a
+      // simulation's logical time; the transport stamps samples on that same
+      // clock. Read it after the drain so a sample read by this drain is never
+      // newer than the time selection uses.
+      const protocol::TimeUs external_now = MonotonicUs();
       if (external_batch.discovery_incomplete) {
-        fsm.MarkExternalDiscoveryIncomplete(now);
+        fsm.MarkExternalDiscoveryIncomplete(external_now);
       }
       for (std::size_t index = 0; index < external_batch.count; ++index) {
         static_cast<void>(
             fsm.OfferExternalTarget(external_samples[index].target,
                                     external_samples[index].received_us));
       }
+      external_now_us = external_now;
     }
     const bool record_due =
         recorder && record_ratio != 0 &&
@@ -2492,7 +2495,8 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
     const auto host_stamp_us = record_due && capture_live_host_stamp
                                    ? backend->FeedbackHostStampUs()
                                    : 0;
-    const TickResult result = fsm.Tick(now, feedback, *input, *backend);
+    const TickResult result =
+        fsm.Tick(now, feedback, *input, *backend, external_now_us);
     if (simulation_driver) {
       const auto end =
           simulation::DriverHostUs() + config.simulation->host_phase_timeout_us;

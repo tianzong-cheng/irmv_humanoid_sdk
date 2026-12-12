@@ -4,18 +4,13 @@
 
 The experiment is the design's asynchronous-join case on the Fake deployment:
 the SDK starts first, an independent example producer streams ExternalTarget,
-the operator's `g` selects it once from Ready, and the lockstep coordinator
-executes only what the application staged in its own control phase. A second
-producer joining after adoption is never picked up; killing the pinned one is
-the runtime's command-watchdog fallback to Damping, without an upper fault and
-without an automatic takeover by the still-publishing source.
+the operator's `g` selects it once from Ready, and the Sim runtime reads the
+selected producer directly. A second producer joining after adoption is never
+picked up; killing the pinned one causes a command-watchdog fallback to Damping,
+without an upper fault or automatic takeover by the remaining source.
 
-The coordinator is the phase authority: `bind_tick_target` refuses any tick
-whose command cannot be traced to a completed application-phase inventory or
-source state. Keeping the run free of a coordinator failure while external
-targets are executed is therefore the proof that no raw producer frame bypassed
-the phase inventory; the recorded lineage names the producer, the source state,
-the staging step and the engine step it was written on.
+The coordinator retains exact runtime command and source-state evidence for
+every physics step, without staging external targets in the application phase.
 """
 
 from __future__ import annotations
@@ -44,13 +39,6 @@ from launch_fixture import prepare, update_simulation  # noqa: E402
 from simulation.main import Runner, load_bootstrap  # noqa: E402
 
 DOMAIN = 229
-IDENTITY_FIELDS = (
-    "producer_id",
-    "sequence",
-    "source_state_seq",
-    "epoch",
-    "stamp_us",
-)
 
 
 def read_text(path: Path) -> str:
@@ -366,10 +354,7 @@ def run(application, runtime, producer_binary, build, work):
             "the producer never published",
             text[-1200:],
         )
-        # The target's source state has to exist in the application's own
-        # observed-state ring; waiting for the coordinator to advance past the
-        # last published reference, and for a stream of frames, is the external
-        # equivalent of that ring having the entry.
+        # Let the asynchronously discovered producer settle before selection.
         assert wait_until(
             lambda: (
                 count(r"producer=target seq=\d+", producer_a_log) >= 10
@@ -385,7 +370,7 @@ def run(application, runtime, producer_binary, build, work):
         assert wait_until(
             lambda: runner.coordinator.highest_state_seq > latest_source + 5, 20
         ), (
-            "the application never observed the producer's source state",
+            "the coordinator never observed the producer's source state",
             latest_source,
             runner.coordinator.highest_state_seq,
             app()[-1200:],
@@ -417,7 +402,8 @@ def run(application, runtime, producer_binary, build, work):
         adopted = int(adopted_text)
         candidate = int(candidate_text)
         assert owner == producer_a_id, (owner, producer_a_id)
-        assert adopted >= candidate, (adopted, candidate)
+        # Independent DDS readers can observe different newest sequences.
+        assert adopted > 0 and candidate > 0, (adopted, candidate)
         assert "external=refused" not in app(), app()[-1600:]
         assert "behavior=Fault" not in app(), app()[-1600:]
         expect_app("the external ownership", r"behavior=External runtime=Tracking ", 20)
@@ -464,55 +450,31 @@ def run(application, runtime, producer_binary, build, work):
             == frames_a[record["command"]["sequence"]]
             for record in adopted_frames
         ), "the source-state lineage was rewritten"
+        assert runner.coordinator.release_state == "Released", (
+            "the directly accepted command did not release the base",
+            runner.coordinator.release_events,
+        )
 
-        # The phase inventory is the only source of executable targets: every
-        # adopted frame names the staged command it came from and the phase
-        # step that staged it, and the coordinator proved the same association
-        # for every tick without failing.
-        def staged_inventory():
-            staged = {}
-            for record in runner.staged:
-                message = record["message"]
-                staged.setdefault(
-                    tuple(message[field] for field in IDENTITY_FIELDS), []
-                ).append(record)
-            for record in runner.proofs:
-                command = record["command"]
-                staged.setdefault(
-                    tuple(command[field] for field in IDENTITY_FIELDS), []
-                ).append(
-                    {
-                        "peer": record["peer"],
-                        "step": record["step"],
-                        "phase": record["phase"],
-                        "message": command,
-                    }
-                )
-            return staged
+        # No command or nested proof from the owned producer should be staged
+        # on the application lane.
+        def assert_direct_ingress():
+            producer = bytes.fromhex(producer_a_id)
+            assert not any(
+                record["message"]["producer_id"] == producer for record in runner.staged
+            ), "application staged an external target"
+            assert not any(
+                record["command"]["producer_id"] == producer for record in runner.proofs
+            ), "application proved an external first command"
 
-        staged = staged_inventory()
+        assert_direct_ingress()
 
         def lineage_of(records):
             lineage = []
             for record in records:
                 command = record["command"]
-                key = tuple(command[field] for field in IDENTITY_FIELDS)
-                candidates = staged.get(key, [])
-                assert candidates, (
-                    "an executed external target was never staged in a phase",
-                    record,
-                    app()[-1600:],
-                )
-                origin = candidates[0]
-                assert origin["peer"] == 3 and origin["phase"] == 2, origin
-                # The staged frame of control step s is the runtime's input of
-                # tick s + 1: one phase inventory, one execution step.
-                assert record["step"] == origin["step"] + 1, (origin, record)
-                assert record["phase"] == 1, record
-                # The exact torque of this tick reached the deterministic
-                # engine at the physics interval that follows the same control
-                # step; the lineage therefore joins inventory, phase, producer
-                # frame and the engine step it was written on.
+                assert record["peer"] == 2 and record["phase"] == 1, record
+                # The exact accepted target's torque must reach the physics
+                # interval following its runtime tick.
                 engine_interval = (
                     record["step"]
                     * runner.coordinator.b.control_dt_us
@@ -538,8 +500,6 @@ def run(application, runtime, producer_binary, build, work):
                         "sequence": command["sequence"],
                         "source_state_seq": command["source_state_seq"],
                         "epoch": epoch,
-                        "staged_step": origin["step"],
-                        "staged_phase": origin["phase"],
                         "executed_step": record["step"],
                         "executed_phase": record["phase"],
                     }
@@ -662,14 +622,10 @@ def run(application, runtime, producer_binary, build, work):
             -2000:
         ]
         assert re.search(r"behavior=Damping runtime=Damping ", app()), app()[-2000:]
-        # The whole external episode, not only its first five sequences, had a
-        # phase staged by the application: every executed frame names the same
-        # producer/sequence/source triple as the producer's own log.
+        # Every executed target preserves the producer's raw sequence and
+        # source-state reference, without ever using the application lane.
         frames_a = producer_frames(producer_a_log)
-        # The inventory is rebuilt after the episode: a sequence staged later in
-        # the run must be judged against the whole phase record, not the early
-        # snapshot that only covered the first five.
-        staged = staged_inventory()
+        assert_direct_ingress()
         lineage = lineage_of(distinct_external_of_epoch())
         assert all(frame["sequence"] in frames_a for frame in lineage)
         assert all(
@@ -677,8 +633,7 @@ def run(application, runtime, producer_binary, build, work):
             for frame in lineage
         ), "the source-state lineage was rewritten"
         # The producer published frames before the operator's selection that
-        # no tick ever executed: raw presence is not execution. Everything the
-        # runtime did execute is in the phase inventory above.
+        # no tick ever executed: raw presence is not execution.
         assert sequences[0] > min(frames_a), (
             "no raw frame predates the executed lineage",
             sequences[0],
@@ -733,7 +688,7 @@ def run(application, runtime, producer_binary, build, work):
         )
         print(
             "simulation_external_test: one press pinned "
-            f"{producer_a_id} epoch {epoch}; {len(lineage)} phase-staged frames "
+            f"{producer_a_id} epoch {epoch}; {len(lineage)} direct frames "
             "executed; late source ignored; pinned loss -> Damping/CommandTimeout"
         )
         return 0

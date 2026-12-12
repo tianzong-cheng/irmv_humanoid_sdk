@@ -42,11 +42,13 @@ ExecutionFsm::ExecutionFsm(const configuration::RuntimeConfig &config,
 TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
                               const protocol::FeedbackSnapshot &feedback,
                               const TickInput &input,
-                              hardware::Backend &backend) {
+                              hardware::Backend &backend,
+                              protocol::TimeUs external_now_us) {
   TickResult out;
   fault_tracker_.BeginTick();
   TickScope scope;
   scope.now_us = now_us;
+  scope.external_now_us = external_now_us == 0 ? now_us : external_now_us;
   scope.feedback = &feedback;
   scope.unprocessed_heartbeats = &input;
   scope.backend = &backend;
@@ -165,10 +167,9 @@ TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
   gate_.RecordState(published_seq, now_us);
   // A producer that stops publishing must vanish from the bounded cache; an
   // expired entry can neither be selected nor block a restarted source once
-  // the freshness window has passed.
-  if (ExternalFromCatalog()) {
-    external_catalog_.Reap(now_us);
-  }
+  // the freshness window has passed. The catalog is always judged on the host
+  // clock, which differs from the tick clock on a Sim runtime.
+  external_catalog_.Reap(scope.external_now_us);
 
   // 3. Safety decision first: an observed fault is latched before any request
   // is
@@ -191,11 +192,10 @@ TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
 
   // 6b. Joint commands only feed the gate while a motion epoch is authorized.
   // A direct external context consumes only the pinned producer's raw feed: the
-  // legacy command lane is ignored even when a packet copies the public
-  // identity. The Sim runtime keeps the command lane because its staged frames
-  // arrive as ordinary commands.
+  // ordinary command lane is ignored even when a packet copies the public
+  // identity, on Real and Sim alike.
   if (state_ == protocol::ExecutionState::Tracking) {
-    if (external_active_ && ExternalFromCatalog()) {
+    if (external_active_) {
       ProcessExternalContinuation(scope);
     } else {
       ProcessCommands(scope, input);
@@ -311,14 +311,6 @@ void ExecutionFsm::ProcessCommands(TickScope &scope, const TickInput &input) {
         gate_.Accept(input.commands[index], scope.now_us, scope.feedback);
     if (gate_result.accepted()) {
       last_applied_command_seq_ = input.commands[index].value.command_seq;
-      if (external_active_) {
-        // The Sim runtime's external continuation travels on the ordinary
-        // command lane, so the adopted watermark advances here as it does for
-        // the direct feed.
-        RecordExternalSequence(producer_id_,
-                               input.commands[index].value.command_seq,
-                               scope.now_us);
-      }
       continue;
     }
     // Only the authorized owner can produce an invalid owner command; a foreign
@@ -856,52 +848,27 @@ void ExecutionFsm::HandleEnterExternal(
     return;
   }
 
-  protocol::JointCommand first;
-  protocol::TimeUs rx_us = packet.rx_us;
-  if (ExternalFromCatalog()) {
-    // The ordinary runtime never trusts the nested candidate: it samples the
-    // exact producer's newest host-fresh raw frame and preserves that frame's
-    // sequence, source state and publisher stamp.
-    protocol::ExternalSourceView view;
-    if (!external_catalog_.LatestFor(request.producer_id, scope.now_us,
-                                     &view)) {
-      QueueRejected(scope, request, protocol::RejectReason::StaleSource);
-      return;
-    }
-    if (!ExternalSequenceAdoptable(request.producer_id, view.target.sequence,
-                                   scope.now_us)) {
-      QueueRejected(scope, request, protocol::RejectReason::StaleSource);
-      return;
-    }
-    if (!BuildExternalCommand(view.target, request.proposed_epoch, &first)) {
-      QueueRejected(scope, request, protocol::RejectReason::Malformed);
-      return;
-    }
-    rx_us = view.received_us;
-  } else {
-    // The Sim runtime adopts the staged candidate, preserving the lineage the
-    // phase bridge proved, in the runtime's own logical command/state window.
-    first = request.first_command;
-    if (first.runtime_id != runtime_id_ || first.session_id != session_id_ ||
-        first.producer_id != request.producer_id ||
-        first.epoch != request.proposed_epoch || first.command_seq == 0 ||
-        first.joints.count == 0) {
-      QueueRejected(scope, request, protocol::RejectReason::Malformed);
-      return;
-    }
-    // The staged candidate must prove a live phase frame: its logical stamp
-    // has to be nonzero, not future, and inside the command lifetime.
-    if (first.stamp_us == 0 || first.stamp_us > scope.now_us ||
-        scope.now_us - first.stamp_us > config_.timeouts.command_us) {
-      QueueRejected(scope, request, protocol::RejectReason::StaleSource);
-      return;
-    }
-    if (!ExternalSequenceAdoptable(request.producer_id, first.command_seq,
-                                   scope.now_us)) {
-      QueueRejected(scope, request, protocol::RejectReason::StaleSource);
-      return;
-    }
+  // The request selects the source; its nested candidate is context only. The
+  // newest host-fresh raw frame of exactly that identity is the command, on
+  // Real and Sim alike. Catalog freshness is judged on the host clock while
+  // every gate deadline below stays on the tick clock.
+  protocol::ExternalSourceView view;
+  if (!external_catalog_.LatestFor(request.producer_id, scope.external_now_us,
+                                   &view)) {
+    QueueRejected(scope, request, protocol::RejectReason::StaleSource);
+    return;
   }
+  if (!ExternalSequenceAdoptable(request.producer_id, view.target.sequence,
+                                 scope.now_us)) {
+    QueueRejected(scope, request, protocol::RejectReason::StaleSource);
+    return;
+  }
+  protocol::JointCommand first;
+  if (!BuildExternalCommand(view.target, request.proposed_epoch, &first)) {
+    QueueRejected(scope, request, protocol::RejectReason::Malformed);
+    return;
+  }
+  const protocol::TimeUs rx_us = ExternalGateRxUs(view, scope.now_us);
 
   const protocol::ValidationResult validation =
       ValidateTrackingCommand(config_, first);
@@ -963,7 +930,10 @@ void ExecutionFsm::HandleEnterExternal(
 void ExecutionFsm::ProcessExternalContinuation(TickScope &scope) {
   gate_.BeginCommandBatch();
   protocol::ExternalSourceView view;
-  if (!external_catalog_.LatestFor(producer_id_, scope.now_us, &view)) {
+  // Catalog freshness is host-clock state; the adopted watermark and the gate
+  // watchdog remain on the tick clock.
+  if (!external_catalog_.LatestFor(producer_id_, scope.external_now_us,
+                                   &view)) {
     return;
   }
   // Duplicates and delayed frames are rejected before touching the gate, so a
@@ -984,7 +954,8 @@ void ExecutionFsm::ProcessExternalContinuation(TickScope &scope) {
     return;
   }
   const GateResult gate_result =
-      gate_.Accept({command, view.received_us}, scope.now_us, scope.feedback);
+      gate_.Accept({command, ExternalGateRxUs(view, scope.now_us)},
+                   scope.now_us, scope.feedback);
   if (gate_result.accepted()) {
     last_applied_command_seq_ = command.command_seq;
     RecordExternalSequence(producer_id_, view.target.sequence, scope.now_us);
@@ -1005,11 +976,8 @@ void ExecutionFsm::ProcessExternalContinuation(TickScope &scope) {
 
 protocol::ExternalOfferResult ExecutionFsm::OfferExternalTarget(
     const protocol::ExternalTarget &target, protocol::TimeUs received_us) {
-  if (!ExternalFromCatalog()) {
-    // The Sim runtime has no direct raw listener; its staged frames travel on
-    // the protected execution lane.
-    return protocol::ExternalOfferResult::Invalid;
-  }
+  // Every runtime, Sim included, consumes the raw feed directly; the transport
+  // stamps the sample with the host clock it was read on.
   return external_catalog_.Offer(target, received_us);
 }
 

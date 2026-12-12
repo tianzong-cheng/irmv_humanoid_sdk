@@ -170,9 +170,8 @@ ExecutionRequest MakeRequest(Operation operation, Sequence request_id) {
   request.producer_id = MakeId(0x33);
   request.fault_id = 0;
   request.operation = operation;
-  // Tracking and EnterExternal carry the candidate frame. The ordinary runtime
-  // ignores it for EnterExternal, but the Sim runtime adopts it, so the wire
-  // envelope is the same for both.
+  // Both operations carry the nested frame on the wire. EnterExternal uses it
+  // as an application hint; the runtime selects its own raw target.
   if (operation == Operation::Tracking ||
       operation == Operation::EnterExternal) {
     request.first_command = MakeCommand();
