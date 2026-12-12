@@ -184,6 +184,7 @@ irmv::kinematics::AxisPair ExpectedTauAb(
 bool InitializeThrows(RealBackend &backend, std::string_view expected) {
   try {
     backend.Initialize();
+    backend.Arm();
   } catch (const std::exception &error) {
     return std::string_view(error.what()).find(expected) !=
            std::string_view::npos;
@@ -194,6 +195,7 @@ bool InitializeThrows(RealBackend &backend, std::string_view expected) {
 bool InitializeFails(RealBackend &backend, std::string *message) {
   try {
     backend.Initialize();
+    backend.Arm();
   } catch (const std::exception &error) {
     *message = error.what();
     return true;
@@ -352,6 +354,19 @@ int main() {
     CHECK(script->send_calls == 0);
   }
 
+  // Opening and closing without activation must never submit any commands.
+  {
+    auto port = std::make_unique<ArmingScriptPort>();
+    auto *script = port.get();
+    RealBackend backend(config, std::move(port));
+    backend.Initialize();
+    CHECK(backend.ReceiveOnly());
+    CHECK(!backend.Write(1000, TorqueOutput{2, {}}).accepted);
+    CHECK(!backend.BeginBench(1000).latched);
+    backend.Close();
+    CHECK(EventNames(*script) == std::vector<std::string>({"open", "close"}));
+  }
+
   // Startup opens the port once; read does not rewrite a received stamp.
   {
     auto port = std::make_unique<ScriptedDriverPort>();
@@ -371,6 +386,7 @@ int main() {
 
     RealBackend backend(config, std::move(port));
     backend.Initialize();
+    backend.Arm();
     CHECK(script->open_calls == 1);
     CHECK(script->opened_hardware.buses.size() == 1);
     CHECK(script->enable_calls == 2);
@@ -406,6 +422,7 @@ int main() {
     ScriptedDriverPort *script = port.get();
     RealBackend backend(config, std::move(port));
     backend.Initialize();
+    backend.Arm();
     script->sends.clear();
     script->send_calls = 0;
 
@@ -461,6 +478,7 @@ int main() {
     ArmingScriptPort *script = port.get();
     RealBackend backend(config, std::move(port));
     backend.Initialize();
+    backend.Arm();
     const std::vector<std::string> expected = {
         "open", "torque", "enable:can0:1", "enable:can0:7", "torque"};
     CHECK(EventNames(*script) == expected);
@@ -617,6 +635,7 @@ int main() {
     SetObserved(&script->snapshot, 1, pose->actuators[1], -0.1, 0.4, 950, 1000);
     RealBackend backend(pair_config, std::move(port));
     backend.Initialize();
+    backend.Arm();
     script->sends.clear();
     script->send_calls = 0;
 
@@ -665,6 +684,7 @@ int main() {
     SetObserved(&broken->snapshot, 1, -1.0, 0.0, 0.0, 900);
     RealBackend broken_backend(wide, std::move(broken_port));
     broken_backend.Initialize();
+    broken_backend.Arm();
     broken->sends.clear();
     broken->send_calls = 0;
     const auto closed = broken_backend.Read(1000);
@@ -710,6 +730,7 @@ int main() {
                   1000);
       RealBackend backend(pair_config, std::move(port));
       backend.Initialize();
+      backend.Arm();
       backend.Read(1000);
 
       const auto *feedback = backend.ParallelFeedbackLatest();
@@ -814,6 +835,7 @@ int main() {
       SetObserved(&script->snapshot, 1, pose->actuators[1], 0.0, 0.0, 950);
       RealBackend backend(pair_config, std::move(port));
       backend.Initialize();
+      backend.Arm();
       backend.Read(100'000);
       const auto &group = backend.ParallelFeedbackLatest()->bindings[0];
       CHECK(!group.pair_valid);
@@ -832,6 +854,7 @@ int main() {
       SetObserved(&script->snapshot, 1, pose->actuators[1], 0.0, 0.0, 100'000);
       RealBackend backend(pair_config, std::move(port));
       backend.Initialize();
+      backend.Arm();
       backend.Read(100'000);
       const auto &group = backend.ParallelFeedbackLatest()->bindings[0];
       CHECK(!group.pair_valid);
@@ -849,6 +872,7 @@ int main() {
       SetObserved(&script->snapshot, 0, pose->actuators[0], 0.0, 0.0, 100'000);
       RealBackend backend(pair_config, std::move(port));
       backend.Initialize();
+      backend.Arm();
       backend.Read(100'000);
       const auto &group = backend.ParallelFeedbackLatest()->bindings[0];
       CHECK(!group.pair_valid);
@@ -887,6 +911,7 @@ int main() {
       SetObserved(&script->snapshot, 1, pose->actuators[1], 0.0, maximum, 950);
       RealBackend backend(pair_config, std::move(port));
       backend.Initialize();
+      backend.Arm();
       script->sends.clear();
       script->send_calls = 0;
       const auto active = backend.Read(1000);
@@ -922,6 +947,7 @@ int main() {
       SetObserved(&script->snapshot, 1, pose->actuators[1], 0.0, maximum, 950);
       RealBackend backend(pair_config, std::move(port));
       backend.Initialize();
+      backend.Arm();
       script->sends.clear();
       script->send_calls = 0;
       const auto active = backend.Read(1000);
@@ -969,6 +995,7 @@ int main() {
                 1000);
     RealBackend backend(pair_config, std::move(port));
     backend.Initialize();
+    backend.Arm();
     script->sends.clear();
     script->send_calls = 0;
 
@@ -1020,6 +1047,7 @@ int main() {
     SetObserved(&script->snapshot, 1, pose->actuators[1], 0.0, 0.0, 900);
     RealBackend backend(pair_config, std::move(port));
     backend.Initialize();
+    backend.Arm();
     script->sends.clear();
     script->send_calls = 0;
     backend.Read(1000);
@@ -1057,6 +1085,7 @@ int main() {
     ScriptedDriverPort *script = port.get();
     RealBackend backend(pair_config, std::move(port));
     backend.Initialize();
+    backend.Arm();
     script->sends.clear();
     script->send_calls = 0;
 
@@ -1167,6 +1196,7 @@ int main() {
     ScriptedDriverPort *script = port.get();
     RealBackend backend(pair_config, std::move(port));
     backend.Initialize();
+    backend.Arm();
     script->sends.clear();
     script->send_calls = 0;
 
@@ -1236,6 +1266,7 @@ int main() {
     SetObserved(&script->snapshot, 1, pose->actuators[1], 0.0, 0.0, 950);
     RealBackend backend(pair_config, std::move(port));
     backend.Initialize();
+    backend.Arm();
     script->sends.clear();
     script->send_calls = 0;
     backend.Read(1000);
@@ -1261,6 +1292,7 @@ int main() {
     SetObserved(&script->snapshot, 1, pose->actuators[1], 0.0, 0.0, 1050);
     RealBackend backend(pair_config, std::move(port));
     backend.Initialize();
+    backend.Arm();
     script->sends.clear();
     script->send_calls = 0;
     const auto feedback = backend.Read(1000);
@@ -1315,6 +1347,7 @@ int main() {
     SetObserved(&script->snapshot, 2, 0.25, -0.4, 0.7, 925, 900);
     RealBackend backend(pair_config, std::move(port));
     backend.Initialize();
+    backend.Arm();
     script->sends.clear();
     script->send_calls = 0;
 
@@ -1345,6 +1378,7 @@ int main() {
     ScriptedDriverPort *script = port.get();
     RealBackend backend(bench_config, std::move(port));
     backend.Initialize();
+    backend.Arm();
     script->on_command = [script](const ScriptedDriverPort::Command &command) {
       script->next_command_result =
           command.motor_id == 7 ? WriteResult{false, 9} : WriteResult{true, 0};
@@ -1387,6 +1421,7 @@ int main() {
     ScriptedDriverPort *script = port.get();
     RealBackend backend(bench_config, std::move(port));
     backend.Initialize();
+    backend.Arm();
     script->on_command = [](const ScriptedDriverPort::Command &command) {
       if (command.motor_id == 1) {
         throw std::runtime_error("scripted disable exception");
@@ -1408,6 +1443,7 @@ int main() {
     ScriptedDriverPort *script = port.get();
     RealBackend backend(bench_config, std::move(port));
     backend.Initialize();
+    backend.Arm();
     // The submission stamp is taken after each send; this deterministic clock
     // keeps the evidence window at the same instant the test models.
     backend.SetBenchClock([] { return 1000; });
@@ -1461,6 +1497,7 @@ int main() {
     ScriptedDriverPort *script = port.get();
     RealBackend backend(bench_config, std::move(port));
     backend.Initialize();
+    backend.Arm();
     std::size_t clock_calls = 0;
     backend.SetBenchClock([&clock_calls] {
       // First axis submits at 1050, second at 1250; both after the tick 1000.
@@ -1489,6 +1526,7 @@ int main() {
     ScriptedDriverPort *script = port.get();
     RealBackend backend(bench_config, std::move(port));
     backend.Initialize();
+    backend.Arm();
     backend.SetBenchClock([]() -> irmv::protocol::TimeUs {
       throw std::runtime_error("scripted clock failure");
     });
@@ -1510,6 +1548,7 @@ int main() {
     SetObserved(&script->snapshot, 1, -0.01, 0.0, 0.0, 900);
     RealBackend backend(pair_config, std::move(port));
     backend.Initialize();
+    backend.Arm();
     const auto feedback = backend.Read(1100);
     CHECK(feedback.joints[0].valid);
     const irmv::hardware::BenchPose pose = backend.BenchPoseLatest();
@@ -1540,6 +1579,7 @@ int main() {
     ScriptedDriverPort *script = port.get();
     RealBackend backend(bench_config, std::move(port));
     backend.Initialize();
+    backend.Arm();
     CHECK(backend.BeginBench(2000).latched);
     const int opens_before = script->open_calls;
     const int enables_before = script->enable_calls;

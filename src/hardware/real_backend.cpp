@@ -407,6 +407,8 @@ BenchBeginResult RealBackend::BeginBench(protocol::TimeUs now_us) {
     return existing;
   }
 
+  if (phase_ != Phase::Armed) return {};
+
   // Latch first, before the first physical write. Every configured physical
   // axis is attempted exactly once even when an earlier one refuses or throws.
   bench_latched_ = true;
@@ -630,6 +632,17 @@ void RealBackend::Initialize() {
     throw;
   }
 
+  pair_count_ = bindings.size();
+  binding_count_ = bindings.size();
+  lease_ = std::move(lease);
+  phase_ = Phase::ReceiveOnly;
+}
+
+void RealBackend::Arm() {
+  if (!ReceiveOnly() || bench_latched_) {
+    throw std::runtime_error("real backend is not available for arming");
+  }
+  phase_ = Phase::Arming;
   // Arming is ordered: zero, then explicit per-motor enable, then zero again.
   // Opening a device enables nothing. A stop observed between submissions, a
   // refused enable or a refused zero frame rolls the start back; after the
@@ -696,20 +709,17 @@ void RealBackend::Initialize() {
   } catch (const std::exception &error) {
     std::string message = error.what();
     append_cleanup(&message);
-    port_->Close();
+    Close();
     throw std::runtime_error(message);
   } catch (...) {
     std::string message =
         "the backend failed while arming with an unknown exception";
     append_cleanup(&message);
-    port_->Close();
+    Close();
     throw std::runtime_error(message);
   }
 
-  pair_count_ = bindings.size();
-  binding_count_ = bindings.size();
-  lease_ = std::move(lease);
-  initialized_ = true;
+  phase_ = Phase::Armed;
 }
 
 const ParallelFeedbackSnapshot *RealBackend::ParallelFeedbackLatest()
@@ -740,7 +750,7 @@ protocol::FeedbackSnapshot RealBackend::Read(protocol::TimeUs now_us) {
   binding_count_ = config_.parallel_bindings.size();
   parallel_feedback_ = ParallelFeedbackSnapshot{};
   parallel_feedback_.count = static_cast<std::uint32_t>(binding_count_);
-  if (!initialized_ || !port_) {
+  if (phase_ == Phase::Closed || !port_) {
     return snapshot;
   }
   snapshot = port_->ReadLatest();
@@ -918,7 +928,7 @@ WriteResult RealBackend::Write(protocol::TimeUs now_us,
     result.error_code = kBenchLatchedError;
     return result;
   }
-  if (!initialized_ || !port_) {
+  if (phase_ != Phase::Armed || !port_) {
     result.error_code = kBackendUnavailableError;
     return result;
   }
@@ -990,11 +1000,11 @@ WriteResult RealBackend::Write(protocol::TimeUs now_us,
 
 void RealBackend::Close() {
   feedback_fault_count_ = 0;
-  if (port_ && (initialized_ || lease_.held())) {
+  if (port_ && (phase_ != Phase::Closed || lease_.held())) {
     port_->Close();
   }
   lease_.Release();
-  initialized_ = false;
+  phase_ = Phase::Closed;
   pair_count_ = 0;
   binding_count_ = 0;
   parallel_feedback_ = ParallelFeedbackSnapshot{};

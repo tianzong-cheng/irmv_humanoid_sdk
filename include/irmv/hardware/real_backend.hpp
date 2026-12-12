@@ -44,17 +44,18 @@ class RealBackend final : public Backend {
   RealBackend(const RealBackend &) = delete;
   RealBackend &operator=(const RealBackend &) = delete;
 
-  // Throws when the configuration carries no hardware table, when the lease is
-  // held elsewhere, when the port cannot open or when arming is cancelled.
-  // Arming opens the port, submits an all-zero frame, enables every motor
-  // individually and submits zero again. A failure after the first enable
-  // attempt submits zero and disables every attempted motor best effort under
-  // the lease; the port is closed and the lease released before the exception
-  // leaves. Those are host submissions, never proof of physical state.
+  // Open under the exclusive lease for feedback only. No motor commands.
   void Initialize() override;
+  bool ReceiveOnly() const noexcept {
+    return phase_ == Phase::ReceiveOnly;
+  }
 
-  // Composition-level cancellation seam consulted only while Initialize arms
-  // the device: before opening it, before the initial zero frame, before every
+  // Zero, enable each motor, zero again. Failure rolls back all attempted
+  // enables under the lease and closes the device before propagating.
+  void Arm();
+
+  // Composition-level cancellation seam consulted before opening the
+  // device, before the initial zero frame, before every
   // per-motor enable and before the zero frame after enabling. A signal cannot
   // interrupt a synchronous vendor submission, so a check happens only between
   // submissions. A null callback means no cancellation.
@@ -122,7 +123,8 @@ class RealBackend final : public Backend {
   DeviceLease lease_;
   std::function<bool()> stop_requested_;
   std::function<protocol::TimeUs()> bench_clock_;
-  bool initialized_{false};
+  enum class Phase { Closed, ReceiveOnly, Arming, Armed };
+  Phase phase_{Phase::Closed};
   std::array<PairState, protocol::kMaxJoints> pair_states_{};
   std::size_t pair_count_{0};
   std::size_t binding_count_{0};
