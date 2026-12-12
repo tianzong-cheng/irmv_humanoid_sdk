@@ -1,0 +1,139 @@
+"""Exercise the manual robot shortcuts without privileges, services or CAN."""
+
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+SOURCE = Path(__file__).resolve().parents[2] / "tools/irmv"
+
+
+class ShortcutTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.prefix = self.root / "robot"
+        self.bin = self.prefix / "bin"
+        self.bin.mkdir(parents=True)
+        self.config = self.prefix / "etc/irmv/run.json"
+        self.config.parent.mkdir(parents=True)
+        self.config.touch()
+        for name in ("irmv-sdk", "irmv_experiment_web"):
+            (self.bin / name).touch(mode=0o755)
+        self.ns = self.root / "irmv-dds"
+        self.ns.touch()
+        self.env = {
+            "PATH": f"{self.root}:/usr/bin:/bin",
+            "IRMV_PREFIX": str(self.prefix),
+        }
+        # Substitute only the location of the namespace in the test copy.
+        self.script = self.root / "irmv"
+        self.script.write_text(
+            SOURCE.read_text().replace("/run/netns/irmv-dds", str(self.ns))
+        )
+        self.script.chmod(0o755)
+        self.log = self.root / "calls"
+        self.log.touch()
+        self.mock("curl", "exit 0")
+        self.mock("sleep", "exit 0")
+        self.mock(
+            "systemctl",
+            """
+            case "$1" in
+                show) if test -f "$5"; then echo active; else echo inactive; fi ;;
+                is-active) test -f "${3:-$2}" ;;
+                *) exit 2 ;;
+            esac
+        """,
+        )
+        self.mock(
+            "sudo",
+            """
+            echo "$*" >>calls
+            case "$1" in
+                systemd-run) touch "${2#--unit=}.service" ;;
+                systemctl) test "$3" != "${FAIL_STOP:-}" || exit 1
+                           rm -f "$3" ;;
+                *) exit 2 ;;
+            esac
+        """,
+        )
+
+    def mock(self, name, body):
+        path = self.root / name
+        path.write_text("#!/bin/sh\n" + body)
+        path.chmod(0o755)
+
+    def invoke(self, *args, success=True):
+        result = subprocess.run(
+            [self.script, *args],
+            cwd=self.root,
+            env=self.env,
+            text=True,
+            capture_output=True,
+            timeout=5,
+        )
+        self.assertEqual(result.returncode == 0, success, result.stderr)
+        return result.stdout
+
+    def test_authorization_and_namespace(self):
+        for args in (
+            ("sdk",),
+            ("start",),
+            ("sdk", "--arm-real", "extra"),
+            ("stop", "extra"),
+        ):
+            self.invoke(*args, success=False)
+        self.ns.unlink()
+        self.invoke("start", "--arm-real", success=False)
+        self.assertEqual(self.log.read_text(), "")
+
+    def test_start_reuse_and_stop(self):
+        self.invoke("start", "--arm-real")
+        self.invoke("studio")
+        self.invoke("sdk", "--arm-real", success=False)
+        self.invoke("stop")
+        self.invoke("stop")
+        studio, sdk, stop_sdk, stop_studio = self.log.read_text().splitlines()
+        self.assertIn(f"{self.bin}/irmv_experiment_web --robot", studio)
+        self.assertNotIn("BindReadOnlyPaths", studio)
+        self.assertIn(f"{self.bin}/irmv-sdk --config {self.config}", sdk)
+        self.assertIn(f"NetworkNamespacePath={self.ns}", sdk)
+        self.assertIn(f"--require-network-namespace {self.ns}", sdk)
+        self.assertIn("--arm-real --web --stop-all --locomotion-source none", sdk)
+        self.assertEqual(stop_sdk, "systemctl stop irmv-sdk-real.service")
+        self.assertEqual(stop_studio, "systemctl stop irmv-studio.service")
+
+    def test_optional_studio_files(self):
+        light = self.root / "light"
+        description = self.prefix / "share/irmv/robot_description"
+        for folder in (light, description):
+            (folder / "meshes").mkdir(parents=True)
+            (folder / "irmv_v3_fixed_neck.urdf").write_text("same robot")
+        (description / "meshes/torso.stl").write_bytes(b"original")
+        self.env["IRMV_STUDIO_LIGHT_DIR"] = str(light)
+        self.invoke("studio", success=False)
+        self.assertEqual(self.log.read_text(), "")
+        (light / "meshes/torso.stl").write_bytes(b"light")
+        self.invoke("studio")
+        self.assertIn(
+            f"BindReadOnlyPaths={light}/meshes:{description}/meshes",
+            self.log.read_text(),
+        )
+
+    def test_sdk_stop_failure_keeps_studio(self):
+        self.env["FAIL_STOP"] = "irmv-sdk-real.service"
+        (self.root / "irmv-sdk-real.service").touch()
+        (self.root / "irmv-studio.service").touch()
+        self.invoke("stop", success=False)
+        self.assertEqual(self.log.read_text(), "systemctl stop irmv-sdk-real.service\n")
+
+    def test_unresponsive_studio_blocks_start(self):
+        self.mock("curl", "exit 1")
+        self.invoke("start", "--arm-real", success=False)
+        self.assertNotIn("--arm-real", self.log.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()
