@@ -191,7 +191,7 @@ Reject reasons (frozen set, `REJECT_NONE` for an applied request):
 | `REQUEST_CONFLICT` | the same `request_id` of the same supervisor with a different payload |
 | `EPOCH_MISMATCH` | `expected_epoch` does not equal the watermark, or `proposed_epoch` does not exceed it |
 | `INVALID_TRANSITION` | the operation is not allowed in the current state |
-| `INVALID_COMMAND` | the target payload is invalid for the configured layout or command bounds (unknown or repeated joints, non-finite values, count mismatch, position/velocity/gain/feed-forward bound, or a configured in-session slew bound) |
+| `INVALID_COMMAND` | the target payload is invalid for the configured layout or command bounds (unknown or repeated joints, non-finite values, count mismatch, position/velocity/gain/feed-forward bound, or a configured in-session slew bound; the position bound is skipped only when `runtime.safety.enforce_target_position_limits` is false) |
 | `STALE_SOURCE` | the source state the target was computed from is older than the source-state deadline |
 | `DISCONTINUITY` | the first frame, or a jump beyond the configured continuity limits |
 | `RECOVERY_NOT_READY` | the request needs the recovery/healthy window that has not elapsed yet |
@@ -307,7 +307,10 @@ standby heartbeats are firmware-mode evidence, not electrical isolation.
 Across backends, runtime position and speed protection use measured joint
 feedback (`JointPositionExceeded` and `JointVelocityExceeded`). Every accepted
 tracking frame is also bounded per joint: its position target must lie inside the
-configured position range, its target velocity may not exceed
+configured position range unless `runtime.safety.enforce_target_position_limits`
+is set to `false` (the default is `true`; disabling it leaves every other bound
+and the measured-feedback position protection in force), its target velocity may
+not exceed
 `target_velocity_limits`, its `kp`/`kd` may not be negative or exceed
 `runtime.safety.command_limits`, and its feed-forward torque may not exceed the
 configured `tau_ff` bound and `torque_limits`. A frame outside any bound is
@@ -319,7 +322,10 @@ The continuity bounds (`runtime.continuity.{position,velocity,torque}_delta`)
 apply only when a `Tracking` context is authorized: the first frame is compared
 with the measured feedback and with the degraded output it replaces. They are a
 separate entry/reauthorization check, not a continuous slew limit on later
-frames of the same context. A deployment may opt into such a limit with
+frames of the same context. `runtime.continuity.enforce` defaults to `true`;
+setting it to `false` skips that entry/reauthorization guard only. Absolute
+command bounds, source freshness and the measured-feedback protections stay in
+force. A deployment may opt into a per-frame limit with
 `runtime.safety.command_slew_limits`: each later frame is then compared with the
 last accepted target of the same authorization over the runtime-clock interval
 since it was accepted. All frames processed in one tick share that committed

@@ -3738,6 +3738,24 @@ int CheckExternalContinuationStaleSourceBeforeShape() {
       FindNewFault(faulted, FaultCondition::CommandInvalid, kNoJointIndex);
   CHECK(detail != nullptr);
   CHECK(detail->reason == FaultReason::CommandInvalid);
+  CHECK(detail->message.View().find("seq=3") != std::string_view::npos);
+  CHECK(detail->message.View().find("field=count") != std::string_view::npos);
+
+  RuntimeFixture limited;
+  CHECK(ReachLocalTracking(limited) == 0);
+  auto target = limited.MakeExternalTarget(FixtureSecondProducerId(), 1);
+  CHECK(limited.OfferExternalTarget(target) == ExternalOfferResult::Accepted);
+  CHECK(limited.StartExternal().applied());
+  target = limited.MakeExternalTarget(FixtureSecondProducerId(), 2);
+  target.joints.q[0] = limited.config.position_max[0] + 0.25;
+  CHECK(limited.OfferExternalTarget(target) == ExternalOfferResult::Replaced);
+  const auto invalid = limited.Step();
+  const auto *limit = FindNewFault(invalid, FaultCondition::CommandInvalid, 0);
+  CHECK(limit != nullptr);
+  CHECK(limit->observed_value == target.joints.q[0]);
+  CHECK(limit->limit == limited.config.position_max[0]);
+  CHECK(limit->message.View().find("seq=2") != std::string_view::npos);
+  CHECK(limit->message.View().find("field=q") != std::string_view::npos);
   return 0;
 }
 
@@ -3807,6 +3825,38 @@ int CheckExternalSimRequiresFreshRawFrame() {
   const FixtureResult entered = f.StartExternal();
   CHECK(entered.applied());
   CHECK(f.fsm().external_first_command_seq() == 22);
+  return 0;
+}
+
+// Disabling the entry continuity guard admits a discontinuous first frame, but
+// never skips the absolute command bounds that run before it.
+int CheckContinuitySwitchSkipsOnlyTheEntryGuard() {
+  RuntimeConfig config = RuntimeFixture::LoadFixtureConfig();
+  CHECK(config.enforce_continuity);
+  config.enforce_continuity = false;
+
+  RuntimeFixture f(config);
+  CHECK(ReachLocalTracking(f) == 0);
+  f.SetCommandEnabled(false);
+  ExternalTarget jump = f.MakeExternalTarget(FixtureSecondProducerId(), 1);
+  jump.joints.q[0] += 0.11;
+  CHECK(f.OfferExternalTarget(jump) == ExternalOfferResult::Accepted);
+  const FixtureResult applied = f.StartExternal();
+  CHECK(applied.applied());
+  CHECK(f.fsm().external_active());
+  CHECK(f.state().producer_id == FixtureSecondProducerId());
+  CHECK(f.state().execution_state == kTracking);
+
+  RuntimeFixture bounded(config);
+  CHECK(ReachLocalTracking(bounded) == 0);
+  bounded.SetCommandEnabled(false);
+  ExternalTarget invalid =
+      bounded.MakeExternalTarget(FixtureSecondProducerId(), 1);
+  invalid.joints.q[0] = 1'000.0;
+  CHECK(bounded.OfferExternalTarget(invalid) == ExternalOfferResult::Accepted);
+  CHECK(bounded.StartExternal().rejected());
+  CHECK(bounded.last_result().reason == RejectReason::InvalidCommand);
+  CHECK(!bounded.fsm().external_active());
   return 0;
 }
 
@@ -3922,6 +3972,7 @@ int main() {
   CHECK(CheckExternalContinuationStaleSourceBeforeShape() == 0);
   CHECK(CheckExternalSimIgnoresNestedCandidateHint() == 0);
   CHECK(CheckExternalSimRequiresFreshRawFrame() == 0);
+  CHECK(CheckContinuitySwitchSkipsOnlyTheEntryGuard() == 0);
   CHECK(CheckExternalCatalogCapacityFailsClosed() == 0);
   return 0;
 }

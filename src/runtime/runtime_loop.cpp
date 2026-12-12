@@ -2537,6 +2537,27 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
     counters.fsm_dropped =
         result.dropped_result_count + result.dropped_event_count;
     LogTickEvents(logger, fsm, result);
+    if (result.new_faults != nullptr) {
+      const auto &observations = *result.new_faults;
+      for (std::uint32_t i = 0; i < observations.count; ++i) {
+        const auto &detail = observations.details[i];
+        if (detail.condition != protocol::FaultCondition::CommandInvalid) {
+          continue;
+        }
+        LogRecord record(configuration::LogLevel::Error, result.state.stamp_us,
+                         result.state.state_seq, "runtime",
+                         detail.message.View());
+        if (detail.joint_index < config.joint_count()) {
+          record.Field("joint", config.joint_names[detail.joint_index]);
+        }
+        if (detail.error_code != 0) {
+          record.Field("reason",
+                       RejectReasonName(static_cast<protocol::RejectReason>(
+                           detail.error_code)));
+        }
+        logger.TryLog(record.event());
+      }
+    }
     LogHeartbeatModeChanges(logger, config, result, &heartbeat_modes);
 
     // Fault occurrences are not sampled at the recorder's rate: a condition the

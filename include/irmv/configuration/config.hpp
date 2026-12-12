@@ -261,9 +261,10 @@ struct RuntimeConfig {
   JointArray torque_limits{};
   JointArray target_velocity_limits{};
   // Upper bounds of one accepted tracking command. The runtime rejects a
-  // command whose position target is outside the joint's position limits, whose
-  // target velocity exceeds target_velocity_limits, whose kp/kd exceeds these
-  // per-joint maxima, or whose feed-forward torque exceeds tau_ff_limits. The
+  // command whose target velocity exceeds target_velocity_limits, whose kp/kd
+  // exceeds these per-joint maxima, or whose feed-forward torque exceeds
+  // tau_ff_limits; the position target is also bounded unless
+  // enforce_target_position_limits is disabled. The
   // final torque is still clamped to torque_limits; these bounds decide whether
   // the request is a plausible command at all.
   JointArray max_kp{};
@@ -273,6 +274,14 @@ struct RuntimeConfig {
   BootConfig boot;
   RecoveryConfig recovery;
   bool imu_required{false};
+  // Bounds one accepted tracking command's position target by the configured
+  // position range. Disabling it leaves the velocity, gain, feed-forward and
+  // measured-feedback checks in force.
+  bool enforce_target_position_limits{true};
+  // Applies the continuity deltas when a Tracking or External context is
+  // entered or re-authorized. Disabling skips only that entry guard; absolute
+  // command bounds and the measured-feedback protections stay in force.
+  bool enforce_continuity{true};
   ContinuityConfig continuity;
   // Optional and disabled by default; see CommandSlewLimitsConfig.
   CommandSlewLimitsConfig command_slew_limits;

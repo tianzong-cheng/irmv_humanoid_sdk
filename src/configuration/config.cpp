@@ -418,6 +418,15 @@ Json CanonicalConfig(const RuntimeConfig &config) {
   // A disabled section is omitted: its absence is the documented opt-in state,
   // so adding guessed values here would change every deployment identity
   // without changing behavior. When enabled, the rates are part of identity.
+  // The position-target bound is part of the default command contract; only
+  // its disabled state is named, so keeping the default keeps the identity.
+  if (!config.enforce_target_position_limits) {
+    runtime["safety"]["enforce_target_position_limits"] = false;
+  }
+  // The entry guard is on by default; only its disabled state is named.
+  if (!config.enforce_continuity) {
+    runtime["continuity"]["enforce"] = false;
+  }
   if (config.command_slew_limits.enabled) {
     runtime["safety"]["command_slew_limits"] = {
         {"position_rate", JointMap(config.joint_names,
@@ -734,10 +743,10 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
   const Json &safety = ObjectMember(runtime, "safety", "runtime");
   // A misspelled section name must not silently disable it: the safety object
   // is closed over exactly the keys this loader (and the run schema) accepts.
-  RejectUnknown(
-      safety, "runtime.safety",
-      {"joint_velocity_limits", "torque_limits", "target_velocity_limits",
-       "command_limits", "timeouts", "command_slew_limits"});
+  RejectUnknown(safety, "runtime.safety",
+                {"joint_velocity_limits", "torque_limits",
+                 "target_velocity_limits", "enforce_target_position_limits",
+                 "command_limits", "timeouts", "command_slew_limits"});
   ReadJointMap(Member(safety, "joint_velocity_limits", "runtime.safety"),
                "runtime.safety.joint_velocity_limits", config.joint_names,
                JointValueRule::Positive, config.joint_velocity_limits);
@@ -758,6 +767,11 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
   ReadJointMap(Member(safety, "target_velocity_limits", "runtime.safety"),
                "runtime.safety.target_velocity_limits", config.joint_names,
                JointValueRule::Positive, config.target_velocity_limits);
+  // Absent means enabled: an older deployment keeps the position bound.
+  if (safety.contains("enforce_target_position_limits")) {
+    config.enforce_target_position_limits =
+        BoolMember(safety, "enforce_target_position_limits", "runtime.safety");
+  }
   const Json &command_limits =
       ObjectMember(safety, "command_limits", "runtime.safety");
   ReadJointMap(Member(command_limits, "kp", "runtime.safety.command_limits"),
@@ -862,6 +876,11 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
   ReadJointMap(Member(continuity, "torque_delta", "runtime.continuity"),
                "runtime.continuity.torque_delta", config.joint_names,
                JointValueRule::NonNegative, config.continuity.torque_delta);
+  // Absent means enabled: an older deployment keeps the entry guard.
+  if (continuity.contains("enforce")) {
+    config.enforce_continuity =
+        BoolMember(continuity, "enforce", "runtime.continuity");
+  }
   config.state_window_capacity = static_cast<std::size_t>(PositiveIntegerMember(
       runtime, "state_window_capacity", "runtime", 8192U));
   const auto required_samples =

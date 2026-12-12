@@ -4,10 +4,12 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <exception>
 #include <limits>
 #include <random>
 
+#include "irmv/configuration/joint_target_limits.hpp"
 #include "irmv/protocol/validation.hpp"
 
 namespace irmv::runtime {
@@ -944,10 +946,16 @@ void ExecutionFsm::ProcessExternalContinuation(TickScope &scope) {
   }
   protocol::JointCommand command;
   if (!BuildExternalCommand(view.target, epoch_, &command)) {
+    char message[256];
+    std::snprintf(
+        message, sizeof(message),
+        "external target rejected seq=%llu source_seq=%llu "
+        "field=context",
+        static_cast<unsigned long long>(view.target.sequence),
+        static_cast<unsigned long long>(view.target.source_state_seq));
     const protocol::FaultReport report = MakeFaultReport(
         protocol::FaultReason::CommandInvalid,
-        protocol::FaultCondition::CommandInvalid, scope.now_us, 0,
-        "external target does not match the authorized context");
+        protocol::FaultCondition::CommandInvalid, scope.now_us, 0, message);
     ObserveFault(scope, report.details[0]);
     LatchFault(scope, protocol::FaultReason::CommandInvalid,
                EventCode::FaultLatched, report);
@@ -964,10 +972,38 @@ void ExecutionFsm::ProcessExternalContinuation(TickScope &scope) {
   // Only the pinned owner can produce an invalid owner command; a foreign or
   // stale packet is dropped by the gate without a fault.
   if (gate_result.invalid_owner_command()) {
-    const protocol::FaultReport report =
-        MakeFaultReport(protocol::FaultReason::CommandInvalid,
-                        protocol::FaultCondition::CommandInvalid, scope.now_us,
-                        0, "external target rejected");
+    configuration::JointTargetViolation violation;
+    const char *field = "shape";
+    const bool wrong_count = command.joints.count != config_.joint_count();
+    if (wrong_count) {
+      field = "count";
+    } else if (gate_result.reason == protocol::RejectReason::InvalidCommand) {
+      field = configuration::WithinJointTargetLimits(config_, command.joints,
+                                                     &violation)
+                  ? "slew"
+                  : violation.field;
+    }
+    const auto count = static_cast<double>(config_.joint_count());
+    const double value = wrong_count ? command.joints.count : violation.value;
+    const double lower = wrong_count ? count : violation.lower;
+    const double upper = wrong_count ? count : violation.upper;
+    char message[256];
+    std::snprintf(message, sizeof(message),
+                  "external target rejected seq=%llu source_seq=%llu "
+                  "field=%s value=%.9g lower=%.9g upper=%.9g",
+                  static_cast<unsigned long long>(command.command_seq),
+                  static_cast<unsigned long long>(command.source_state_seq),
+                  field, value, lower, upper);
+    auto report = MakeFaultReport(
+        protocol::FaultReason::CommandInvalid,
+        protocol::FaultCondition::CommandInvalid, scope.now_us,
+        static_cast<std::uint32_t>(gate_result.reason), message);
+    if (violation.field != nullptr) {
+      auto &detail = report.details[0];
+      detail.joint_index = static_cast<std::uint32_t>(violation.joint);
+      detail.observed_value = value;
+      detail.limit = value < lower ? lower : upper;
+    }
     ObserveFault(scope, report.details[0]);
     LatchFault(scope, protocol::FaultReason::CommandInvalid,
                EventCode::FaultLatched, report);
@@ -1608,6 +1644,9 @@ void ExecutionFsm::ExpireSession(TickScope &scope) {
 
 bool ExecutionFsm::CheckContinuity(
     TickScope &scope, const protocol::JointCommand &command) const {
+  if (!config_.enforce_continuity) {
+    return true;
+  }
   const protocol::FeedbackSnapshot &feedback = *scope.feedback;
   const std::size_t joint_count = config_.joint_count();
   if (joint_count == 0 || joint_count > protocol::kMaxJoints ||

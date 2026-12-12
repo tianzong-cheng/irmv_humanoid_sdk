@@ -192,6 +192,10 @@
             "target_velocity_limits": {
               "$ref": "#/$defs/positiveJointMap"
             },
+            "enforce_target_position_limits": {
+              "type": "boolean",
+              "$comment": "Default true. When false, a tracking command's position target is not bounded by robot.joints[].position_min/max; target velocity, gain, feed-forward and measured-feedback position checks remain enforced."
+            },
             "command_limits": {
               "type": "object",
               "required": [
@@ -325,6 +329,10 @@
             },
             "torque_delta": {
               "$ref": "#/$defs/nonNegativeJointMap"
+            },
+            "enforce": {
+              "type": "boolean",
+              "$comment": "Default true. When false, the entry/re-authorization continuity guard is skipped; absolute command bounds and measured-feedback protections still apply."
             }
           }
         },

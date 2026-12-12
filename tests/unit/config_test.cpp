@@ -262,6 +262,47 @@ int main() {
   const TemporaryConfig valid(ValidConfig());
   const auto config = LoadConfig(valid.path());
   const auto fixture = LoadConfig("config/fake/run.json");
+  CHECK(config.enforce_target_position_limits);
+  {
+    auto relaxed = Json::parse(ValidConfig());
+    relaxed["runtime"]["safety"]["enforce_target_position_limits"] = false;
+    const TemporaryConfig file(relaxed.dump());
+    const auto off = LoadConfig(file.path());
+    CHECK(!off.enforce_target_position_limits);
+    CHECK(off.config_id != config.config_id);
+  }
+  {
+    auto typed = Json::parse(ValidConfig());
+    typed["runtime"]["safety"]["enforce_target_position_limits"] = "false";
+    CHECK(ThrowsAt(typed.dump(),
+                   "runtime.safety.enforce_target_position_limits"));
+  }
+  {
+    auto explicit_true = Json::parse(ValidConfig());
+    explicit_true["runtime"]["safety"]["enforce_target_position_limits"] = true;
+    const TemporaryConfig file(explicit_true.dump());
+    CHECK(LoadConfig(file.path()).config_id == config.config_id);
+  }
+  CHECK(config.enforce_continuity);
+  {
+    auto relaxed = Json::parse(ValidConfig());
+    relaxed["runtime"]["continuity"]["enforce"] = false;
+    const TemporaryConfig file(relaxed.dump());
+    const auto off = LoadConfig(file.path());
+    CHECK(!off.enforce_continuity);
+    CHECK(off.config_id != config.config_id);
+  }
+  {
+    auto explicit_true = Json::parse(ValidConfig());
+    explicit_true["runtime"]["continuity"]["enforce"] = true;
+    const TemporaryConfig file(explicit_true.dump());
+    CHECK(LoadConfig(file.path()).config_id == config.config_id);
+  }
+  {
+    auto typed = Json::parse(ValidConfig());
+    typed["runtime"]["continuity"]["enforce"] = "false";
+    CHECK(ThrowsAt(typed.dump(), "runtime.continuity.enforce"));
+  }
   CHECK(config.schema_version == 1);
   CHECK(config.deployment == "fake_only");
   CHECK(config.backend == "fake");

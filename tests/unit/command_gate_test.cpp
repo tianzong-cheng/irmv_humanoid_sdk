@@ -129,6 +129,47 @@ void StampSource(CommandGate &gate, JointCommand &command, TimeUs now_us,
   command.source_state_seq = *source_seq;
 }
 
+// A deployment may disable only the command position-target bound. Velocity,
+// gain and feed-forward bounds and measured-feedback protection stay in force.
+int CheckTargetPositionSwitch() {
+  const RuntimeConfig config = LoadConfig("config/fake/run.json");
+  CHECK(config.enforce_target_position_limits);
+  const auto outside = [](const RuntimeConfig &limits) {
+    JointCommand command = CommandFor(limits);
+    command.command_seq = 1;
+    command.source_state_seq = 10;
+    command.joints.q[0] = limits.position_max[0] + 0.5;
+    return command;
+  };
+  {
+    CommandGate gate(config);
+    gate.RecordState(10, 0);
+    gate.Authorize(RuntimeId(), SessionId(), ProducerId(), 1);
+    const GateResult result = gate.Accept({outside(config), 1000}, 1000);
+    CHECK(!result.accepted());
+    CHECK(result.reason == RejectReason::InvalidCommand);
+  }
+  RuntimeConfig relaxed = config;
+  relaxed.enforce_target_position_limits = false;
+  {
+    CommandGate gate(relaxed);
+    gate.RecordState(10, 0);
+    gate.Authorize(RuntimeId(), SessionId(), ProducerId(), 1);
+    CHECK(gate.Accept({outside(relaxed), 1000}, 1000).accepted());
+  }
+  {
+    CommandGate gate(relaxed);
+    gate.RecordState(10, 0);
+    gate.Authorize(RuntimeId(), SessionId(), ProducerId(), 1);
+    JointCommand fast = outside(relaxed);
+    fast.joints.dq[0] = relaxed.target_velocity_limits[0] + 0.5;
+    const GateResult result = gate.Accept({fast, 1000}, 1000);
+    CHECK(!result.accepted());
+    CHECK(result.reason == RejectReason::InvalidCommand);
+  }
+  return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -139,6 +180,7 @@ int main() {
   CHECK(config.state_window_capacity == 1024);
   CHECK(config.position_max[0] == 2.0);
   CHECK(config.target_velocity_limits[0] == 10.0);
+  CHECK(CheckTargetPositionSwitch() == 0);
 
   const Id runtime = RuntimeId();
   const Id session = SessionId();
