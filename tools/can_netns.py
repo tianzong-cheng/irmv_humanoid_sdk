@@ -7,9 +7,12 @@ import json
 import os
 import pwd
 import re
+import socket
 import stat
+import struct
 import subprocess
 import sys
+import time
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -192,10 +195,61 @@ def transfer(expected, release):
         raise
 
 
+# linux/can/error.h. Error notifications are driver dependent.
+CAN_ERR_ACK = 0x20
+CAN_ERR_BUSOFF = 0x40
+
+
+def observe_errors(seconds):
+    """Listen across interfaces in this namespace without receiving data frames."""
+    counts = {}
+    with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as listener:
+        listener.setsockopt(socket.SOL_CAN_RAW, socket.CAN_RAW_FILTER, b"")
+        listener.setsockopt(
+            socket.SOL_CAN_RAW, socket.CAN_RAW_ERR_FILTER, CAN_ERR_ACK | CAN_ERR_BUSOFF
+        )
+        listener.bind(("",))
+        deadline = time.monotonic() + seconds
+        while (remaining := deadline - time.monotonic()) > 0:
+            listener.settimeout(remaining)
+            try:
+                frame, (name,) = listener.recvfrom(16)
+            except TimeoutError:
+                break
+            (identifier,) = struct.unpack_from("=I", frame)
+            if identifier & socket.CAN_ERR_FLAG:
+                ack, bus_off = counts.get(name, (0, 0))
+                counts[name] = (
+                    ack + bool(identifier & CAN_ERR_ACK),
+                    bus_off + bool(identifier & CAN_ERR_BUSOFF),
+                )
+    return counts
+
+
+def health():
+    if not os.path.samefile("/proc/self/ns/net", f"/run/netns/{NS}"):
+        raise ValueError(f"run health inside {NS} using ip netns exec")
+    try:
+        counts = observe_errors(3)
+    except OSError as error:
+        print(f"CAN error observation unavailable: {error}", file=sys.stderr)
+    else:
+        print("Error frames observed over 3 s (driver dependent)")
+        for name in sorted(inventory()):
+            if re.fullmatch(r"can[0-9]+", name):
+                ack, bus_off = counts.get(name, (0, 0))
+                print(f"{name} ACK errors={ack} BUS-OFF events={bus_off}")
+        print("Zero observed errors do not establish connectivity.", flush=True)
+    subprocess.run(
+        [IP, "-details", "-statistics", "link", "show", "type", "can"], check=True
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "action", choices=("inventory", "plan", "apply", "check", "release")
+        "action",
+        choices=("inventory", "health", "plan", "apply", "check", "release"),
     )
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument(
@@ -207,6 +261,9 @@ def main():
     args = parser.parse_args()
     if args.action == "inventory":
         print(json.dumps(inventory(), indent=2))
+        return
+    if args.action == "health":
+        health()
         return
     if not args.adapters:
         parser.error("--adapters is required")
