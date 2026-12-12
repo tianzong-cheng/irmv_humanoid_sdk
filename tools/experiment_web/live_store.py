@@ -660,10 +660,16 @@ class LiveStore:
             if field in {"q", "dq", "tau_ff", "kp", "kd"}:
                 valid = bool(payload.get("command_present", False))
             elif field.startswith("measured_"):
-                valid = bool(payload.get("feedback_valid", False)) and bool(
-                    (payload.get("joint_valid") or [])[index]
-                    if index >= 0 and index < len(payload.get("joint_valid") or [])
-                    else False
+                # Match RuntimeSignalValid for recorded ranges and cursors.
+                partial = run.metadata.get("backend") == "real" and payload.get(
+                    "execution_state"
+                ) in (0, 4)  # Boot or Fault
+                flags = payload.get("joint_valid")
+                valid = (
+                    (partial or payload.get("feedback_valid") is True)
+                    and isinstance(flags, list)
+                    and 0 <= index < len(flags)
+                    and flags[index] is True
                 )
             elif field == "output_torque":
                 valid = bool(payload.get("output_valid", False))

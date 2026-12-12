@@ -639,10 +639,11 @@ The metadata states the limits of what the recorder knows:
 * **Torque estimate.** `measured_tau_est` is the estimate carried by the
   feedback snapshot, not a torque sensor reading. It is not the commanded
   torque (`output_torque`) and not evidence that a motor produced anything.
-* **Validity.** `joint_valid` is the raw per-joint flag. It does not replace
-  `feedback_valid`, the freshness checks or the per-input observation history:
-  a run consumer must still treat a value behind a false flag as not a
-  measurement.
+* **Validity.** A false `joint_valid` always means a gap. Studio normally
+  also requires `feedback_valid` for measured position, velocity and estimated
+  torque. In Real Boot and Fault it plots individual valid joints even when
+  the whole snapshot is incomplete. This display rule applies to the live
+  tail, recorded ranges and cursors. It never changes runtime readiness.
 * **Send result.** `send_accepted` is the host send path's answer, never a
   device acknowledgement. `output_torque` is what this tick asked the backend
   to apply.
