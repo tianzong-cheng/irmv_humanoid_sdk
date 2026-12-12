@@ -16,7 +16,7 @@ DEFAULT_SERVICE_GROUP = "irmv-sdk"
 DEFAULT_DEVICE_GROUP = "irmv-devices"
 DEFAULT_CAN_USB_ID = "04d8:0053"
 DEFAULT_IMU_USB_ID = "1a86:55d4"
-CAN_USB_CANDIDATES = ("04d8:0053", "2e88:4603")
+CAN_USB_CANDIDATES = ("04d8:0053", "2e88:4603", "0c72:0011")
 
 UNIT_NAME = "irmv-sdk.service"
 REAL_UNIT_NAME = "irmv-sdk-real.service"

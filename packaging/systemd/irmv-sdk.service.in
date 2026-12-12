@@ -3,8 +3,8 @@ Description=IRMV humanoid SDK (terminal-driven runtime and supervising applicati
 Documentation=file:@IRMV_DATADIR@/irmv/README.md
 After=network.target
 ConditionPathExists=@IRMV_SYSCONFDIR@/irmv/run.json
-# The isolated DDS namespace is provisioned by the administrator with iproute2,
-# not by this unit or by the installer. Asserting the path makes a missing
+# The administrator assigns dedicated SocketCAN links after the installer
+# provisions the namespace. Asserting the path makes a missing
 # namespace a start failure instead of silently using the host network.
 AssertPathExists=/run/netns/irmv-dds
 
@@ -43,7 +43,7 @@ NoNewPrivileges=yes
 # hosts have no interface into it. This is isolation, not peer authentication:
 # a process deliberately started inside the namespace, or by a capable
 # administrator, is trusted. The deployment config must keep dds.interface on
-# "lo", which is the only interface in this namespace; the DDS domain and a
+# "lo", the only IP interface alongside dedicated CAN links; the DDS domain and a
 # loopback bind do not authenticate a peer. NetworkNamespacePath= (systemd 242
 # or newer) is used instead of PrivateNetwork=, which systemd may refuse to
 # create; the administrator provisions and checks the namespace in the README.

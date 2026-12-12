@@ -104,6 +104,8 @@ are rejected before starting the SDK. In simulation, `x` leaves the
 application while Ctrl-C requests whole-experiment shutdown. The Real runtime
 requires an explicit `--arm-real`, also accepted by
 the installed launcher. It permits drive writes; it is not hardware approval.
+For PEAK hardware, [assign the dedicated CAN channels](packaging/README.md#dedicated-socketcan-interfaces)
+after installation and after USB re-enumeration. DDS stays on loopback.
 Use the [isolated Real deployment](packaging/README.md#real-motion) with a
 bench-approved configuration and complete the
 [physical release gates](docs/bench-acceptance.md#before-permitting-real-writes).

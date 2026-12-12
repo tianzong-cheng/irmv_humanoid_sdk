@@ -180,6 +180,12 @@ endif()
 # same relative/absolute directory variables GNUInstallDirs uses for the
 # install rules; packaging/README.md states the rule for operators.
 if(IRMV_INSTALL_PACKAGING)
+  if(IRMV_HAS_REAL_BACKEND)
+    configure_file("${PROJECT_SOURCE_DIR}/tools/can_netns.py"
+                   "${CMAKE_CURRENT_BINARY_DIR}/irmv-can-netns" @ONLY)
+    install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/irmv-can-netns"
+            DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT irmv-packaging)
+  endif()
   set(_irmv_service_unit_template
       "${PROJECT_SOURCE_DIR}/packaging/systemd/irmv-sdk.service.in")
   set(_irmv_service_unit_renderer

@@ -9,6 +9,7 @@ itself.
 | Installed path | Purpose |
 | --- | --- |
 | `lib/systemd/system/irmv-sdk.service` | Unit for a terminal-driven SDK session in the administrator-provisioned `/run/netns/irmv-dds` namespace. It is **not armed** for real motion and is **not a daemon**. |
+| `bin/irmv-can-netns` | Check and assign PEAK PCAN-USB Pro FD channels to the robot namespace or return them to the host. |
 | `lib/tmpfiles.d/irmv.conf` | Creates `/run/lock/irmv` with mode `0700` and the `irmv-sdk` service user. |
 | `lib/udev/rules.d/99-irmv-usbcan.rules` | Grants the `irmv-devices` group access to the configured CAN-FD adapter and IMU USB ids. |
 | `share/irmv/README.md` | This file. |
@@ -64,8 +65,9 @@ step refuses to render such a prefix; choose a prefix without those characters.
 5. Reload the device rules with `sudo udevadm control --reload` and verify the
    ids with `udevadm info --attribute-walk` before relying on them.
 6. `sudo systemctl daemon-reload` after copying the unit.
-7. Provision the isolated DDS namespace as root (systemd 242 or newer and
-   iproute2 are required; packaging never creates or changes it):
+7. For manual installations, provision the isolated DDS namespace as root
+   using iproute2 and systemd 242 or newer. The one-key installer does this
+   automatically.
 
    ```sh
    sudo ip netns add irmv-dds
@@ -74,7 +76,7 @@ step refuses to render such a prefix; choose a prefix without those characters.
    sudo ip netns exec irmv-dds ip link show
    ```
 
-   It must contain only loopback; do not add veth pairs or NAT. An
+   Keep loopback as its only IP interface. Add only the dedicated CAN links below. An
    `ip netns` namespace does not survive a reboot, so re-run this
    provisioning (or do it from the host boot configuration outside this
    package) before starting the SDK. Then verify the unit parses:
@@ -147,9 +149,10 @@ boundary below.
 
 The unit and the transient Real command use the same explicit namespace:
 `NetworkNamespacePath=/run/netns/irmv-dds` (systemd 242 or newer). It is
-provisioned by a capable administrator with iproute2 and is never created or
-changed by this package. It contains only its own loopback interface; do not
-add veth pairs, NAT or host interfaces. Provision it as shown in step 7 and
+provisioned by the installer or an administrator with iproute2. The only IP
+interface is loopback. Dedicated physical CAN links carry raw CAN frames.
+Keep Ethernet, Wi-Fi, bridges, veth pairs and NAT outside this namespace.
+Provision it as shown in step 7 and
 verify it before motion with `sudo ip netns exec irmv-dds ip link show` and
 `test -e /run/netns/irmv-dds`. An `ip netns` namespace does not survive a
 reboot, so re-provision it after every boot before starting the SDK.
@@ -201,7 +204,66 @@ The packaged unit does not change DDS types, topics or QoS. The supported armed
 form is a transient system service created by the administrator, not a
 root-owned long-lived launcher and not a `systemd-run --user` session.
 
+## Dedicated SocketCAN interfaces
+
+The PEAK PCAN-USB Pro FD helper runs on the host. The installer creates
+`irmv-dds` and brings up `lo`. It leaves CAN ownership unchanged. After a
+reboot or USB reconnect, stop the SDK and maintenance programs, secure the
+robot, and check that no other process uses the buses. Moving interfaces
+interrupts CAN traffic. The helper uses the standard `/run/lock/irmv`
+device leases. Use that same directory for all SDK and maintenance sessions.
+
+Use the installed configuration by default or pass the same `--config PATH`
+to each command. The IDs below are examples for a five-bus deployment.
+Confirm the physical assignments first. Each argument is a programmed
+`peak_usb/can_channel_id` in zero-based `device_index` order. The helper
+checks the USB VID/PID, adapter ID and `dev_id` channel for every configured
+bus name. If Linux renumbers the devices, correct the interface naming before
+trying again. Never swap the IDs just to make validation pass.
+
+```bash
+/opt/irmv/bin/irmv-can-netns inventory
+sudo /opt/irmv/bin/irmv-can-netns plan --adapters FFFFFFF0 FFFFFFF1 FFFFFFF2
+sudo /opt/irmv/bin/irmv-can-netns apply --adapters FFFFFFF0 FFFFFFF1 FFFFFFF2
+sudo /opt/irmv/bin/irmv-can-netns check --adapters FFFFFFF0 FFFFFFF1 FFFFFFF2
+sudo ip -n irmv-dds -brief link show
+```
+
+For this example, `can0`–`can4` move into `irmv-dds` and `can5` stays on
+the host. Repeating `apply` leaves assigned links alone. Moved interfaces
+are down until the driver configures them. The helper sends no motor
+commands. It attempts to reverse completed moves on failure. Inspect both
+namespaces if a transfer is interrupted. No automatic reattachment or
+arming occurs. Check the assignment before each Real session.
+
+Run maintenance inside the same namespace while the SDK is stopped.
+The current driver configures CAN timing and brings links up on every open,
+including diagnostics, so use transient network administration privileges.
+
+```bash
+sudo systemd-run --wait --pipe --collect --uid=irmv-sdk --gid=irmv-sdk \
+  -p SupplementaryGroups=irmv-devices \
+  -p NetworkNamespacePath=/run/netns/irmv-dds \
+  -p AmbientCapabilities=CAP_NET_ADMIN -p CapabilityBoundingSet=CAP_NET_ADMIN \
+  /opt/irmv/bin/irmv_maintenance --config /opt/irmv/etc/irmv/run.json \
+  heartbeat-decode --duration-ms 3000 --rate-hz 5
+```
+
+To return the configured channels to the host, first stop all bus users.
+Use the same configuration and IDs as for assignment, before changing
+deployments. Returned interfaces stay down.
+
+```bash
+sudo /opt/irmv/bin/irmv-can-netns release --adapters FFFFFFF0 FFFFFFF1 FFFFFFF2
+```
+
 ## Real motion
+
+For SocketCAN, complete the assignment and read-only check above first.
+The installed launcher checks that the namespace contains exactly the
+configured physical CAN interfaces and active loopback, with DDS on `lo`.
+The transient capability below allows the pinned driver to configure those
+interfaces. Studio stays on the host without device or network privileges.
 
 The unit deliberately omits `--arm-real`. That flag is the operator's per-run
 authorization and must not be baked into a unit that starts on boot or into a
@@ -214,6 +276,9 @@ a drop-in. Replace the example prefix `/opt/irmv` with the installed prefix:
 ```sh
 sudo systemd-run --unit=irmv-sdk-real --pty --wait --collect \
   --uid=irmv-sdk --gid=irmv-sdk \
+  --property=SupplementaryGroups=irmv-devices \
+  --property=AmbientCapabilities=CAP_NET_ADMIN \
+  --property=CapabilityBoundingSet=CAP_NET_ADMIN \
   --property=NetworkNamespacePath=/run/netns/irmv-dds \
   --property=AssertPathExists=/run/netns/irmv-dds \
   --property=PrivateTmp=yes \

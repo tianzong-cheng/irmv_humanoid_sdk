@@ -681,6 +681,12 @@ set_tests_properties(
   install_sdk_test PROPERTIES LABELS core WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
 )
 
+add_test(
+  NAME can_netns_test
+  COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/unit/can_netns_test.py"
+)
+set_tests_properties(can_netns_test PROPERTIES LABELS core)
+
 # The policy math is pure: it reads a frozen contract, one snapshot and one
 # model action. The fixtures it is exercised against are the very documents the
 # contract test parses.

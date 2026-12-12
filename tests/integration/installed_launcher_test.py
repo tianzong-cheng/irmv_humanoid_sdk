@@ -273,24 +273,30 @@ def main() -> int:
         )
         studio.chmod(0o755)
 
-        # Exercise the installed Real launch path on builds without vendor
-        # hardware too. Only the configured build capability is overridden;
-        # the actual launcher and its two process boundaries are exercised.
+        # Exercise both process boundaries without real hardware. Supply
+        # the configured build capability and an isolated link inventory.
         (work / "instance.json").write_text(
-            json.dumps(dict(schema_version=1, backend="real")) + "\n"
+            json.dumps(dict(schema_version=1, backend="real", buses={"can0": {}})) + "\n"
         )
         config.write_text(
             json.dumps(
                 dict(
                     robot_instance="instance.json",
+                    dds=dict(interface="lo"),
                     telemetry=dict(recorder=dict(enabled=True, directory="records")),
                 )
             )
         )
         for web_args, expected_socket in (
+            ([], None),  # Only loopback, the configured CAN bus is missing.
             (["--web"], "/run/irmv-telemetry/live.sock"),
             ([], ""),
         ):
+            links = [dict(ifname="lo", link_type="loopback", flags=["UP"])]
+            if expected_socket is not None:
+                links.append(
+                    dict(ifname="can0", link_type="can", linkinfo=dict(info_kind="can"))
+                )
             real = subprocess.run(
                 [
                     sys.executable,
@@ -298,7 +304,9 @@ def main() -> int:
                     "import runpy, sys; sys.argv.pop(0); "
                     "sys.path.insert(0, sys.argv[1]); sys.argv.pop(1); "
                     "main = runpy.run_path(sys.argv[0])['main']; "
-                    "main.__globals__['REAL_ENABLED'] = True; sys.exit(main())",
+                    "main.__globals__['REAL_ENABLED'] = True; "
+                    f"main.__globals__['namespace_links'] = lambda: {links!r}; "
+                    "sys.exit(main())",
                     str(entry),
                     str(bin_dir),
                     "--config",
@@ -315,6 +323,11 @@ def main() -> int:
                 text=True,
                 timeout=30,
             )
+            if expected_socket is None:
+                if real.returncode != 1 or "missing ['can0']" not in real.stderr:
+                    print("missing CAN interface was not refused", real.stderr)
+                    return 1
+                continue
             if (
                 real.returncode != 7
                 or studio_started.exists()

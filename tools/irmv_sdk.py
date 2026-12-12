@@ -65,6 +65,42 @@ def require_network_namespace(path):
         )
 
 
+def namespace_links():
+    # Netlink sees the process namespace even when sysfs is a host mount.
+    result = subprocess.run(
+        ["/usr/sbin/ip", "-j", "-d", "link", "show"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode:
+        raise ValueError(f"cannot inspect robot namespace: {result.stderr.strip()}")
+    return json.loads(result.stdout)
+
+
+def check_robot_links(run, instance, links):
+    dds = run.get("dds")
+    buses = instance.get("buses")
+    if not isinstance(dds, dict) or dds.get("interface") != "lo":
+        raise ValueError("isolated Real deployment requires DDS on lo")
+    if not isinstance(buses, dict) or not buses:
+        raise ValueError("isolated Real deployment requires configured CAN buses")
+    found = {link["ifname"]: link for link in links}
+    expected = {"lo", *buses}
+    if set(found) != expected:
+        raise ValueError(
+            f"robot namespace missing {sorted(expected - found.keys())}, "
+            f"unexpected {sorted(found.keys() - expected)}. "
+            "Check irmv-can-netns before launching."
+        )
+    if found["lo"]["link_type"] != "loopback" or "UP" not in found["lo"]["flags"]:
+        raise ValueError("robot namespace loopback is down")
+    for name in buses:
+        link = found[name]
+        kind = link.get("linkinfo", {}).get("info_kind")
+        if link.get("link_type") != "can" or kind != "can":
+            raise ValueError(f"{name} is not a physical SocketCAN interface")
+
+
 def with_studio(studio, command, environment, records_root, config):
     records_root.mkdir(parents=True, exist_ok=True)
     pending_signal = None
@@ -226,6 +262,10 @@ def main():
             raise ValueError(
                 "configure a Real run or choose a config explicitly with --config"
             )
+        if backend == "real":
+            if args.require_network_namespace is None:
+                require_network_namespace("/run/netns/irmv-dds")
+            check_robot_links(data, unit, namespace_links())
         viewer = [
             "--" + flag
             for flag in VIEWER_FLAGS
