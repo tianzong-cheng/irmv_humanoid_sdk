@@ -49,6 +49,7 @@ class ScriptedPort final : public irmv::hardware::DriverPort {
     const char *log = std::getenv("IRMV_TEST_SEND_LOG");
     if (log != nullptr) {
       log_.open(log, std::ios::app);
+      commands_.open(std::string(log) + ".commands", std::ios::app);
     }
   }
 
@@ -132,12 +133,14 @@ class ScriptedPort final : public irmv::hardware::DriverPort {
 
   irmv::hardware::WriteResult EnableMotor(const std::string &,
                                           std::uint32_t) override {
+    commands_ << "enable" << std::endl;
     return irmv::hardware::WriteResult{true, 0};
   }
 
   irmv::hardware::WriteResult SendMotorCommand(const std::string &,
                                                std::uint32_t,
                                                std::uint8_t) override {
+    commands_ << "command" << std::endl;
     return irmv::hardware::WriteResult{true, 0};
   }
 
@@ -151,6 +154,7 @@ class ScriptedPort final : public irmv::hardware::DriverPort {
   std::uint64_t send_count_{0};
   bool opened_{false};
   std::ofstream log_;
+  std::ofstream commands_;
 };
 
 }  // namespace

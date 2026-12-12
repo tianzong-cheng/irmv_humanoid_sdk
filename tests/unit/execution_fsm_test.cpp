@@ -2824,6 +2824,8 @@ class BenchScriptedBackend final : public Backend {
   BenchPose BenchPoseLatest() const override { return pose; }
 
   irmv::protocol::FeedbackSnapshot feedback;
+  bool ReceiveOnly() const noexcept override { return passive; }
+  bool passive{false};
   bool supports_bench{true};
   bool accept_writes{true};
   int write_calls{0};
@@ -2929,6 +2931,48 @@ struct BenchHarness {
   TimeUs now{irmv::test::kFixtureStartUs};
   Sequence next_request{0};
 };
+
+int CheckPassiveRecovery() {
+  BenchHarness h;
+  h.config.backend = "real";
+  h.backend.passive = true;
+  h.feedback.joints[1] = {};
+  h.fsm.Tick(h.now, h.feedback, {}, h.backend);
+  h.now += 30'000'000;
+  h.feedback.joints[0].rx_stamp_us = h.now;
+  h.feedback.imu.rx_stamp_us = h.now;
+  const auto fault = h.fsm.Tick(h.now, h.feedback, {}, h.backend);
+  CHECK(h.fsm.motor_wait_expired());
+  CHECK(fault.state.execution_state == kFault);
+  CHECK(fault.state.output_action == OutputAction::NoDriveOutput);
+  CHECK(!fault.bench_latched && !fault.write_attempted && !fault.arm_requested);
+
+  h.ResetFeedback();
+  CHECK(h.Send(Operation::AcquireSession).results[0].status ==
+        ResultStatus::Applied);
+  CHECK(h.Send(Operation::Reset).results[0].reason ==
+        RejectReason::RecoveryNotReady);
+  h.now += h.config.recovery.healthy_window_us;
+  const auto recovered = h.Step();
+  CHECK(recovered.state.execution_state == kFault);
+  CHECK(!recovered.arm_requested);
+  const auto reset = h.Send(Operation::Reset);
+  CHECK(reset.results[0].status == ResultStatus::Applied);
+  CHECK(reset.state.execution_state == kBoot);
+  CHECK(!reset.arm_requested);
+  CHECK(!h.fsm.motor_wait_expired());
+  CHECK(h.Send(Operation::Damping, true).results[0].status ==
+        ResultStatus::Rejected);
+  h.now += h.config.boot.healthy_window_us;
+  CHECK(h.Step().arm_requested);
+  CHECK(h.backend.write_calls == 0);
+  h.backend.passive = false;
+  CHECK(h.Step().state.execution_state == kBoot);
+  h.now += h.config.boot.healthy_window_us;
+  CHECK(h.Step().state.execution_state == kZeroTorque);
+  CHECK(h.backend.write_calls == 2);
+  return 0;
+}
 
 // Minimal direct driver for the FSM: a healthy feedback template and the
 // scripted write backend, advanced on the configured control period.
@@ -3958,6 +4002,7 @@ int main() {
   CHECK(CheckBootWindowRestart() == 0);
   CHECK(CheckBootDeadline() == 0);
   CHECK(CheckRealMotorWait() == 0);
+  CHECK(CheckPassiveRecovery() == 0);
   CHECK(CheckBootObservedFaults() == 0);
   CHECK(CheckBootRequiresImu() == 0);
   CHECK(CheckRequestIdempotency() == 0);

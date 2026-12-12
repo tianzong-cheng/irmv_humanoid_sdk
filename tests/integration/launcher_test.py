@@ -443,6 +443,7 @@ def main() -> int:
         if (
             result.returncode != 0
             or "Runtime in Fault" not in result.stderr
+            or "receive-only" not in result.stderr
             or "application-marker" not in result.stdout
             or "runtime is still running" not in result.stdout
         ):

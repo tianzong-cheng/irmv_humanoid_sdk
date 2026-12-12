@@ -357,7 +357,7 @@ and they are the same runtime command rejection threshold described above.
 
 Inside the boot grace window a **required sample that has never been observed at
 all** - no receive stamp, no driver error, and the documented default zeros -
-keeps the machine in `BOOT` commanding zero torque and publishing
+keeps the machine in `BOOT` publishing
 `healthy=false` until the first frame arrives. Waiting for a first frame is
 neither health nor a fault: the runtime never fabricates a valid zero
 measurement. A disconnected sample with nondefault values is not excused as
@@ -374,10 +374,17 @@ grace. Each motor starts its frequency grace on first observation, and a
 coupled frequency starts when both members have reported. Freshness checks
 keep their original deadlines. Once all motors report, the self-check gets
 its configured deadline and must satisfy the usual healthy window.
+Real Boot starts in receive-only mode with `NoDriveOutput`, no drive commands
+and no accepted write. Only after the healthy window does the authorized
+runtime submit zero, enable each motor and submit zero again. Boot then
+requires another healthy window under normal zero-torque writes.
 
 If a first motor frame is still missing at 30 seconds, Fault latches and
 the launcher keeps supervision and telemetry running. Reconnection alone
-cannot clear Fault. A startup write rejection still follows the failure path.
+updates the live pose but cannot clear Fault. An explicit matching Reset
+after healthy recovery returns the passive runtime to Boot for the full
+activation checks. Shutdown before activation sends no motor commands.
+After activation, write rejection, fallback and Fault handling are unchanged.
 
 The excuse is **per required input and lasts exactly until its first frame**:
 the runtime records whether each joint and the required IMU has ever delivered

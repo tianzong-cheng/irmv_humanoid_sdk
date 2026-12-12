@@ -2355,29 +2355,28 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
     return kExitStartupError;
   }
 
-  // Real arming is the last startup step: the logger, recorder, signal
-  // handlers and transport are already running, so a failure can be torn down
-  // completely and a stop observed in time leaves the device unarmed.
-  if (real_selected) {
-    if (auto *real_backend =
-            dynamic_cast<hardware::RealBackend *>(backend.get());
-        real_backend != nullptr) {
-      real_backend->SetStopRequested([]() noexcept {
-        return g_stop_requested.load(std::memory_order_relaxed);
-      });
+  auto *real = dynamic_cast<hardware::RealBackend *>(backend.get());
+  const auto abort_arming = [&]() {
+    if (external_transport) external_transport->Stop();
+    transport.Stop();
+    if (recorder) {
+      static_cast<void>(recorder->Stop());
+      recorder.reset();
     }
-    const auto abort_arming = [&]() {
-      if (external_transport) external_transport->Stop();
-      transport.Stop();
-      if (recorder) {
-        static_cast<void>(recorder->Stop());
-        recorder.reset();
-      }
-      logger.Stop();
-      trace.reset();
-      backend->Close();
-      return kExitStartupError;
-    };
+    logger.Stop();
+    trace.reset();
+    backend->Close();
+    return kExitStartupError;
+  };
+  // Real opens for reception only. Activation follows passive Boot checks.
+  if (real_selected) {
+    if (!real) {
+      StderrLine("robot_runtime: missing Real backend\n");
+      return abort_arming();
+    }
+    real->SetStopRequested([]() noexcept {
+      return g_stop_requested.load(std::memory_order_relaxed);
+    });
     if (g_stop_requested.load(std::memory_order_relaxed)) {
       StderrLine(
           "robot_runtime: a stop was requested during startup; the real "
@@ -2385,10 +2384,7 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
       return abort_arming();
     }
     try {
-      backend->Initialize();
-      if (auto *real = dynamic_cast<hardware::RealBackend *>(backend.get())) {
-        real->Arm();
-      }
+      real->Initialize();
     } catch (const std::exception &error) {
       StderrFormat("robot_runtime: backend start failed: %s\n", error.what());
       return abort_arming();
@@ -2649,12 +2645,24 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
       }
     }
 
+    // Keep synchronous vendor activation outside the FSM. A stop racing
+    // this check is also checked between submissions by RealBackend.
+    if (result.arm_requested && real && !stop_requested) {
+      try {
+        real->Arm();
+      } catch (const std::exception &error) {
+        StderrFormat("robot_runtime: startup failed: %s\n", error.what());
+        return abort_arming();
+      }
+    }
+
     // Report the completed tick, not the BootCompleted event: a write
     // rejection can latch a fault on that same tick.
     if (startup_pending) {
       const auto state = result.state.execution_state;
       if (state == protocol::ExecutionState::Fault &&
-          fsm.motor_wait_expired() && result.write_result.accepted) {
+          fsm.motor_wait_expired() && backend->ReceiveOnly() &&
+          !result.write_attempted) {
         StderrLine("robot_runtime: startup motor-timeout\n");
         startup_pending = false;
       } else if (state == protocol::ExecutionState::Fault) {
@@ -2678,12 +2686,14 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
       shutdown.FlushNotice();
     }
     // A stop signal can end a standalone process without clearing its Fault.
-    // The tick already attempted zero torque and the usual fallback.
+    // An unarmed device closes without even a zero frame.
     // Simulation still requires the coordinator's shutdown proof.
     const bool fault_shutdown =
         stop_requested && !simulation_driver &&
         fsm.execution_state() == protocol::ExecutionState::Fault;
-    if (stop_requested && (fault_shutdown || shutdown.MayExit(result, fsm))) {
+    const bool passive_shutdown = stop_requested && backend->ReceiveOnly();
+    if (stop_requested && (passive_shutdown || fault_shutdown ||
+                           shutdown.MayExit(result, fsm))) {
       if (simulation_driver) {
         const auto end = simulation::DriverHostUs() +
                          config.simulation->host_phase_timeout_us;
@@ -2729,7 +2739,11 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
       }
       trace.reset();
       backend->Close();
-      if (fault_shutdown) {
+      if (passive_shutdown) {
+        StderrLine("robot_runtime: receive-only shutdown; no motor commands "
+                   "sent; hardware stop unconfirmed\n");
+        if (!recorder_stopped) return EXIT_FAILURE;
+      } else if (fault_shutdown) {
         StderrLine(result.write_result.accepted
                        ? "robot_runtime: shutdown with latched fault: "
                          "zero torque accepted by host; "
