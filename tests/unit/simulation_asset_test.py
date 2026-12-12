@@ -850,8 +850,8 @@ class AssetTest(unittest.TestCase):
             self.assertEqual(joints["test_right"]["torque_limit"], 300.0)
             self.assertEqual(joints["test_left"]["velocity_limit"], 40.0)
             self.assertEqual(joints["test_left"]["torque_limit"], 400.0)
-            self.assertEqual(joints["test_left"]["position_min"], -1.0)
-            self.assertEqual(joints["test_left"]["position_max"], 1.0)
+            self.assertEqual(joints["test_left"]["position_min"], -3.0)
+            self.assertEqual(joints["test_left"]["position_max"], 3.0)
             self.assertEqual(
                 [joint["name"] for joint in prepared_model["joints"]],
                 ["test_right", "test_left"],

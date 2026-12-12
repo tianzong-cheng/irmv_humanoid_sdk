@@ -387,18 +387,6 @@ def _prepare_asset(
     if imu_link is not None and imu_link not in links:
         raise ValueError("IMU link is not in the URDF: " + str(imu_link))
     model_id = root.get("name") or urdf.stem
-    urdf_limits = {}
-    for name in engine_names:
-        limit = movable[name].find("limit")
-        if limit is None:
-            raise ValueError(f"URDF joint {name} has no limit")
-        try:
-            urdf_limits[name] = (
-                float(limit.get("lower")),
-                float(limit.get("upper")),
-            )
-        except (TypeError, ValueError):
-            raise ValueError(f"URDF joint {name} has invalid limits") from None
     q = initial_stance(engine_names, movable, initial_pose)
     # Fail closed before creating any output: the model document is the
     # authoritative source of physical velocity/torque requirements.
@@ -612,7 +600,6 @@ def _prepare_asset(
         model_id=model_id,
         names=engine_names,
         q=q,
-        urdf_limits=urdf_limits,
         physical_limits=physical_limits,
         base_body=base_body,
         imu_site="imu",
@@ -735,7 +722,6 @@ def prepare(
     )
     model_id = model_id or document.get("model_id") or bundle["model_id"]
     names = bundle["names"]
-    urdf_limits = bundle["urdf_limits"]
     physical_limits = bundle["physical_limits"]
     revision = revision or document.get("revision") or "1"
     path = bundle["path"]
@@ -793,17 +779,17 @@ def prepare(
     cfg["telemetry"]["directory"] = str(output / "logs")
     (output / "logs").mkdir()
     cfg["robot_instance"] = "instance.json"
-    # The model carries the mechanical position range from the URDF and the
-    # physical velocity/torque requirements. Neither is guessed from run
-    # safety limits: the model document is authoritative for velocity/torque.
+    # SDK position limits come from the input model; URDF limits apply to
+    # the separately prepared physics model.
+    model_joints = {joint["name"]: joint for joint in document["joints"]}
     joints = []
     for name, (velocity, torque) in zip(names, physical_limits):
-        lower, upper = urdf_limits[name]
+        joint = model_joints[name]
         joints.append(
             dict(
                 name=name,
-                position_min=lower,
-                position_max=upper,
+                position_min=joint["position_min"],
+                position_max=joint["position_max"],
                 velocity_limit=velocity,
                 torque_limit=torque,
             )
@@ -873,7 +859,7 @@ def main():
     p.add_argument(
         "--model",
         required=True,
-        help="model document supplying joint order, names and velocity/torque limits",
+        help="model document supplying joint order, names and SDK limits",
     )
     p.add_argument(
         "--run",
