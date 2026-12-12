@@ -687,6 +687,12 @@ add_test(
 )
 set_tests_properties(can_netns_test PROPERTIES LABELS core)
 
+add_test(
+  NAME irmv_shortcut_test
+  COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/unit/irmv_shortcut_test.py"
+)
+set_tests_properties(irmv_shortcut_test PROPERTIES LABELS core TIMEOUT 30)
+
 # The policy math is pure: it reads a frozen contract, one snapshot and one
 # model action. The fixtures it is exercised against are the very documents the
 # contract test parses.

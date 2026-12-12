@@ -9,10 +9,58 @@ itself.
 | Installed path | Purpose |
 | --- | --- |
 | `lib/systemd/system/irmv-sdk.service` | Unit for a terminal-driven SDK session in the administrator-provisioned `/run/netns/irmv-dds` namespace. It is **not armed** for real motion and is **not a daemon**. |
+| `bin/irmv` | Manual shortcuts for the Real SDK and Studio on a provisioned robot. |
 | `bin/irmv-can-netns` | Check and assign PEAK PCAN-USB Pro FD channels to the robot namespace or return them to the host. |
 | `lib/tmpfiles.d/irmv.conf` | Creates `/run/lock/irmv` with mode `0700` and the `irmv-sdk` service user. |
 | `lib/udev/rules.d/99-irmv-usbcan.rules` | Grants the `irmv-devices` group access to the configured CAN-FD adapter and IMU USB ids. |
 | `share/irmv/README.md` | This file. |
+
+## Daily shortcuts
+
+After the [Real motion](#real-motion) and [Live Studio](#live-studio) setup,
+the robot package provides `/opt/irmv/bin/irmv`. It uses the installed SDK
+account, group, device group and run configuration. Run it as your normal
+user with Bash, curl, systemd and sudo available. To put it on your PATH
+once, if you have no existing `irmv` shortcut, run
+
+```sh
+mkdir -p "$HOME/.local/bin"
+ln -s /opt/irmv/bin/irmv "$HOME/.local/bin/irmv"
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Use the stable prefix so upgrades follow the current release. Keep
+`~/.local/bin` on your shell PATH for future sessions.
+
+| Command | Effect |
+| --- | --- |
+| `irmv studio` | Start or reuse Studio and print its loopback URL. |
+| `irmv start --arm-real` | Wait for Studio, then launch the interactive Real SDK with telemetry. |
+| `irmv sdk --arm-real` | Launch only the interactive Real SDK with telemetry. |
+| `irmv status` | Show both transient service states. |
+| `irmv stop` | Stop the SDK, verify it is inactive, then stop Studio. Already inactive services are skipped. |
+
+Each `--arm-real` invocation authorizes motor activation after readiness
+checks. Verify the independent hardware e-stop before starting. The SDK uses
+`--web --stop-all --locomotion-source none` in the provisioned `irmv-dds`
+namespace. Studio stays running after SDK exit. Use a second terminal for
+`status` or `stop` during an interactive run. Stopping services cannot confirm
+a physical stop. The shortcut never moves CAN devices or enables boot units.
+
+From a checkout, `./tools/irmv` works with an existing standard deployment
+at `/opt/irmv` or a prefix selected by `IRMV_PREFIX`. For customized service
+accounts use the installed command. Both forms accept absolute paths in
+`IRMV_CONFIG` and `IRMV_RECORDS_ROOT` (default `/var/lib/irmv/logs`).
+Match the records root to the run configuration.
+
+Studio uses installed files by default. For temporary local testing, the
+following optional absolute paths add read-only mounts only when Studio starts.
+Use trusted files and restart Studio between runs to pick up changes.
+
+- `IRMV_STUDIO_LIGHT_DIR` points to a matching `irmv_v3_fixed_neck.urdf`
+  and a `meshes/` directory with the installed STL filenames.
+- `IRMV_STUDIO_DEV_ROOT` points to a checkout with a compatible
+  `build/robot/web_record_query` and `tools/experiment_web/live_store.py`.
 
 ## Install prefix and staging
 

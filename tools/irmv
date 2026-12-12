@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Manual shortcuts for this robot. No persistent service or boot authorization.
+set -euo pipefail
+
+# Robot installs substitute the deployment identity and use sibling programs.
+# The checkout can also drive an existing standard installation.
+sdk_user='@IRMV_SERVICE_USER@'
+sdk_group='@IRMV_SERVICE_GROUP@'
+device_group='@IRMV_DEVICE_GROUP@'
+config='@IRMV_LAUNCH_CONFIG@'
+if [[ $sdk_user == @* ]]; then
+    sdk_user=irmv-sdk
+    sdk_group=irmv-sdk
+    device_group=irmv-devices
+    bin="${IRMV_PREFIX:-/opt/irmv}/bin"
+    config=../etc/irmv/run.json
+else
+    bin=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
+fi
+bin=$(realpath -m "$bin")
+if [[ $config != /* ]]; then config="$bin/$config"; fi
+config=$(realpath -m "${IRMV_CONFIG:-$config}")
+records="${IRMV_RECORDS_ROOT:-/var/lib/irmv/logs}"
+studio_url=http://127.0.0.1:8765/
+ns=/run/netns/irmv-dds
+usage() {
+    cat <<'EOF'
+Usage:
+  irmv start --arm-real   Start Studio if needed, then the interactive Real SDK
+  irmv studio             Start Studio if needed and print its URL
+  irmv sdk --arm-real     Start only the interactive Real SDK with live telemetry
+  irmv stop               Stop the Real SDK, then Studio
+  irmv status             Show both service states
+
+--arm-real authorizes motor activation when startup checks pass.
+Studio stays running after SDK exit.
+EOF
+}
+fail() { echo "irmv: $*" >&2; exit 1; }
+active() { systemctl is-active --quiet "$1.service"; }
+studio_ready() {
+    curl --noproxy '*' --max-time 2 -fsS -o /dev/null "$studio_url" 2>/dev/null
+}
+check_install() {
+    [[ -x "$bin/$1" ]] || fail "Missing installed program: $bin/$1"
+    [[ -f "$config" ]] || fail "Missing run configuration: $config"
+}
+start_studio() {
+    if ! active irmv-studio; then
+        check_install irmv_experiment_web
+        local light="${IRMV_STUDIO_LIGHT_DIR:-}" dev="${IRMV_STUDIO_DEV_ROOT:-}"
+        local share="$bin/../share/irmv" mesh
+        local -a overrides=()
+        if [[ -n $light ]]; then
+            local description
+            description=$(realpath "$share/robot_description")
+            cmp -s "$light/irmv_v3_fixed_neck.urdf" "$description/irmv_v3_fixed_neck.urdf" ||
+                fail "Simplified mesh URDF differs from the installed fixed-neck URDF."
+            for mesh in "$description"/meshes/*.stl; do
+                [[ -s "$light/meshes/${mesh##*/}" ]] || fail "Missing simplified mesh: ${mesh##*/}"
+            done
+            overrides+=(-p "BindReadOnlyPaths=$light/meshes:$description/meshes")
+        fi
+        if [[ -n $dev ]]; then
+            local web
+            web=$(realpath "$share/experiment-web/experiment_web")
+            [[ -x "$dev/build/robot/web_record_query" && -r "$dev/tools/experiment_web/live_store.py" ]] ||
+                fail "Missing Studio development files under $dev"
+            overrides+=(-p "BindReadOnlyPaths=$dev/build/robot/web_record_query:$bin/web_record_query"
+                        -p "BindReadOnlyPaths=$dev/tools/experiment_web/live_store.py:$web/live_store.py")
+        fi
+        sudo systemd-run --unit=irmv-studio --collect \
+            --uid=irmv-studio --gid="$sdk_group" \
+            -p WorkingDirectory=/var/lib/irmv \
+            -p RuntimeDirectory=irmv-telemetry -p RuntimeDirectoryMode=0750 \
+            -p StateDirectory=irmv-studio -p StateDirectoryMode=0700 \
+            -p UMask=0077 -p PrivateDevices=yes -p NoNewPrivileges=yes \
+            -p ProtectSystem=strict -p ProtectHome=yes "${overrides[@]}" \
+            "$bin/irmv_experiment_web" --robot \
+            --config "$config" \
+            --records-root "$records" --data-dir /var/lib/irmv-studio
+    fi
+    for attempt in {1..40}; do
+        if active irmv-studio && studio_ready; then
+            echo "Studio: $studio_url"
+            return
+        fi
+        sleep 0.25
+    done
+    fail "Studio did not respond. Check journalctl -u irmv-studio -n 20"
+}
+check_sdk() {
+    check_install irmv-sdk
+    [[ -e "$ns" ]] || fail "Robot namespace $ns is missing. Check the isolated CAN setup."
+    if active irmv-sdk-real; then fail 'The Real SDK is already running.'; fi
+}
+start_sdk() {
+    echo 'Starting Real SDK. Motor activation authorized after readiness checks.'
+    exec sudo systemd-run --unit=irmv-sdk-real --pty --wait --collect \
+        --uid="$sdk_user" --gid="$sdk_group" \
+        -p "SupplementaryGroups=$device_group" \
+        -p AmbientCapabilities=CAP_NET_ADMIN -p CapabilityBoundingSet=CAP_NET_ADMIN \
+        -p "NetworkNamespacePath=$ns" -p "AssertPathExists=$ns" \
+        -p PrivateTmp=yes -p NoNewPrivileges=yes -p ProtectHome=yes \
+        -p ProtectSystem=full -p StateDirectory=irmv -p ReadWritePaths=/run/lock/irmv \
+        -p WorkingDirectory=/var/lib/irmv -p TimeoutStopSec=30 \
+        "$bin/irmv-sdk" --config "$config" \
+        --require-network-namespace "$ns" --arm-real --web --stop-all --locomotion-source none
+}
+stop_service() {
+    local unit="$1.service" state
+    state=$(systemctl show -p ActiveState --value "$unit") || fail "Cannot check $unit"
+    if [[ $state == inactive ]]; then
+        echo "$unit already inactive"
+        return
+    fi
+    echo "Stopping $unit..."
+    # A transient unit can disappear while sudo waits for authentication.
+    sudo systemctl stop "$unit" || true
+    state=$(systemctl show -p ActiveState --value "$unit") || fail "Cannot verify $unit"
+    [[ $state == inactive ]] || fail "$unit is still $state"
+    echo "$unit stopped"
+}
+case "${1:-}" in
+    start|sdk)
+        [[ $# == 2 && $2 == --arm-real ]] || fail "Usage: irmv $1 --arm-real"
+        check_sdk
+        if [[ $1 == start ]]; then start_studio; fi
+        start_sdk ;;
+    studio)
+        [[ $# == 1 ]] || fail 'Usage: irmv studio'
+        start_studio ;;
+    stop)
+        [[ $# == 1 ]] || fail 'Usage: irmv stop'
+        stop_service irmv-sdk-real
+        stop_service irmv-studio ;;
+    status)
+        [[ $# == 1 ]] || fail 'Usage: irmv status'
+        for unit in irmv-studio irmv-sdk-real; do
+            printf '%s: ' "$unit"
+            systemctl is-active "$unit.service" || true
+        done ;;
+    ''|-h|--help) usage ;;
+    *) usage >&2; exit 2 ;;
+esac

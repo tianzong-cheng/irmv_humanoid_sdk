@@ -183,7 +183,10 @@ if(IRMV_INSTALL_PACKAGING)
   if(IRMV_HAS_REAL_BACKEND)
     configure_file("${PROJECT_SOURCE_DIR}/tools/can_netns.py"
                    "${CMAKE_CURRENT_BINARY_DIR}/irmv-can-netns" @ONLY)
+    configure_file("${PROJECT_SOURCE_DIR}/tools/irmv"
+                   "${CMAKE_CURRENT_BINARY_DIR}/irmv" @ONLY)
     install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/irmv-can-netns"
+                     "${CMAKE_CURRENT_BINARY_DIR}/irmv"
             DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT irmv-packaging)
   endif()
   set(_irmv_service_unit_template
