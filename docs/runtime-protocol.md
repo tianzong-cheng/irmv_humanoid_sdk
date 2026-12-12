@@ -366,6 +366,19 @@ observed disconnections and overspeed on connected joints fault immediately,
 inside the window as well, and a machine that never receives a frame faults when
 the grace or the boot deadline expires.
 
+Real has a separate **30-second first motor frame deadline** starting on
+the first Boot tick. Only never-observed motors can extend the wait. A fresh,
+in-bounds member of an incomplete parallel pair keeps both logical angles
+unavailable until its partner reports. The required IMU retains the configured
+grace. Each motor starts its frequency grace on first observation, and a
+coupled frequency starts when both members have reported. Freshness checks
+keep their original deadlines. Once all motors report, the self-check gets
+its configured deadline and must satisfy the usual healthy window.
+
+If a first motor frame is still missing at 30 seconds, Fault latches and
+the launcher keeps supervision and telemetry running. Reconnection alone
+cannot clear Fault. A startup write rejection still follows the failure path.
+
 The excuse is **per required input and lasts exactly until its first frame**:
 the runtime records whether each joint and the required IMU has ever delivered
 a sample, so a joint or an IMU that goes missing *after* it was observed - its

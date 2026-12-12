@@ -227,10 +227,18 @@ A runtime-only build (`-DIRMV_BUILD_APPLICATION=OFF`) builds `robot_runtime`
 without ONNX Runtime or the upper process. The maintenance program is built with
 `-DIRMV_BUILD_MAINTENANCE=ON` (requires the real backend); writes are restricted
 to an [isolated single-actuator bench](docs/maintenance.md). `tools/sdk_launch.py`
-starts the application only after the runtime reports readiness. A reported
-startup fault is printed immediately and the launcher requests runtime shutdown
-without starting the application. If the runtime reports neither outcome, the
-launcher still uses a readiness timeout (20 seconds by default).
+normally starts the application after the runtime reports readiness.
+On Real, Boot waits up to 30 seconds for each motor's first frame, measured
+from the first tick. If any are still missing, the runtime latches Fault and
+continues commanding zero torque. The launcher starts supervision in Fault.
+With recording enabled, use the installed launcher's `--web` option and
+open **Bench maintenance** in the separate host Studio service to see the
+partial pose. Studio still needs a fresh IMU and at least one valid joint.
+Reconnection updates the display. Recovery still requires healthy feedback
+and an explicit Reset. Real arming can enable drives before this wait begins.
+
+Other startup faults still request shutdown. The launcher allows 30 extra
+seconds for Real in addition to the usual readiness timeout (default 20 s).
 After the application exits, the launcher leaves the runtime running unless
 `--stop-all` was given. `--stop-all` sends `SIGTERM`; it is not an independent
 safety path or a guarantee of a physical stop.

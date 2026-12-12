@@ -819,6 +819,14 @@ protocol::FeedbackSnapshot RealBackend::Read(protocol::TimeUs now_us) {
     FeedbackFault &fault = feedback_faults_[feedback_fault_count_];
     fault.detail.condition = protocol::FaultCondition::None;
     fault.binding_cause = BindingFaultCause::None;
+    if (IsAbsent(a) != IsAbsent(b)) {
+      const auto &present = IsAbsent(a) ? b : a;
+      group.awaiting_partner =
+          present.valid && present.connected && present.error_code == 0 &&
+          IsFreshForRead(present.rx_stamp_us, now_us,
+                         config_.timeouts.feedback_us) &&
+          JointWithinLimits(present, IsAbsent(a) ? 1 : 0, binding, fault);
+    }
     if (!AssessPair(binding, a, b, now_us, config_.timeouts.feedback_us,
                     &logical, &state.jacobian,
                     static_cast<std::uint32_t>(index), fault)) {

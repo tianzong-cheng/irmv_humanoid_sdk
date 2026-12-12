@@ -426,6 +426,30 @@ def main() -> int:
         finally:
             kill_reported_runtime(armed.stdout + armed.stderr)
 
+        # The timeout leaves the faulted runtime available to the supervisor.
+        timed_out = workspace / "motor_timeout.py"
+        write(
+            timed_out,
+            """\
+            #!/usr/bin/env python3
+            import time
+            print("robot_runtime: startup motor-timeout", flush=True)
+            time.sleep(60)
+            """,
+        )
+        result = run_launcher(
+            source, workspace, timed_out, marker_app, extra=("--arm-real", "--stop-all")
+        )
+        if (
+            result.returncode != 0
+            or "Runtime in Fault" not in result.stderr
+            or "application-marker" not in result.stdout
+            or "runtime is still running" not in result.stdout
+        ):
+            kill_reported_runtime(result.stdout + result.stderr)
+            print("FAIL: motor timeout ended supervision", result.stdout, result.stderr)
+            return 1
+
         # A cancellation during an armed startup reaches the detached runtime
         # (its own handlers are installed before device access), the application
         # is never started, and the launcher does not claim a physical stop.

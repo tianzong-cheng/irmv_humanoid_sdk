@@ -199,7 +199,8 @@ double ClampToLimit(double value, double limit) {
 }  // namespace
 
 void FeedbackObservation::Observe(const protocol::FeedbackSnapshot &feedback,
-                                  std::size_t joint_count) {
+                                  std::size_t joint_count,
+                                  protocol::TimeUs now_us) {
   if (joint_count > protocol::kMaxJoints) {
     joint_count = protocol::kMaxJoints;
   }
@@ -209,7 +210,8 @@ void FeedbackObservation::Observe(const protocol::FeedbackSnapshot &feedback,
     // Anything that is not the all-default shape of an input that never
     // delivered a frame is a sample, so the first erroneous frame counts as
     // observed and is judged instead of being excused by the grace window.
-    if (!IsJointSampleAbsent(feedback.joints[index])) {
+    if (!joints[index] && !IsJointSampleAbsent(feedback.joints[index])) {
+      frequency_start_us[index] = now_us;
       joints[index] = true;
     }
   }
@@ -224,7 +226,8 @@ void FeedbackObservation::Observe(const protocol::FeedbackSnapshot &feedback,
 void CheckFeedback(const configuration::RuntimeConfig &config,
                    const protocol::FeedbackSnapshot &feedback,
                    protocol::TimeUs now_us, bool boot_grace,
-                   const FeedbackObservation &observed, SafetyReport &report) {
+                   const FeedbackObservation &observed, SafetyReport &report,
+                   bool real_boot) {
   // Reset only the verdict fields and the container lengths. The detail
   // storage is overwritten entry by entry as observations are appended, so a
   // reused report neither reconstructs the 1024-entry batch on every tick nor
@@ -280,7 +283,10 @@ void CheckFeedback(const configuration::RuntimeConfig &config,
     // one that was observed before is judged by this absent sample like any
     // other invalid feedback. The boot deadline stays the backstop, because
     // outside the window an absent sample faults anyway.
-    if (boot_grace && !observed.joints[index] && IsJointSampleAbsent(joint)) {
+    const bool allow_absence =
+        real_boot ? observed.waiting_for_motors : boot_grace;
+    if (allow_absence && !observed.joints[index] &&
+        IsJointSampleAbsent(joint)) {
       report.awaiting_feedback = true;
       continue;
     }
@@ -288,7 +294,11 @@ void CheckFeedback(const configuration::RuntimeConfig &config,
     const bool disconnected = !joint.connected;
     // A disconnect explains missing or invalid measurements. Driver status
     // is independent and is checked even when the joint is disconnected.
-    const bool invalid = !disconnected && !joint.valid;
+    // A healthy actuator with no partner has no logical measurement. Keep
+    // both slots invalid for control and Studio while waiting for the pair.
+    const bool waiting_pair = real_boot && observed.waiting_for_motors &&
+                              observed.awaiting_partner[index];
+    const bool invalid = !disconnected && !joint.valid && !waiting_pair;
     const bool non_finite = !disconnected && !IsJointSampleFinite(joint);
     if (disconnected || invalid || non_finite) {
       report.feedback_invalid = true;
@@ -345,7 +355,11 @@ void CheckFeedback(const configuration::RuntimeConfig &config,
     }
     if (!disconnected && joint.freq_hz < config.boot.minimum_frequency_hz) {
       report.frequency_low = true;
-      if (!boot_grace) {
+      // The first frame cannot provide an inter-frame frequency estimate.
+      const bool warming_up = real_boot && observed.joints[index] &&
+                             now_us - observed.frequency_start_us[index] <=
+                                 config.boot.frequency_grace_us;
+      if (!boot_grace && !warming_up) {
         report.feedback_invalid = true;
         fault = true;
         RaiseReason(&reason, protocol::FaultReason::FeedbackInvalid);

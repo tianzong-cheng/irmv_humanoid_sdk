@@ -310,6 +310,57 @@ int CheckIncompleteSnapshotFaults() {
 
 // ---- (d) boot rules ------------------------------------------------------
 
+int CheckRealMotorWait() {
+  auto config = RuntimeFixture::LoadFixtureConfig();
+  config.backend = "real";
+  {
+    RuntimeFixture f(config);
+    f.SetJointAbsent(1, true);
+    f.Step();
+    f.AdvanceClock(29'999'999);
+    f.Step();
+    CHECK(f.state().execution_state == kBoot);
+    CHECK(!f.state().healthy);
+    CHECK(IsZeroTorque(f.last_tick().output));
+    f.AdvanceClock(1);
+    f.Step();
+    CHECK(f.fsm().motor_wait_expired());
+    CHECK(f.state().execution_state == kFault);
+    CHECK(f.state().faults.details[0].condition ==
+          FaultCondition::JointDisconnected);
+    CHECK(IsZeroTorque(f.last_tick().output));
+    f.SetJointAbsent(1, false);
+    f.Advance(200'000);
+    CHECK(f.state().execution_state == kFault);
+    CHECK(f.state().feedback.joints[1].valid);
+    CHECK(IsZeroTorque(f.last_tick().output));
+  }
+  {
+    RuntimeFixture f(config);
+    f.SetJointAbsent(1, true);
+    f.Step();
+    f.AdvanceClock(29'950'000);
+    f.SetJointAbsent(1, false);
+    f.mutable_feedback().joints[1].freq_hz = 0;
+    f.Step();
+    CHECK(f.state().execution_state == kBoot);
+    f.SetJointFrequency(irmv::test::kFixtureFrequencyHz);
+    f.Advance(config.boot.healthy_window_us + f.ControlPeriodUs());
+    CHECK(f.state().execution_state == kZeroTorque);
+  }
+  {
+    RuntimeFixture f(config);
+    f.SetJointAbsent(1, true);
+    f.Step();
+    f.AdvanceClock(3'000'000);
+    f.SetJointAbsent(0, true);
+    f.Step();
+    CHECK(f.state().execution_state == kFault);
+    CHECK(!f.fsm().motor_wait_expired());
+  }
+  return 0;
+}
+
 int CheckBootWindow() {
   RuntimeFixture f;
   // The window is boot.healthy_window_us = 100000 us of consecutive healthy
@@ -3906,6 +3957,7 @@ int main() {
   CHECK(CheckBootWindow() == 0);
   CHECK(CheckBootWindowRestart() == 0);
   CHECK(CheckBootDeadline() == 0);
+  CHECK(CheckRealMotorWait() == 0);
   CHECK(CheckBootObservedFaults() == 0);
   CHECK(CheckBootRequiresImu() == 0);
   CHECK(CheckRequestIdempotency() == 0);

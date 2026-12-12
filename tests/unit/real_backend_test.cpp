@@ -1135,6 +1135,11 @@ int main() {
     CHECK(feedback.joints[1].rx_stamp_us == 0);
     CHECK(!feedback.joints[1].valid);
 
+    CHECK(backend.ParallelFeedbackLatest()->bindings[0].awaiting_partner);
+    script->snapshot.joints[0].error_code = 1;
+    backend.Read(1000);
+    CHECK(!backend.ParallelFeedbackLatest()->bindings[0].awaiting_partner);
+
     // Never observed at all: the documented all-default shape survives.
     script->snapshot = irmv::protocol::FeedbackSnapshot{};
     script->snapshot.count = 2;

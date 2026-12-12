@@ -7,6 +7,7 @@ Usage: real_backend_contract_test.py <helper> <source directory>
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -66,8 +67,10 @@ def receive_stamp_is_before_tick(line):
 
 
 class Runtime:
-    def __init__(self, helper, config, workspace, script, arm=True):
+    def __init__(self, helper, config, workspace, script, arm=True, live=None):
         environment = dict(os.environ)
+        if live:
+            environment["IRMV_WEB_TELEMETRY_SOCKET"] = str(live)
         environment["IRMV_TEST_SCRIPT"] = script
         environment["IRMV_LOCK_DIR"] = str(workspace / "locks")
         environment["IRMV_TEST_SEND_LOG"] = str(workspace / f"{script}.jsonl")
@@ -376,6 +379,48 @@ def main() -> int:
             finally:
                 if runtime.process.poll() is None:
                     runtime.stop()
+                runtime.reader.join(timeout=5)
+
+        # A missing first frame must outlast the launcher's old 20 s timeout.
+        # Observe the same live outlet that feeds Studio across the transition.
+        document = load_json(imu_config)
+        document["telemetry"]["recorder"]["enabled"] = True
+        partial = workspace / "partial.json"
+        partial.write_text(json.dumps(document), encoding="utf-8")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as live:
+            path = workspace / "live.sock"
+            live.bind(str(path))
+            live.settimeout(3)
+            runtime = Runtime(helper, partial, workspace, "motor-missing", live=path)
+            try:
+                first = None
+                faults = []
+                deadline = time.monotonic() + 38
+                while time.monotonic() < deadline and len(faults) < 3:
+                    packet = json.loads(live.recv(65536))
+                    if packet["kind"] != "sample":
+                        continue
+                    row = packet["payload"]
+                    stamp = int(row["stamp_us"])
+                    if first is None:
+                        first = stamp
+                    if row["execution_state"] == 4:
+                        faults.append(stamp)
+                    elif row["execution_state"] != 0 or faults:
+                        raise AssertionError(f"unexpected state: {row}")
+                    if row["joint_valid"] != [True, False] or row["output_action"] != 0:
+                        raise AssertionError(f"unexpected partial pose: {row}")
+                check(
+                    len(faults) == 3
+                    and faults[0] - first >= 29_900_000
+                    and faults[-1] > faults[0]
+                    and runtime.wait_for("startup motor-timeout", timeout=2)
+                    and runtime.process.poll() is None,
+                    "motor timeout did not preserve telemetry in Fault\n"
+                    + runtime.output(),
+                )
+            finally:
+                runtime.stop()
                 runtime.reader.join(timeout=5)
 
         # The real DDS handshake enters Tracking and a nonzero target reaches

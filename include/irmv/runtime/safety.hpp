@@ -27,12 +27,17 @@ namespace irmv::runtime {
 struct FeedbackObservation {
   std::array<bool, protocol::kMaxJoints> joints{};
   bool imu{false};
+  // Real only. A newly arrived motor (or newly formed pair) needs a
+  // second frame to measure frequency. This never extends freshness.
+  std::array<protocol::TimeUs, protocol::kMaxJoints> frequency_start_us{};
+  std::array<bool, protocol::kMaxJoints> awaiting_partner{};
+  bool waiting_for_motors{false};
 
   // Marks every required input this snapshot carries a sample for. A sample is
   // an observation when it is not the documented all-default shape of an input
   // that has never delivered a frame.
   void Observe(const protocol::FeedbackSnapshot &feedback,
-               std::size_t joint_count);
+               std::size_t joint_count, protocol::TimeUs now_us = 0);
 };
 
 struct SafetyReport {
@@ -121,7 +126,8 @@ protocol::ValidationResult ValidateTrackingCommand(
 void CheckFeedback(const configuration::RuntimeConfig &config,
                    const protocol::FeedbackSnapshot &feedback,
                    protocol::TimeUs now_us, bool boot_grace,
-                   const FeedbackObservation &observed, SafetyReport &report);
+                   const FeedbackObservation &observed, SafetyReport &report,
+                   bool real_boot = false);
 
 // Computes the torque command for tracking. Any malformed, out of range or
 // non-finite input rejects the whole command: no partial output is produced.

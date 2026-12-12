@@ -4,7 +4,7 @@
 The launcher owns only the start-up order:
 
 1. start ``robot_runtime`` with the given configuration and domain;
-2. wait for the runtime's startup result; request shutdown on a startup fault;
+2. wait for readiness or a latched Real motor timeout; stop on other faults;
 3. start ``application`` with the same configuration;
 4. if the application exits or fails to start, leave the runtime running and
    report its pid. The runtime is never killed here: its ZeroTorque close is the
@@ -207,7 +207,9 @@ def wait_startup(
                 for line in log:
                     if line.startswith(STARTUP_PREFIX) and line.endswith("\n"):
                         status = line.removeprefix(STARTUP_PREFIX).rstrip("\n")
-                        if status == "ready" or status.startswith("failed: "):
+                        if status in ("ready", "motor-timeout") or status.startswith(
+                            "failed: "
+                        ):
                             return status
         except OSError:
             pass
@@ -329,13 +331,25 @@ def main(argv: list[str]) -> int:
         wait_for_startup_stop()
         return 128 + int(cancelled_signum)
 
+    if options.arm_real:
+        print(
+            "sdk_launch: waiting up to 30 s for initial motor feedback",
+            flush=True,
+        )
     startup = wait_startup(
         log_path,
         runtime_process,
-        START_TIMEOUT_S,
+        START_TIMEOUT_S + (30 if options.arm_real else 0),
         (lambda: cancelled_signum is not None) if options.arm_real else None,
     )
-    if startup != "ready":
+    if startup == "motor-timeout" and options.arm_real:
+        print(
+            "sdk_launch: missing motor feedback after 30 s. Runtime in Fault "
+            "with zero torque commanded. Supervision will continue.",
+            file=sys.stderr,
+            flush=True,
+        )
+    elif startup != "ready":
         if options.arm_real and cancelled_signum is not None:
             return abort_armed_start()
         if startup is not None:

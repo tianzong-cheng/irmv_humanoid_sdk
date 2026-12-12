@@ -73,11 +73,16 @@ TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
   const bool boot_grace =
       state_ == protocol::ExecutionState::Boot && boot_started_ &&
       now_us - boot_start_us_ <= config_.boot.frequency_grace_us;
-  if (boot_grace) {
-    observed_.Observe(feedback, config_.joint_count());
+  const bool real_boot = state_ == protocol::ExecutionState::Boot &&
+                         config_.backend == "real";
+  if (boot_grace || real_boot) {
+    observed_.Observe(feedback, config_.joint_count(), now_us);
+  }
+  if (real_boot) {
+    UpdateMotorWait(now_us, backend);
   }
   CheckFeedback(config_, feedback, now_us, boot_grace, observed_,
-                safety_report_);
+                safety_report_, real_boot);
   const SafetyReport &report = safety_report_;
   scope.report = &report;
   // The complete diagnostic of this tick, not the bounded published view: a
@@ -245,6 +250,7 @@ TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
   out.write_result = write;
   last_write_accepted_ = write.accepted;
   if (!write.accepted) {
+    motor_wait_expired_ = false;
     RecordWriteFailure(scope, protocol::FaultCondition::PrimaryWriteFailed,
                        write.error_code);
     const hardware::TorqueOutput fallback = ZeroTorqueOutput();

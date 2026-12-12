@@ -2650,7 +2650,11 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
     // rejection can latch a fault on that same tick.
     if (startup_pending) {
       const auto state = result.state.execution_state;
-      if (state == protocol::ExecutionState::Fault) {
+      if (state == protocol::ExecutionState::Fault &&
+          fsm.motor_wait_expired() && result.write_result.accepted) {
+        StderrLine("robot_runtime: startup motor-timeout\n");
+        startup_pending = false;
+      } else if (state == protocol::ExecutionState::Fault) {
         const auto &fault = result.state.faults.details.front();
         StderrFormat(
             "robot_runtime: startup failed: %s (%s)%s\n",

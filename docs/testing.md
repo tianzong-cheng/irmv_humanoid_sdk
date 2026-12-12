@@ -1010,9 +1010,9 @@ The default configuration also runs the no-device hardware entries:
 | `device_lease_test` | exclusive ownership across processes, release on failure/exit, identity independent of bus names |
 | `real_backend_test` | lifecycle, lease-before-open, original 32-bit errors, invalid output refusal, idempotent close |
 | `maintenance_test` | dry-run default, raw error display, selected-joint load, channel-1 rule, verified zero read-back |
-| `launcher_test` | readiness gate, immediate failure and orderly runtime exit on startup fault, fallback timeout for a silent runtime, armed cancellation, surviving runtime report |
+| `launcher_test` | readiness gate, continued supervision on Real motor timeout, orderly runtime exit on other startup faults, fallback timeout for a silent runtime, armed cancellation, surviving runtime report |
 | `hardware_package_test` | pinned submodules/vendor digest, runtime-only configure without ONNX Runtime |
-| `real_backend_contract_test` | the real loop and real DDS with the real RealBackend and a scripted device port: a real supervisor client completes the handshake, enters Tracking, applies a nonzero PD target (2 Nm from q=0.05, kp=40), and stops with a final zero frame; plus no read-only send, edge/far-future stamps, logged rejected writes, driver error, speed limit and missing IMU |
+| `real_backend_contract_test` | the real loop and real DDS with the real RealBackend and a scripted device port: a real supervisor client completes the handshake, enters Tracking, applies a nonzero PD target (2 Nm from q=0.05, kp=40), and stops with a final zero frame; plus 30 seconds of missing motor feedback followed by live Fault samples, no read-only send, edge/far-future stamps, logged rejected writes, driver error, speed limit and missing IMU |
 
 The upstream checkout has its own `runtime_io_test` and
 `dependency_contract_test`; run them with

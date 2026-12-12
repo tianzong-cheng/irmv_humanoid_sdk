@@ -117,6 +117,8 @@ inline constexpr std::size_t kMaxParallelBindings = protocol::kMaxJoints / 2;
 struct ParallelBindingFeedback {
   std::array<ParallelAxisFeedback, 2> actuators{};
   std::array<ParallelAxisFeedback, 2> logical_joints{};
+  // A single fresh, in-bounds actuator cannot supply a logical pair yet.
+  bool awaiting_partner{false};
   bool pair_valid{false};
   bool motor_stamps_valid{false};
   std::array<protocol::TimeUs, 2> motor_rx_stamp_us{};
