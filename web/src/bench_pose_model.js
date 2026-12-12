@@ -4,8 +4,8 @@
  * The service sends a normalised URDF. This module resolves every runtime
  * joint to exactly one revolute URDF joint, evaluates the URDF tree from one
  * coupled live sample, and frames the measured IMU orientation through the
- * URDF link graph. It never substitutes a default angle for a missing or
- * invalid measurement.
+ * URDF link graph. Real Boot and Fault can show partial geometry.
+ * Missing angles stay out of jointValues and mark all dependent transforms.
  */
 
 const IDENTITY = [
@@ -212,8 +212,16 @@ export function ComputePose(model, sample, imuMetadata) {
   ) {
     return { ok: false, error: 'The runtime did not publish joint validity.' };
   }
+  const allowPartial =
+    sample.backend === 'real' &&
+    (sample.execution_state === 0 || sample.execution_state === 4);
+  const missing = new Set();
   const jointValues = new Map();
   for (const [index, name] of model.jointOrder.entries()) {
+    if (allowPartial && sample.joint_valid[index] === false) {
+      missing.add(name);
+      continue;
+    }
     if (sample.joint_valid[index] !== true) {
       return {
         ok: false,
@@ -229,9 +237,13 @@ export function ComputePose(model, sample, imuMetadata) {
     jointValues.set(name, sample.measured_q[index]);
   }
 
+  if (jointValues.size === 0) {
+    return { ok: false, error: 'No valid joint measurements are available.' };
+  }
+
   const transforms = new Map();
-  const visit = (link, position, rotation) => {
-    transforms.set(link, { position, rotation });
+  const visit = (link, position, rotation, estimated = false) => {
+    transforms.set(link, { position, rotation, estimated });
     for (const jointName of model.children.get(link) ?? []) {
       const joint = model.jointByName.get(jointName);
       const origin = {
@@ -240,7 +252,8 @@ export function ComputePose(model, sample, imuMetadata) {
       };
       let jointRotation = IDENTITY;
       if (joint.type !== 'fixed') {
-        const angle = jointValues.get(joint.name);
+        // URDF zero is a drawing reference only, never a measured angle.
+        const angle = missing.has(joint.name) ? 0 : jointValues.get(joint.name);
         if (!Number.isFinite(angle)) {
           return false;
         }
@@ -257,7 +270,8 @@ export function ComputePose(model, sample, imuMetadata) {
         Multiply(rotation, origin.rotation),
         jointRotation,
       );
-      if (!visit(joint.child, childPosition, childRotation)) {
+      const childEstimated = estimated || missing.has(jointName);
+      if (!visit(joint.child, childPosition, childRotation, childEstimated)) {
         return false;
       }
     }
@@ -308,11 +322,12 @@ export function ComputePose(model, sample, imuMetadata) {
   const world = new Map();
   for (const [link, transform] of transforms) {
     world.set(link, {
+      estimated: measured.estimated || transform.estimated,
       position: MultiplyVector(worldRoot, transform.position),
       rotation: Multiply(worldRoot, transform.rotation),
     });
   }
-  return { ok: true, transforms: world, jointValues };
+  return { ok: true, transforms: world, jointValues, missing };
 }
 
 /**

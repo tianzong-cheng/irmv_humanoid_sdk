@@ -41,6 +41,7 @@ const BOX_EDGES = [
 ];
 
 const CYLINDER_SEGMENTS = 32;
+const ESTIMATED_COLOR = [0.94, 0.58, 0.22];
 const MESH_COLOR = [0.41, 0.72, 0.8];
 const LIGHT_DIRECTION = [-0.36, -0.55, 0.75];
 const LIGHT_LENGTH = Math.hypot(...LIGHT_DIRECTION);
@@ -489,6 +490,7 @@ export class PoseCanvas {
 
     for (const [name, transform] of pose.transforms) {
       addPoint(transform.position);
+      const { estimated } = transform;
       const link = model.links.get(name);
       for (const visual of link?.visuals ?? []) {
         const geometry = visual.geometry;
@@ -518,6 +520,7 @@ export class PoseCanvas {
           }
           items.push({
             type: 'mesh',
+            estimated,
             path: geometry.path,
             frame,
             scale,
@@ -543,7 +546,7 @@ export class PoseCanvas {
           for (const corner of corners) {
             addPoint(corner);
           }
-          items.push({ type: 'box', corners });
+          items.push({ type: 'box', estimated, corners });
         } else if (geometry.type === 'cylinder') {
           const radius = Math.abs(geometry.radius);
           const halfLength = Math.abs(geometry.length) / 2;
@@ -566,11 +569,12 @@ export class PoseCanvas {
           for (const point of top) {
             addPoint(point);
           }
-          items.push({ type: 'cylinder', bottom, top });
+          items.push({ type: 'cylinder', estimated, bottom, top });
         } else if (geometry.type === 'sphere') {
           const radius = Math.abs(geometry.radius);
           items.push({
             type: 'sphere',
+            estimated,
             center: frame.center,
             radius,
           });
@@ -666,8 +670,12 @@ export class PoseCanvas {
     // Box/cylinder/sphere visuals stay cheap 2D primitives; the measured mesh
     // is drawn exactly by WebGL below.
     for (const item of items) {
-      context.fillStyle = 'rgba(105, 201, 218, 0.10)';
-      context.strokeStyle = 'rgba(105, 201, 218, 0.55)';
+      context.fillStyle = item.estimated
+        ? 'rgba(240, 148, 56, 0.16)'
+        : 'rgba(105, 201, 218, 0.10)';
+      context.strokeStyle = item.estimated
+        ? '#f09438'
+        : 'rgba(105, 201, 218, 0.55)';
       context.lineWidth = 1;
       if (item.type === 'mesh') {
         const entry = this.meshes.get(item.path);
@@ -746,7 +754,6 @@ export class PoseCanvas {
 
     // The kinematic skeleton is the measured structure, never decorative.
     context.lineWidth = 2.5;
-    context.strokeStyle = 'rgba(232, 240, 246, 0.9)';
     for (const [parent, children] of model.children) {
       const from = pose.transforms.get(parent);
       if (!from) {
@@ -758,6 +765,9 @@ export class PoseCanvas {
         if (!to) {
           continue;
         }
+        context.strokeStyle = to.estimated
+          ? '#f09438'
+          : 'rgba(232, 240, 246, 0.9)';
         const a = project(from.position);
         const b = project(to.position);
         context.beginPath();
@@ -766,7 +776,7 @@ export class PoseCanvas {
         context.stroke();
         if (joint.type !== 'fixed') {
           context.beginPath();
-          context.fillStyle = '#83cba8';
+          context.fillStyle = to.estimated ? '#f09438' : '#83cba8';
           context.arc(b.x, b.y, 3, 0, Math.PI * 2);
           context.fill();
         }
@@ -799,7 +809,6 @@ export class PoseCanvas {
     );
     gl.uniform2f(locations.center, fit.centerX, fit.centerY);
     gl.uniform2f(locations.depth, fit.minDepth, fit.depthScale);
-    gl.uniform3fv(locations.color, MESH_COLOR);
     gl.uniform3fv(locations.light, LIGHT);
     const matrix = this.modelMatrix;
     for (const item of items) {
@@ -810,6 +819,10 @@ export class PoseCanvas {
       if (!entry?.buffer) {
         continue;
       }
+      gl.uniform3fv(
+        locations.color,
+        item.estimated ? ESTIMATED_COLOR : MESH_COLOR,
+      );
       const rotation = item.frame.rotation;
       const scale = item.scale;
       const center = item.frame.center;

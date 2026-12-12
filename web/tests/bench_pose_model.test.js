@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { BenchPoseView } from '../src/bench_pose.js';
+
 import {
   BuildPoseModel,
   ComputePose,
@@ -185,4 +187,68 @@ test('refuses an incomplete paired pose mapping', () => {
   });
   assert.equal(selected.ok, false);
   assert.match(selected.error, /paired Bench pose/);
+});
+
+test('Real Boot and Fault mark partial chains and keep live angles measured', () => {
+  const { model } = BuildPoseModel(URDF, ['left_hip', 'left_knee']);
+  const partial = sample({
+    backend: 'real',
+    measured_q: [0.9, 0.25],
+    joint_valid: [false, true],
+  });
+  for (const execution_state of [0, 4]) {
+    const pose = ComputePose(model, { ...partial, execution_state }, IMU_META);
+    assert.equal(pose.ok, true);
+    assert.deepEqual([...pose.missing], ['left_hip']);
+    assert.equal(pose.jointValues.has('left_hip'), false);
+    assert.equal(pose.jointValues.get('left_knee'), 0.25);
+    near(position(pose, 'knee_link')[0], 0);
+    assert.equal(pose.transforms.get('base_link').estimated, false);
+    assert.equal(pose.transforms.get('hip_link').estimated, true);
+    assert.equal(pose.transforms.get('knee_link').estimated, true);
+  }
+  for (const overrides of [
+    { backend: 'sim' },
+    { execution_state: 3 },
+    { joint_valid: [false, false] },
+    { joint_valid: [null, true] },
+    { imu_valid: false },
+  ]) {
+    const input = { ...partial, execution_state: 4, ...overrides };
+    assert.equal(ComputePose(model, input, IMU_META).ok, false);
+  }
+});
+
+test('Fault view names missing joints, expires and resumes on fresh data', () => {
+  const message = { dataset: {} };
+  const caption = {};
+  const elements = { '#bench-message': message, '#bench-caption': caption };
+  const view = new BenchPoseView({
+    document: { querySelector: (key) => elements[key] },
+  });
+  view.urdf = URDF;
+  view.canvas = { Draw: () => true, Clear: () => {}, missingMesh: null };
+  const snapshot = {
+    available: true,
+    fresh: true,
+    backend: 'real',
+    joints: ['left_hip', 'left_knee'],
+    imu: IMU_META,
+    sample: sample({
+      state_seq: '1',
+      execution_state: 4,
+      output_action: 0,
+      joint_valid: [true, false],
+    }),
+  };
+  view.Render(snapshot);
+  assert.match(caption.textContent, /Fault/);
+  assert.match(message.textContent, /Partial pose.*left_knee/);
+  view.Render({ ...snapshot, fresh: false });
+  assert.match(message.textContent, /expired.*last partial pose/);
+  snapshot.sample.state_seq = '2';
+  snapshot.sample.joint_valid = [true, true];
+  view.Render(snapshot);
+  assert.equal(message.dataset.state, 'ready');
+  assert.equal(view.lastPose.missing.size, 0);
 });

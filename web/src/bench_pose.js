@@ -269,10 +269,10 @@ export class BenchPoseView {
   }
 
   ShowLoss(message, state = 'unavailable') {
-    this.SetMessage(
-      this.rendered ? `${message} Showing the last valid pose.` : message,
-      state,
-    );
+    const last = this.lastPose?.missing.size
+      ? 'Showing the last partial pose.'
+      : 'Showing the last valid pose.';
+    this.SetMessage(this.rendered ? `${message} ${last}` : message, state);
     if (!this.rendered) {
       this.ShowEmptyStage();
     } else {
@@ -383,6 +383,7 @@ export class BenchPoseView {
       this.model,
       {
         ...sample,
+        backend,
         measured_q: selected.measuredQ,
         joint_valid: selected.jointValid,
       },
@@ -418,7 +419,12 @@ export class BenchPoseView {
       }
     }
     this.$('#bench-stage')?.classList.remove('is-stale');
-    if (sample.execution_state === 5 && sample.bench_ready !== true) {
+    if (pose.missing.size) {
+      this.SetMessage(
+        `Partial pose · No measurement for ${[...pose.missing].join(', ')}. Orange links use a 0° reference at missing joints.`,
+        'waiting',
+      );
+    } else if (sample.execution_state === 5 && sample.bench_ready !== true) {
       this.SetMessage(
         backend === 'sim'
           ? 'Bench is latched. Waiting for the simulated backend to report fresh Bench evidence.'

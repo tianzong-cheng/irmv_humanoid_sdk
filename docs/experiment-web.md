@@ -196,11 +196,16 @@ The page sends no request or device command and shows no Bench key prompt;
 the Bench key remains the configured SDK terminal binding (default `b`, or the
 remapped binding). Closing or reloading the page never unlocks the latch.
 
-The pose uses a fresh Real or Sim sample with valid measured angles for every
-mapped joint and valid IMU orientation in a known frame. Neither the execution
+The pose needs a fresh Real or Sim sample and valid IMU orientation in a
+known frame. During Real Boot or Fault, Studio can display a partial pose
+when at least one angle is valid. The message names unavailable joints.
+For drawing only, each unavailable joint uses a 0° reference. Orange marks
+links whose world transform depends on that reference, including descendants.
+A new valid sample replaces the reference immediately. All other modes
+require valid angles for every mapped joint. Neither the execution
 mode nor `bench_ready` gates rendering: in Bench, missing Bench readiness is
 reported separately from the pose, and a Sim message names simulated evidence
-instead of physical standby. If a measurement is invalid or telemetry stops,
+instead of physical standby. If no pose can be computed or telemetry stops,
 the last valid pose is greyed and marked as no longer current. A new run cannot
 inherit the previous run's pose, and a Real pose never carries into Sim or the
 reverse.
