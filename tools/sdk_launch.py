@@ -199,13 +199,20 @@ def wait_startup(
     cancelled: Callable[[], bool] | None = None,
 ) -> str | None:
     deadline = time.monotonic() + timeout
+    offset = 0
     while time.monotonic() < deadline:
         if cancelled is not None and cancelled():
             return None
         try:
             with log_path.open("r", encoding="utf-8", errors="replace") as log:
-                for line in log:
-                    if line.startswith(STARTUP_PREFIX) and line.endswith("\n"):
+                log.seek(offset)
+                while line := log.readline():
+                    if not line.endswith("\n"):
+                        break
+                    offset = log.tell()
+                    if line.startswith("robot_runtime: feedback "):
+                        print(line, end="", flush=True)
+                    if line.startswith(STARTUP_PREFIX):
                         status = line.removeprefix(STARTUP_PREFIX).rstrip("\n")
                         if status in ("ready", "motor-timeout") or status.startswith(
                             "failed: "

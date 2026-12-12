@@ -522,11 +522,12 @@ in Real.
 
 ## Faults
 
-A fault latches. The runtime commands `OUTPUT_ZERO_TORQUE` from the first
-fault tick and stays in `FAULT` until a `RESET` for **this** fault
+A fault latches. Before Real activation, the runtime stays receive-only
+with `NO_DRIVE_OUTPUT`. Otherwise it commands `OUTPUT_ZERO_TORQUE` from the
+first fault tick. It stays in `FAULT` until a `RESET` for **this** fault
 (`runtime_id`/`session_id`/`fault_id` match) is accepted after a continuous
-**100 ms healthy window**; the accepted reset returns the machine to
-`ZERO_TORQUE`. A fault is never cleared by a stop, a timeout or the exit of the
+**100 ms healthy window**. The accepted reset returns a receive-only runtime
+to `BOOT` and other runtimes to `ZERO_TORQUE`. A fault is never cleared by a stop, a timeout or the exit of the
 process. A latched fault never permits damping. When an application-side
 fault can request a stop of a healthy runtime, it requests `ZERO_TORQUE`
 without clearing the application's fault latch.
@@ -565,7 +566,8 @@ is **not** a protocol message: it carries no supervisor identity, it is never
 answered by an `ExecutionResult`, it never displaces a received stop, and it
 never clears a latched fault. It reaches `ZERO_TORQUE` from `DAMPING` and
 `TRACKING` only, and a normal stop requires that state and a host-accepted
-torque write. When signaled in `FAULT`, the standalone Fake and Real runtimes
+torque write. A receive-only Real runtime exits on signal without sending
+a motor command. When signaled in `FAULT`, Fake and activated Real runtimes
 attempt zero torque and shut down without clearing the fault or waiting for
 reset. Orderly process shutdown returns zero even if the zero-torque write
 was refused; the shutdown diagnostic reports the host write result separately

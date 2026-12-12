@@ -433,6 +433,8 @@ def main() -> int:
             """\
             #!/usr/bin/env python3
             import time
+            print("robot_runtime: feedback can4 0/1 NO FEEDBACK", flush=True)
+            time.sleep(0.2)
             print("robot_runtime: startup motor-timeout", flush=True)
             time.sleep(60)
             """,
@@ -444,6 +446,7 @@ def main() -> int:
             result.returncode != 0
             or "Runtime in Fault" not in result.stderr
             or "receive-only" not in result.stderr
+            or result.stdout.count("can4 0/1 NO FEEDBACK") != 1
             or "application-marker" not in result.stdout
             or "runtime is still running" not in result.stdout
         ):
