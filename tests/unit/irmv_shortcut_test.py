@@ -26,6 +26,7 @@ class ShortcutTest(unittest.TestCase):
         self.env = {
             "PATH": f"{self.root}:/usr/bin:/bin",
             "IRMV_PREFIX": str(self.prefix),
+            "XDG_CONFIG_HOME": str(self.root / "settings"),
         }
         # Substitute only the location of the namespace in the test copy.
         self.script = self.root / "irmv"
@@ -53,6 +54,7 @@ class ShortcutTest(unittest.TestCase):
             """
             echo "$*" >>calls
             case "$1" in
+                */irmv-can-netns) exit "${CAN_STATUS:-0}" ;;
                 systemd-run) touch "${2#--unit=}.service" ;;
                 systemctl) test "$3" != "${FAIL_STOP:-}" || exit 1
                            rm -f "$3" ;;
@@ -113,6 +115,42 @@ class ShortcutTest(unittest.TestCase):
         self.assertIn("--arm-real --web --stop-all --locomotion-source none", sdk)
         self.assertEqual(stop_sdk, "systemctl stop irmv-sdk-real.service")
         self.assertEqual(stop_studio, "systemctl stop irmv-studio.service")
+
+    def pin_adapters(self):
+        (self.bin / "irmv-can-netns").touch(mode=0o755)
+        file = self.root / "settings/irmv/can-adapters"
+        file.parent.mkdir(parents=True)
+        file.write_text("ABCDEF01\n12345678\n")
+        return file
+
+    def test_restore_before_sdk_only(self):
+        self.pin_adapters()
+        custom = self.root / "custom.json"
+        custom.touch()
+        self.env["IRMV_CONFIG"] = str(custom)
+        self.invoke("studio")
+        self.invoke("start", "--arm-real")
+        self.invoke("sdk", "--arm-real", success=False)
+        studio, restore, sdk = self.log.read_text().splitlines()
+        self.assertIn("--unit=irmv-studio", studio)
+        self.assertEqual(
+            restore,
+            f"{self.bin}/irmv-can-netns apply --config {custom} "
+            "--adapters ABCDEF01 12345678",
+        )
+        self.assertIn(f"--config {custom}", sdk)
+
+    def test_restore_failure_blocks_sdk(self):
+        file = self.pin_adapters()
+        self.env["CAN_STATUS"] = "1"
+        self.invoke("sdk", "--arm-real", success=False)
+        self.assertIn("irmv-can-netns apply", self.log.read_text())
+        self.assertNotIn("systemd-run", self.log.read_text())
+        self.log.write_text("")
+        for contents in ("", "not-an-id", "ABCDEF01\n--config"):
+            file.write_text(contents)
+            self.invoke("sdk", "--arm-real", success=False)
+        self.assertEqual(self.log.read_text(), "")
 
     def test_optional_studio_files(self):
         light = self.root / "light"

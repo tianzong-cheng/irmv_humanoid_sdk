@@ -98,7 +98,25 @@ check_sdk() {
     python3 -I -c 'import socket; socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW).close()' ||
         fail 'SocketCAN unavailable. On the host run sudo modprobe -a can can_raw can_dev and retry.'
 }
+restore_can() {
+    local file="${XDG_CONFIG_HOME:-$HOME/.config}/irmv/can-adapters"
+    # Without a pinned physical mapping, keep manual namespace provisioning.
+    [[ -e "$file" ]] || return 0
+    check_install irmv-can-netns
+    local -a adapters
+    local id
+    mapfile -t adapters < "$file"
+    (( ${#adapters[@]} )) || fail "No PEAK adapter IDs in $file"
+    for id in "${adapters[@]}"; do
+        [[ $id =~ ^[[:xdigit:]]{8}$ ]] || fail "Expected one 8-digit PEAK ID per line in $file"
+    done
+    # apply checks both namespaces under the device leases, moves only
+    # missing channels and verifies the final mapping before returning.
+    sudo "$bin/irmv-can-netns" apply --config "$config" --adapters "${adapters[@]}" ||
+        fail "CAN assignment failed. Check adapter IDs, channel names and device leases."
+}
 start_sdk() {
+    restore_can
     echo 'Starting Real SDK. Motor activation authorized after readiness checks.'
     exec sudo systemd-run --unit=irmv-sdk-real --pty --wait --collect \
         --uid="$sdk_user" --gid="$sdk_group" \

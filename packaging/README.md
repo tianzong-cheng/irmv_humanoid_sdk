@@ -50,7 +50,8 @@ launching. The SDK service has no kernel module loading privileges.
 
 Studio stays running after SDK exit. Use a second terminal for
 `status` or `stop` during an interactive run. Stopping services cannot confirm
-a physical stop. The shortcut never moves CAN devices or enables boot units.
+a physical stop. The shortcut can [restore CAN assignments](#automatic-can-assignment)
+at SDK launch. It never enables boot units.
 
 From a checkout, `./tools/irmv` works with an existing standard deployment
 at `/opt/irmv` or a prefix selected by `IRMV_PREFIX`. For customized service
@@ -281,6 +282,26 @@ sudo /opt/irmv/bin/irmv-can-netns apply --adapters FFFFFFF0 FFFFFFF1 FFFFFFF2
 sudo /opt/irmv/bin/irmv-can-netns check --adapters FFFFFFF0 FFFFFFF1 FFFFFFF2
 sudo ip -n irmv-dds -brief link show
 ```
+
+### Automatic CAN assignment
+
+After confirming the physical mapping with `plan`, save one PEAK ID per line
+in `device_index` order. For the example above, run once as the operator
+
+```bash
+dir="${XDG_CONFIG_HOME:-$HOME/.config}/irmv"
+mkdir -p "$dir"
+printf '%s\n' FFFFFFF0 FFFFFFF1 FFFFFFF2 > "$dir/can-adapters"
+```
+
+With this file present, `irmv start --arm-real` and `irmv sdk --arm-real`
+run the installed `irmv-can-netns apply` with the selected run configuration
+before launching the Real SDK. The namespace must already exist with loopback
+up. A failed check or transfer blocks SDK launch. Already assigned channels
+stay in place. Use only dedicated buses, since moving a host interface
+interrupts traffic. Reconnect USB devices between runs. This check runs at
+launch only. Studio, status and stop never move interfaces. Remove the file to
+return to manual assignment.
 
 To inspect the assigned buses while the SDK runs, use the passive health check.
 
