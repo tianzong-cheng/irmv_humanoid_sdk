@@ -343,7 +343,7 @@ def write_fake_deployment(directory: Path, config_path: Path, domain: int) -> No
         return {name: value for name in joints}
 
     config.pop("deployment", None)
-    config.pop("backend", None)
+    config["backend"] = "fake"
     config.pop("simulation", None)
     config.pop("joint_position_limits", None)
     config.pop("parallel_control_space", None)
@@ -395,7 +395,6 @@ def write_fake_deployment(directory: Path, config_path: Path, domain: int) -> No
     instance = {
         "schema_version": 1,
         "robot_model": "model.json",
-        "backend": "fake",
     }
     config["robot_instance"] = "instance.json"
     (directory / "model.json").write_text(

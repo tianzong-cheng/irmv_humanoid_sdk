@@ -112,6 +112,8 @@ def write_robot(
     run["robot_instance"] = instance_name
     instance["robot_model"] = model_name
     write_json(target_config.parent / model_name, model)
+    if instance.get("backend") in ("real", "sim"):
+        run.pop("backend", None)
     if simulation is not None:
         instance["simulation"] = simulation_name
         write_json(target_config.parent / simulation_name, simulation)

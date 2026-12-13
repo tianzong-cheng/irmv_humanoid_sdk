@@ -1,7 +1,6 @@
 {
  "schema_version": 1,
  "robot_model": "model.json",
- "backend": "sim",
  "imu": {
   "hardware_id": "USB VID:PID=1a86:55d4 SNR=5A6C089921"
  },
@@ -91,6 +90,5 @@
   "right_wrist_pitch_motor": {
    "encoder_offset": 0.0
   }
- },
- "simulation": "simulation.json"
+ }
 }

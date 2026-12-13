@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "backend": "fake",
   "robot_instance": "instance.json",
   "runtime": {
     "control_hz": 500,

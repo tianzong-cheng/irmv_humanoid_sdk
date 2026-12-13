@@ -6,7 +6,7 @@ Usage: config_schema_contract_test.py <schema/run.json> <fake/run.json>
 
 The remaining schemas and fixtures are read from the same directories, so one
 invocation checks the whole layer set: run -> instance -> model, and the
-simulation document a Sim instance references.
+separately selected simulation document.
 """
 
 import json
@@ -33,30 +33,6 @@ def schema_accepts_positive_time(token: str) -> bool:
 
 def load(path: Path) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
-
-
-def instance_backend_rejections(schema: dict, document: dict) -> list[str]:
-    """Evaluate the instance's backend conditionals exactly as stated.
-
-    Only the required/forbidden-field part of each `then` branch is evaluated;
-    the witness documents below already satisfy the unconditional shape rules.
-    """
-    for rule in schema["allOf"]:
-        condition = rule["if"]
-        if not all(
-            key in document and ("const" not in sub or document[key] == sub["const"])
-            for key, sub in condition["properties"].items()
-        ):
-            continue
-        then = rule["then"]
-        missing = [key for key in then.get("required", []) if key not in document]
-        forbidden = [
-            key
-            for key, allowed in then.get("properties", {}).items()
-            if allowed is False and key in document
-        ]
-        return missing + forbidden
-    return []
 
 
 def main() -> int:
@@ -96,8 +72,8 @@ def main() -> int:
         }, name
 
     # The run layer owns this run: identity by reference, narrowing maps and
-    # runtime settings. Backend, deployment and simulation moved out.
-    assert "backend" not in run["properties"]
+    # runtime settings. Only Fake needs a test marker.
+    assert run["properties"]["backend"] == {"const": "fake"}
     assert "deployment" not in run["properties"]
     assert "simulation" not in run["properties"]
     assert "robot" not in run["properties"]
@@ -108,7 +84,8 @@ def main() -> int:
     assert not re.fullmatch(reference["pattern"], "unit\x00/instance.json")
     assert "robot_instance" in run["required"]
     fixture_run = fixtures["run"]
-    for key in ("backend", "deployment", "simulation"):
+    assert fixture_run["backend"] == "fake"
+    for key in ("deployment", "simulation"):
         assert key not in fixture_run
     assert isinstance(fixture_run["robot_instance"], str)
     assert fixture_run["robot_instance"]
@@ -181,69 +158,19 @@ def main() -> int:
         "policy",
     }
 
-    # The instance is the only layer that names the backend; a Real unit owns
-    # device bindings and encoder zeros, a Sim unit owns the simulation
-    # reference and may also carry Real's wiring, and a Fake unit owns neither.
-    assert instance["properties"]["backend"]["enum"] == ["fake", "real", "sim"]
-    assert "backend" in instance["required"]
-    model_reference = instance["properties"]["robot_model"]
-    simulation_reference = instance["properties"]["simulation"]
-    for reference in (model_reference, simulation_reference):
-        assert reference["type"] == "string"
-        assert re.fullmatch(reference["pattern"], "unit/layer.json")
-        assert re.fullmatch(reference["pattern"], "/unit/layer.json")
-        assert not re.fullmatch(reference["pattern"], "unit\x00/layer.json")
-    rules = {
-        rule["if"]["properties"]["backend"]["const"]: rule["then"]
-        for rule in instance["allOf"]
-    }
-    assert rules["real"]["required"] == ["buses", "actuators"]
-    assert rules["real"]["properties"]["simulation"] is False
-    assert rules["sim"]["required"] == ["simulation"]
-    # Sim accepts the Real wiring fields and the loader drops them before
-    # validation, so no schema branch may forbid them for a Sim instance.
-    for key in ("buses", "actuators", "imu"):
-        assert key not in rules["sim"].get("properties", {}), key
-    for key in ("simulation", "buses", "actuators", "imu"):
-        assert rules["fake"]["properties"][key] is False, key
-
-    # Witnesses for the three backend outcomes. A full Real wiring set is
-    # accepted on Sim; Real still refuses to load without buses/actuators;
-    # Fake still rejects every Real-only field. The loader side of "loads" is
-    # covered by robot_layers_test's full Sim/Real/Fake documents.
-    wiring = {
-        "buses": {"can0": {"device_index": 0, "channel": 0}},
-        "actuators": {"motor_a": {"encoder_offset": 0.0}},
-        "imu": {"hardware_id": "USB VID:PID=0483:5740 SNR=sim0001"},
-    }
-    sim_wired = {
-        "schema_version": 1,
-        "robot_model": "model.json",
-        "backend": "sim",
-        "simulation": "simulation.json",
-        **wiring,
-    }
-    assert instance_backend_rejections(instance, sim_wired) == []
-    real_unwired = {
-        "schema_version": 1,
-        "robot_model": "model.json",
-        "backend": "real",
-    }
-    assert set(instance_backend_rejections(instance, real_unwired)) == {
-        "buses",
-        "actuators",
-    }
-    fake_wired = {
-        "schema_version": 1,
-        "robot_model": "model.json",
-        "backend": "fake",
-        **wiring,
-    }
-    assert set(instance_backend_rejections(instance, fake_wired)) == {
+    assert set(instance["required"]) == {"schema_version", "robot_model"}
+    assert set(instance["properties"]) == {
+        "schema_version",
+        "robot_model",
         "buses",
         "actuators",
         "imu",
     }
+    reference = instance["properties"]["robot_model"]
+    assert reference["type"] == "string"
+    assert re.fullmatch(reference["pattern"], "unit/layer.json")
+    assert re.fullmatch(reference["pattern"], "/unit/layer.json")
+    assert not re.fullmatch(reference["pattern"], "unit\x00/layer.json")
     bus = instance["$defs"]["busBinding"]
     assert set(bus["required"]) == {"device_index", "channel"}
     assert bus["additionalProperties"] is False
@@ -253,7 +180,7 @@ def main() -> int:
     assert calibration["additionalProperties"] is False
     assert set(instance["$defs"]["imu"]["required"]) == {"hardware_id"}
     fixture_instance = fixtures["instance"]
-    assert fixture_instance["backend"] == "fake"
+    assert "backend" not in fixture_instance
     for key in ("simulation", "buses", "actuators", "imu"):
         assert key not in fixture_instance
 

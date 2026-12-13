@@ -13,6 +13,7 @@ Use a fresh run directory and the pinned simulation interpreter:
 ```bash
 python3 tools/sim_launch.py \
   --config config/irmv_fixed_neck/pico_teleop_sim/run.json \
+  --simulation config/irmv_fixed_neck/pico_teleop_sim/simulation.json \
   --runtime build/robot_runtime \
   --application build/application \
   --python /path/to/simulation-venv/bin/python \

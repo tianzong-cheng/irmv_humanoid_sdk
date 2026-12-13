@@ -1,15 +1,17 @@
 # Hardware configuration
 
 Start with `run.json`, which references `instance.json` through `robot_instance`.
-The instance selects its backend and references `model.json` through
-`robot_model`. A Sim instance also references `simulation.json`; its hardware
-bindings and calibration are optional and ignored, while Real requires and
-validates them. Resolve each relative path against the file declaring it.
+The instance references `model.json` through `robot_model`. A Real launch
+validates the physical bindings and calibration and requires `--arm-real`.
+For simulation pass `--config run.json --simulation simulation.json`. The
+loader follows only `robot_model` in the instance. Files selected on the
+command line resolve from the working directory. References inside files
+resolve from the declaring file's directory.
 
 | File | Owns |
 | --- | --- |
 | `run.json` | Active coordinates, running limits, gains, policy, I/O, telemetry and DDS. |
-| `instance.json` | The model and backend of this instance, per-unit calibration and device binding, or the Sim configuration reference. |
+| `instance.json` | The model link, per-unit calibration and device bindings. |
 | `model.json` | Joint topology, physical limits, geometry, fixed bus and motor assignments, motor specifications and installation direction; the robot description (`urdf_path`) and the link carrying the IMU (`imu_link`) shared by the Bench view and a Sim launch. |
 | `simulation.json` | Sim-only asset bindings, physics and launch settings. |
 
@@ -39,7 +41,11 @@ Configuration identity covers resolved data, not the reference paths.
 ## No legacy single-file format
 
 The old inline `robot` object and the former split Sim configuration are not
-accepted. Declare `backend` only in the instance. `schema_version` is `1`.
+accepted. Use `schema_version` 1. To migrate an existing installation, remove
+`backend` and `simulation` from the instance and keep the hardware values.
+For Fake tests put `"backend": "fake"` in the run. The loader still reads
+legacy instances for existing deployments and recorded bundles. The SDK
+launcher requires an explicit simulation profile for Sim.
 
 ## Model
 
@@ -279,7 +285,7 @@ speed and current are captured before calibration and are never fabricated.
 A Fake instance needs no calibration:
 
 ```json
-{"schema_version": 1, "robot_model": "model.json", "backend": "fake"}
+{"schema_version": 1, "robot_model": "model.json"}
 ```
 
 A Real instance records the CAN device/channel for each model bus and the
@@ -328,11 +334,9 @@ It is required for a Real run that declares bindings; a Sim run may carry it,
 and the loader ignores it. Fake rejects it.
 
 The Real bus, motor, calibration and IMU fields are declared in the shared
-model and instance documents. A Sim instance specifies `backend: "sim"` and
-`simulation: "simulation.json"` and may keep those Real-only fields; Simulation
-ignores them (it uses only the limit fields of motors named by a binding),
-while Real requires and validates them. The referenced file owns the XML path
-and digest,
+model and instance documents. Simulation uses only the model link from the
+instance and the applicable model facts, including motor limits for parallel
+bindings. The separately selected simulation file owns the XML path and digest,
 joint/actuator mapping, body/site/weld names, simulator identity and timing,
 initial scene pose, and optional preparation physics. `model_path` resolves
 against `simulation.json`. Initialization targets and gains remain in `run.json`.

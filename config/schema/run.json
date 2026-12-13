@@ -4,7 +4,7 @@
   "title": "IRMV run configuration",
   "type": "object",
   "additionalProperties": false,
-  "$comment": "Run layer of the three-layer configuration. robot_instance names the robot-instance document, which in turn names the robot-model document; relative paths resolve against the directory of the declaring file. This layer never declares the backend or a simulation section: the instance owns both. LoadConfig derives the backend and deployment kind from the instance, resolves all three layers once, and rejects the legacy single-file robot object. Cross-file rules that a single JSON Schema cannot express are enforced by LoadConfig: the active layout comes from the model joints and parallel_control_space, joint_position_limits narrow but never widen the active position bounds, runtime joint_velocity_limits and torque_limits narrow the active limits, every active name is complete and unique, parallel_control_space names exactly the model's parallel bindings, parallel_feedback_skew_us names exactly those bindings with positive values, and only Real may declare parallel bindings. If parallel_control_profiles are declared, a selection that is not all logical_joint must match exactly one profile's selection and that profile's sections replace the base sections wholesale before any other parsing.",
+  "$comment": "Run layer of the three-layer configuration. robot_instance names the robot-instance document, which in turn names the robot-model document; relative paths resolve against the directory of the declaring file. Real is the default. Pass --simulation PATH to simulate the same run, or declare backend fake in a test run. Cross-file rules that a single JSON Schema cannot express are enforced by LoadConfig: the active layout comes from the model joints and parallel_control_space, joint_position_limits narrow but never widen the active position bounds, runtime joint_velocity_limits and torque_limits narrow the active limits, every active name is complete and unique, parallel_control_space names exactly the model's parallel bindings, parallel_feedback_skew_us names exactly those bindings with positive values, and only Real uses receive skew. If parallel_control_profiles are declared, a selection that is not all logical_joint must match exactly one profile's selection and that profile's sections replace the base sections wholesale before any other parsing.",
   "required": [
     "schema_version",
     "robot_instance",
@@ -17,6 +17,9 @@
   "properties": {
     "schema_version": {
       "const": 1
+    },
+    "backend": {
+      "const": "fake"
     },
     "robot_instance": {
       "type": "string",

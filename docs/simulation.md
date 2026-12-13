@@ -73,8 +73,10 @@ manifest is refused by configure rather than silently accepted.
 
 For daily use, install the `sim` preset as described in the
 [README](../README.md#launch-an-installed-sdk), provision `run.json` as
-`etc/irmv/run.json` with its `instance.json`, `model.json` and
-`simulation.json` references intact, and declare the robot description once in
+`etc/irmv/run.json` with its instance and model links intact. Pass a separate
+`simulation.json` on each launch. Only the instance's `robot_model` link is
+used, so the same run can also describe a physical robot.
+Declare the robot description once in
 `model.json` as `urdf_path` (resolved against that file) with `imu_link`. The
 install copies the pinned description submodule to
 `share/irmv/robot_description/`; an installed model names
@@ -83,7 +85,7 @@ is a preparation profile, each launch converts the source URDF in a fresh
 directory. If it is already bound to a prepared MJCF, the launcher verifies
 that asset instead. `prepare_simulation_asset.py` includes a local URDF and
 matching meshes for Studio so the prepared configuration can also show the
-live pose; there is no cached conversion. Run `irmv-sdk`.
+live pose; there is no cached conversion. Run `irmv-sdk --config /path/to/run.json --simulation /path/to/simulation.json`.
 Use `--web` for IRMV Studio and `--viewer` for a native window. `--web`
 always prints the URL once Studio is ready and tries to open it in the
 default browser on a desktop. If it doesn't open, use the printed URL.
@@ -96,6 +98,7 @@ For direct execution from the source tree:
 # All paths are explicit; consult --help for required preparation arguments.
 python3 tools/prepare_simulation_asset.py --help
 python3 tools/sim_launch.py --config /path/to/prepared/run.json \
+  --simulation /path/to/prepared/simulation.json \
   --runtime "$PWD/build/robot_runtime" --application "$PWD/build/application" \
   --python "$PWD/build/simulation-venv/bin/python"
 ```
@@ -148,7 +151,7 @@ WARP_CACHE_PATH="$PWD/build/warp-cache" ctest --test-dir build-gpu -L gpu --outp
 Four-scenario acceptance additionally requires
 `IRMV_TEST_SIMULATION_POLICY_ACCEPTANCE=ON` and
 `IRMV_SIMULATION_ACCEPTANCE_MANIFEST=/path/to/spec.json`. The registered test
-has TIMEOUT 900 and RUN_SERIAL. The specification supplies `config`,
+has TIMEOUT 900 and RUN_SERIAL. The specification supplies `config`, `simulation`,
 `training_env`, extracted `deployment` contract JSON, exclusive `output`,
 `scope` (`trained_policy` or `backend_integration_fixture`), `intent_bounds`,
 `fall` (body, world frame, origin_offset_m, minimum_height_m), and optional
@@ -379,6 +382,7 @@ Native visualization is explicit and optional:
 
 ```sh
 python3 tools/sim_launch.py --config /path/to/fresh/prepared/sdk.json \
+  --simulation /path/to/fresh/prepared/simulation.json \
   --runtime "$PWD/build/robot_runtime" --application "$PWD/build/application" \
   --python "$PWD/build/simulation-venv/bin/python" --viewer
 ```

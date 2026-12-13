@@ -82,7 +82,9 @@ locomotion policy at `models/walk_261012_3k.onnx` in the source checkout.
 See [local policy models](models/README.md) for verification instructions.
 
 Provision `etc/irmv/run.json` for `sim` or `robot`. It references a
-robot instance, which references a robot model and, for Sim, `simulation.json`.
+robot instance, which references a robot model. To simulate the same run,
+select a separate profile with `--simulation`. Sim reads only `robot_model`
+from the instance.
 Relative paths resolve against the file declaring each reference. The
 development build defaults to the shipped Fake `etc/irmv/fake/run.json`.
 The install also carries the pinned robot description at
@@ -92,9 +94,9 @@ See [simulation preparation](docs/simulation.md) or
 [hardware configuration](docs/hardware-config.md).
 
 ```sh
-/path/to/sim-sdk/bin/irmv-sdk                 # default deployment
-/path/to/sim-sdk/bin/irmv-sdk --web --viewer  # local Studio and native viewer
-/path/to/sim-sdk/bin/irmv-sdk --config /path/to/run.json --domain 3
+sdk=/path/to/sim-sdk
+"$sdk/bin/irmv-sdk" --config "$sdk/etc/irmv/run.json" \
+  --simulation "$sdk/etc/irmv/simulation.json" --web --viewer
 ```
 
 Both packages include Studio. Sim `--web` starts a local Studio. Real `--web`
@@ -139,7 +141,7 @@ build/robot_runtime --config config/fake/run.json
 ```
 
 ```text
-usage: robot_runtime --config PATH [--domain N] [--fake-scenario PATH] [--output-trace PATH]
+usage: robot_runtime --config PATH [--simulation PATH] [--domain N] [--fake-scenario PATH] [--output-trace PATH]
 ```
 
 * `--config PATH` is mandatory. The file is validated by the loader's own
@@ -203,7 +205,7 @@ Two different things, deliberately kept apart:
 
 ### Backends
 
-The shipped demo selects `backend: fake` in its instance. A Real run requires
+The shipped demo selects `backend: fake` in its run. A Real run requires
 the [hardware model and instance](docs/hardware-config.md),
 a build with `-DIRMV_ENABLE_REAL_BACKEND=ON`, and `--arm-real` at startup.
 The 12-axis data in [`config/irmv_lower/`](config/irmv_lower/) is for review,
@@ -259,7 +261,7 @@ build/application  --config config/fake/run.json --domain 3
 ```
 
 ```text
-usage: application --config PATH [--domain N] [--locomotion-source local|none]
+usage: application --config PATH [--simulation PATH] [--domain N] [--locomotion-source local|none]
 ```
 
 `--config` is mandatory and `--domain N` (0..230) overrides `dds.domain` exactly

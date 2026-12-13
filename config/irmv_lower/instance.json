@@ -1,7 +1,6 @@
 {
   "schema_version": 1,
   "robot_model": "model.json",
-  "backend": "real",
   "imu": {
     "hardware_id": "USB VID:PID=1a86:55d4 SNR=5A6C089921"
   },

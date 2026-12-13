@@ -1,5 +1,4 @@
 {
   "schema_version": 1,
-  "robot_model": "model.json",
-  "backend": "fake"
+  "robot_model": "model.json"
 }

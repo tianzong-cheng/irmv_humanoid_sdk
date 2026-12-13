@@ -762,6 +762,7 @@ SIM_PY tools/prepare_simulation_asset.py \
   --simulation config/simulation/simulation.json --metadata-python ONNX_PY
 # Optional non-default stance: add --initial-pose USER_INITIAL_POSE.json
 python3 tools/sim_launch.py --config build/my-robot/run.json \
+  --simulation build/my-robot/simulation.json \
   --runtime build/robot_runtime --application build/application --python SIM_PY
 ```
 
