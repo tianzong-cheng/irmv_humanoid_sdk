@@ -12,6 +12,18 @@
   "can1": {
    "device_index": 0,
    "channel": 1
+  },
+  "can2": {
+   "device_index": 1,
+   "channel": 0
+  },
+  "can3": {
+   "device_index": 1,
+   "channel": 1
+  },
+  "can4": {
+   "device_index": 2,
+   "channel": 0
   }
  },
  "actuators": {

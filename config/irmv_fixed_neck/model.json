@@ -226,6 +226,30 @@
    "data_bps": 5000000,
    "iso_mode": true,
    "resistance_enabled": false
+  },
+  {
+   "name": "can2",
+   "device_type": 41,
+   "arbitration_bps": 1000000,
+   "data_bps": 5000000,
+   "iso_mode": true,
+   "resistance_enabled": false
+  },
+  {
+   "name": "can3",
+   "device_type": 41,
+   "arbitration_bps": 1000000,
+   "data_bps": 5000000,
+   "iso_mode": true,
+   "resistance_enabled": false
+  },
+  {
+   "name": "can4",
+   "device_type": 41,
+   "arbitration_bps": 1000000,
+   "data_bps": 5000000,
+   "iso_mode": true,
+   "resistance_enabled": false
   }
  ],
  "actuators": {
@@ -330,93 +354,93 @@
    "torque_limit": 25
   },
   "waist_yaw_motor": {
-   "bus": null,
-   "motor_id": null,
-   "direction": null,
+   "bus": "can4",
+   "motor_id": 13,
+   "direction": 1,
    "reduction_ratio": 1,
    "torque_constant": 2.2
   },
   "left_shoulder_pitch_motor": {
-   "bus": null,
-   "motor_id": null,
-   "direction": null,
+   "bus": "can3",
+   "motor_id": 16,
+   "direction": 1,
    "reduction_ratio": 1,
    "torque_constant": 0.45
   },
   "left_shoulder_roll_motor": {
-   "bus": null,
-   "motor_id": null,
-   "direction": null,
+   "bus": "can3",
+   "motor_id": 17,
+   "direction": 1,
    "reduction_ratio": 1,
    "torque_constant": 0.45
   },
   "left_shoulder_yaw_motor": {
-   "bus": null,
-   "motor_id": null,
-   "direction": null,
+   "bus": "can3",
+   "motor_id": 18,
+   "direction": 1,
    "reduction_ratio": 1,
    "torque_constant": 0.45
   },
   "left_elbow_motor": {
-   "bus": null,
-   "motor_id": null,
-   "direction": null,
+   "bus": "can3",
+   "motor_id": 19,
+   "direction": -1,
    "reduction_ratio": 1,
    "torque_constant": 0.45
   },
   "left_wrist_roll_motor": {
-   "bus": null,
-   "motor_id": null,
-   "direction": null,
+   "bus": "can3",
+   "motor_id": 20,
+   "direction": 1,
    "reduction_ratio": 1,
    "torque_constant": 0.45
   },
   "left_wrist_pitch_motor": {
-   "bus": null,
-   "motor_id": null,
-   "direction": null,
+   "bus": "can3",
+   "motor_id": 22,
+   "direction": 1,
    "reduction_ratio": 1,
    "torque_constant": 0.45
   },
   "right_shoulder_pitch_motor": {
-   "bus": null,
-   "motor_id": null,
-   "direction": null,
+   "bus": "can2",
+   "motor_id": 23,
+   "direction": 1,
    "reduction_ratio": 1,
    "torque_constant": 0.45
   },
   "right_shoulder_roll_motor": {
-   "bus": null,
-   "motor_id": null,
-   "direction": null,
+   "bus": "can2",
+   "motor_id": 24,
+   "direction": 1,
    "reduction_ratio": 1,
    "torque_constant": 0.45
   },
   "right_shoulder_yaw_motor": {
-   "bus": null,
-   "motor_id": null,
-   "direction": null,
+   "bus": "can2",
+   "motor_id": 25,
+   "direction": 1,
    "reduction_ratio": 1,
    "torque_constant": 0.45
   },
   "right_elbow_motor": {
-   "bus": null,
-   "motor_id": null,
-   "direction": null,
+   "bus": "can2",
+   "motor_id": 26,
+   "direction": 1,
    "reduction_ratio": 1,
    "torque_constant": 0.45
   },
   "right_wrist_roll_motor": {
-   "bus": null,
-   "motor_id": null,
-   "direction": null,
+   "bus": "can2",
+   "motor_id": 27,
+   "direction": 1,
    "reduction_ratio": 1,
    "torque_constant": 0.45
   },
   "right_wrist_pitch_motor": {
-   "bus": null,
-   "motor_id": null,
-   "direction": null,
+   "bus": "can2",
+   "motor_id": 29,
+   "direction": 1,
    "reduction_ratio": 1,
    "torque_constant": 0.45
   }
