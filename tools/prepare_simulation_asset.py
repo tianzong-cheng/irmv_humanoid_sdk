@@ -683,6 +683,8 @@ def prepare(
             "run template uses the retired single-file robot object; "
             "migrate it to the run/instance/model layers"
         )
+    if cfg.get("backend") == "fake":
+        del cfg["backend"]
     retired = [key for key in ("deployment", "backend", "simulation") if key in cfg]
     if retired:
         raise ValueError(
@@ -825,8 +827,6 @@ def prepare(
     instance = dict(
         schema_version=1,
         robot_model="model.json",
-        backend="sim",
-        simulation="simulation.json",
     )
     manifest = bundle["manifest"]
     # The generated preparation copy must describe exactly the manifest profile;

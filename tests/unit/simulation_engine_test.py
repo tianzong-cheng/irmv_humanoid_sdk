@@ -522,7 +522,7 @@ class ValidationTest(unittest.TestCase):
             ):
                 (p / name).write_text(json.dumps(document))
             snapshot = prepare_snapshot(config)
-            layers = resolve(snapshot.config)
+            layers = resolve(snapshot.config, snapshot.directory / "simulation.json")
             self.assertEqual(
                 layers.simulation_model_path(),
                 (snapshot.directory / "asset/robot.xml").resolve(),
@@ -674,7 +674,7 @@ class ValidationTest(unittest.TestCase):
                         case,
                     )
                 self.assertFalse(target.exists())
-            layers = resolve_layers(config)
+            layers = resolve_layers(config, config.parent / "simulation.json")
             pose = resolve_bench_model(config)
             self.assertEqual(pose.imu_link, "pelvis")
             description, meshes = load_urdf(pose.urdf)
@@ -684,9 +684,12 @@ class ValidationTest(unittest.TestCase):
             for path in runs:
                 path.mkdir()
             with patch("simulation.model_launch.tempfile.mkdtemp", side_effect=runs):
-                snapshots = [prepare_snapshot(config) for _ in runs]
+                snapshots = [
+                    prepare_snapshot(config, simulation_path=layers.simulation_path)
+                    for _ in runs
+                ]
             for path, launch in zip(runs, snapshots, strict=True):
-                staged = resolve_layers(launch.config)
+                staged = resolve_layers(launch.config, path / "simulation.json")
                 self.assertEqual(
                     staged.simulation_model_path(), layers.simulation_model_path()
                 )
@@ -749,7 +752,7 @@ class ValidationTest(unittest.TestCase):
             from simulation.assets import verify_preparation
 
             verify_preparation(simulation, layers.simulation_path)
-            validate_preparation(config)
+            validate_preparation(config, config.parent / "simulation.json")
             with self.assertRaisesRegex(ValueError, "re-prepare"):
                 verify_preparation(
                     dict(
@@ -765,7 +768,7 @@ class ValidationTest(unittest.TestCase):
                 self.assertEqual(joint["velocity_limit"], 10)
                 self.assertEqual(joint["torque_limit"], 10)
             posed_cfg = json.loads(posed.read_text())
-            posed_layers = resolve_layers(posed)
+            posed_layers = resolve_layers(posed, posed.parent / "simulation.json")
             posed_simulation = posed_layers.simulation
             posed_model_file = posed_layers.simulation_model_path()
             posed_manifest = json.loads(

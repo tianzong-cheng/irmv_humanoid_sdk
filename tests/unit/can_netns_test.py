@@ -63,7 +63,7 @@ class CanNamespaceTest(unittest.TestCase):
             "can1": {"device_index": 0, "channel": 1},
         }
         (self.root / "i.json").write_text(
-            json.dumps(dict(backend="real", robot_model="m.json", buses=self.buses))
+            json.dumps(dict(schema_version=1, robot_model="m.json", buses=self.buses))
         )
         (self.root / "m.json").write_text(
             json.dumps(dict(buses=[dict(name=n, device_type=41) for n in self.buses]))

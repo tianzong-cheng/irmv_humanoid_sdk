@@ -101,7 +101,7 @@ def check_robot_links(run, instance, links):
             raise ValueError(f"{name} is not a physical SocketCAN interface")
 
 
-def with_studio(studio, command, environment, records_root, config):
+def with_studio(studio, command, environment, records_root, config, simulation=None):
     records_root.mkdir(parents=True, exist_ok=True)
     pending_signal = None
 
@@ -121,6 +121,8 @@ def with_studio(studio, command, environment, records_root, config):
             "--data-dir",
             directory,
         ]
+        if simulation is not None:
+            studio_args += ["--simulation", str(simulation)]
         old_int = signal.signal(signal.SIGINT, on_signal)
         old_term = signal.signal(signal.SIGTERM, on_signal)
         service = None
@@ -190,6 +192,9 @@ def with_studio(studio, command, environment, records_root, config):
 
 def main():
     parser = argparse.ArgumentParser(prog="irmv-sdk", description=__doc__)
+    parser.add_argument(
+        "--simulation", type=Path, help="simulate this run with a separate profile"
+    )
     parser.add_argument("--config", type=Path, help="override the run configuration")
     parser.add_argument("--domain", type=int, help="override the configured DDS domain")
     parser.add_argument(
@@ -249,11 +254,27 @@ def main():
         )
         if not isinstance(unit, dict):
             raise ValueError(f"{instance_path}: expected a JSON object")
-        backend = unit.get("backend")
-        if backend not in ("fake", "real", "sim"):
-            raise ValueError(f"{instance_path}: expected backend fake, real, or sim")
+        if args.simulation is not None:
+            if args.config is None:
+                raise ValueError("--simulation requires --config")
+            args.simulation = args.simulation.resolve()
+            if not args.simulation.is_file():
+                raise ValueError(f"simulation config not found: {args.simulation}")
+            backend = "sim"
+        else:
+            backend = data.get("backend", unit.get("backend", "real"))
+            if "backend" in data and backend != "fake":
+                raise ValueError("run.backend only supports fake")
+            if backend == "sim" or "simulation" in unit:
+                raise ValueError(
+                    "select simulation with --config RUN --simulation PATH"
+                )
+            if backend not in ("fake", "real"):
+                raise ValueError(f"{instance_path}: invalid legacy backend")
         if backend == "real" and not REAL_ENABLED:
-            raise ValueError("this SDK installation does not include the Real backend")
+            raise ValueError(
+                "this SDK installation does not include the Real backend. For simulation use --config RUN --simulation PATH"
+            )
         if backend == "real" and not args.arm_real:
             raise ValueError("a Real run requires --arm-real from the operator")
         if backend != "real" and args.arm_real:
@@ -292,6 +313,8 @@ def main():
         if args.stop_all:
             common += ["--stop-all"]
         if backend == "sim":
+            if args.simulation is not None:
+                common += ["--simulation", str(args.simulation)]
             launcher = executable(BIN / "sim_launch.py")
             if not SIMULATION_PYTHON:
                 raise ValueError(
@@ -338,6 +361,7 @@ def main():
                 environment,
                 Path(root).resolve(),
                 config,
+                args.simulation,
             )
         os.execve(command[0], command, environment)
     except (OSError, ValueError) as error:

@@ -276,7 +276,10 @@ def main() -> int:
         # Exercise both process boundaries without real hardware. Supply
         # the configured build capability and an isolated link inventory.
         (work / "instance.json").write_text(
-            json.dumps(dict(schema_version=1, backend="real", buses={"can0": {}})) + "\n"
+            json.dumps(
+                dict(schema_version=1, robot_model="model.json", buses={"can0": {}})
+            )
+            + "\n"
         )
         config.write_text(
             json.dumps(
@@ -348,7 +351,8 @@ def main() -> int:
         sim_launcher.write_text(
             "#!/usr/bin/env python3\n"
             "from pathlib import Path\n"
-            f"Path({str(sim_launcher_started)!r}).write_text('1')\n"
+            "import sys, json\n"
+            f"Path({str(sim_launcher_started)!r}).write_text(json.dumps(sys.argv[1:]))\n"
         )
         sim_launcher.chmod(0o755)
         sim_config = work / "sim.json"
@@ -391,6 +395,40 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1
+        # Select simulation on the very same physical run, without a namespace.
+        profile = work / "profile with spaces.json"
+        profile.write_text("{}")
+        command = [
+            sys.executable,
+            "-c",
+            "import runpy, sys; sys.argv.pop(0); "
+            "sys.path.insert(0, sys.argv[1]); sys.argv.pop(1); "
+            "main = runpy.run_path(sys.argv[0])['main']; "
+            "main.__globals__['SIMULATION_PYTHON'] = sys.executable; "
+            "sys.exit(main())",
+            str(entry),
+            str(bin_dir),
+            "--config",
+            str(config),
+            "--simulation",
+            profile.name,
+        ]
+        refused = subprocess.run(
+            [*command, "--arm-real"],
+            cwd=work,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert refused.returncode == 1 and "--arm-real" in refused.stderr, (
+            refused.stderr
+        )
+        assert not sim_launcher_started.exists()
+        subprocess.run(command, cwd=work, env=environment, check=True, timeout=10)
+        forwarded = json.loads(sim_launcher_started.read_text())
+        assert forwarded[forwarded.index("--simulation") + 1] == str(profile)
+        assert forwarded[forwarded.index("--config") + 1] == str(config)
     return 0
 
 

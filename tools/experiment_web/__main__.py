@@ -21,6 +21,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--telemetry-socket", default=None)
+    parser.add_argument("--simulation", type=Path)
     parser.add_argument(
         "--config",
         default=None,
@@ -39,7 +40,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        bench = resolve_bench_model(Path(args.config)) if args.config else None
+        bench = (
+            resolve_bench_model(Path(args.config), args.simulation)
+            if args.config
+            else None
+        )
     except RunConfigError as error:
         print(f"experiment_web: {error}", file=sys.stderr)
         return 1

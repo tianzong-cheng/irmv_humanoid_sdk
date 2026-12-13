@@ -154,7 +154,7 @@ def require_socket_parallel_channels(simulation):
             )
 
 
-def prepare_snapshot(config, converter=prepare_asset):
+def prepare_snapshot(config, converter=prepare_asset, *, simulation_path=None):
     """Stage a fresh run, reusing an already bound asset when present.
 
     An explicitly prepared model's display URDF is not a conversion input.
@@ -162,7 +162,7 @@ def prepare_snapshot(config, converter=prepare_asset):
     A fresh conversion is attested from the model document alone; a configured
     local policy is admitted separately by the normalized launcher.
     """
-    layers = resolve(config)
+    layers = resolve(config, simulation_path)
     description = model_description(layers)
     if description is None:
         return None
@@ -226,9 +226,7 @@ def prepare_snapshot(config, converter=prepare_asset):
         }
     require_socket_parallel_channels(simulation)
     model["urdf_path"] = str(urdf)
-    instance = _document(layers.instance_path)
-    instance["robot_model"] = "model.json"
-    instance["simulation"] = "simulation.json"
+    instance = dict(schema_version=1, robot_model="model.json")
     run = _document(layers.run_path)
     _rebase_profile_policy_paths(run, layers.run_path)
     run["robot_instance"] = "instance.json"

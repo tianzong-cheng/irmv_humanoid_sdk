@@ -571,7 +571,7 @@ def _evaluate(m, report):
             report["reasons"].append(str(exc))
     bdoc = load(paths["bootstrap"])
     cfg = load(paths["config"])
-    layers = resolve_layers(paths["config"])
+    layers = resolve_layers(paths["config"], paths.get("simulation"))
     evidence = load(paths["evidence"]) if paths.get("evidence") else {}
     b = Bootstrap(
         **{

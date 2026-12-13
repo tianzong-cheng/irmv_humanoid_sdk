@@ -48,19 +48,10 @@ def _reference(document: dict, field: str, declaring: Path) -> Path:
     return (declaring.parent / reference).resolve()
 
 
-def _simulation_preparation(instance: dict, instance_path: Path) -> bool:
-    """True when a Sim instance still names a conversion-on-launch profile.
-
-    A prepared simulation layer owns `model_path`; only the preparation-only
-    form declares no prepared model. An unreadable or malformed layer is not
-    treated as preparation, so the asset root is never widened by accident.
-    """
-    if instance.get("backend") != "sim":
+def _simulation_preparation(path: Path | None) -> bool:
+    """Only an explicit conversion profile can widen the URDF asset root."""
+    if path is None:
         return False
-    reference = instance.get("simulation")
-    if not isinstance(reference, str) or not reference:
-        return False
-    path = (instance_path.parent / reference).resolve()
     try:
         simulation = _document(path)
     except RunConfigError:
@@ -81,7 +72,9 @@ def _declares_package_meshes(urdf: Path) -> bool:
         return False
 
 
-def resolve_bench_model(config: Path) -> BenchModel:
+def resolve_bench_model(
+    config: Path, simulation_path: Path | None = None
+) -> BenchModel:
     """Return the model's Bench pair, or an empty pair when it declares none.
 
     The original Sim preparation source may live in `urdf/robot.urdf` and
@@ -113,10 +106,7 @@ def resolve_bench_model(config: Path) -> BenchModel:
     if not urdf.is_file():
         raise RunConfigError(f"{model_path}: the URDF does not exist: {urdf}")
     asset_root = urdf.parent
-    widen = (
-        _simulation_preparation(instance, instance_path)
-        and urdf.parent.name == "urdf"
-    )
+    widen = _simulation_preparation(simulation_path) and urdf.parent.name == "urdf"
     if not widen:
         # A ROS description keeps the URDF in `urdf/` beside `meshes/`; its
         # package:// references resolve against the package root.

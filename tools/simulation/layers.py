@@ -4,8 +4,7 @@ The C++ SDK loader owns validation, limit intersection and configuration
 identity.  This module only follows the same explicit references for offline
 tools that need raw model, instance or simulation data (for example evidence
 evaluation).  It never merges layers and never accepts the retired single-file
-layout.  A Sim instance names its simulation document by a relative file path;
-that document then names the MuJoCo XML relative to itself.
+layout.  The selected simulation document names the MuJoCo XML relative to itself.
 """
 
 import json
@@ -30,10 +29,7 @@ class Layers:
     simulation_path: Path | None
     simulation: dict
 
-    @property
-    def backend(self) -> str:
-        value = self.instance.get("backend")
-        return value if isinstance(value, str) else ""
+    backend: str
 
     def joint_names(self) -> tuple[str, ...]:
         """Native engine logical order, independent of the policy layout."""
@@ -102,7 +98,7 @@ class Layers:
         return path.resolve()
 
 
-def _read_object(path: Path, layer: str) -> dict:
+def _read_object(path: Path, layer: str, *, check_version=True) -> dict:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
     except OSError as error:
@@ -111,7 +107,7 @@ def _read_object(path: Path, layer: str) -> dict:
         raise LayerError(f"{layer} file is not JSON: {path}: {error}") from error
     if not isinstance(value, dict):
         raise LayerError(f"{layer} file must contain an object: {path}")
-    if value.get("schema_version") != 1:
+    if check_version and value.get("schema_version") != 1:
         raise LayerError(f"{layer} file requires schema_version 1: {path}")
     return value
 
@@ -125,8 +121,8 @@ def _reference(document: dict, key: str, owner: Path, layer: str) -> Path:
     return (owner.parent / value).resolve()
 
 
-def resolve(path) -> Layers:
-    """Resolve run -> instance -> model -> external simulation by reference.
+def resolve(path, simulation_path=None) -> Layers:
+    """Follow the model link and resolve a separately selected simulation.
 
     This is intentionally a resolver, not a second loader: it checks structure
     needed to expose the documents and leaves numeric/runtime validation to the
@@ -139,15 +135,17 @@ def resolve(path) -> Layers:
             "run uses the retired single-file robot object; "
             "declare robot_instance instead"
         )
-    retired = [key for key in ("deployment", "backend", "simulation") if key in run]
+    retired = [key for key in ("deployment", "simulation") if key in run]
     if retired:
         raise LayerError(
             "run uses retired layout fields ("
             + ", ".join(sorted(retired))
-            + "); move them to the instance and simulation layers"
+            + "); pass simulation settings via --simulation"
         )
     instance_path = _reference(run, "robot_instance", run_path, "run")
-    instance = _read_object(instance_path, "robot instance")
+    instance = _read_object(
+        instance_path, "robot instance", check_version=simulation_path is None
+    )
     model_path = _reference(instance, "robot_model", instance_path, "robot instance")
     model = _read_object(model_path, "robot model")
     joints = model.get("joints")
@@ -158,24 +156,31 @@ def resolve(path) -> Layers:
     for joint in joints:
         if not isinstance(joint, dict) or not isinstance(joint.get("name"), str):
             raise LayerError(f"robot model joint is malformed: {model_path}")
-    embedded = instance.get("simulation")
-    simulation_path = None
     simulation = {}
-    if isinstance(embedded, dict):
-        raise LayerError(
-            "robot instance embeds a simulation object; declare a simulation "
-            "file path instead"
-        )
-    if embedded is not None:
-        simulation_path = _reference(
-            instance, "simulation", instance_path, "robot instance"
-        )
+    if simulation_path is not None:
+        simulation_path = Path(simulation_path).resolve()
         simulation = _read_object(simulation_path, "simulation")
-    elif instance.get("backend") == "sim":
-        raise LayerError(
-            f"Sim robot instance must declare a simulation file: {instance_path}"
-        )
+        instance = {"robot_model": instance["robot_model"]}
+        backend = "sim"
+    else:
+        # Older prepared bundles and records linked the profile from the unit.
+        backend = run.get("backend", instance.get("backend", "real"))
+        embedded = instance.get("simulation")
+        if isinstance(embedded, dict):
+            raise LayerError(
+                "robot instance embeds a simulation object; pass --simulation PATH"
+            )
+        if embedded is not None:
+            simulation_path = _reference(
+                instance, "simulation", instance_path, "robot instance"
+            )
+            simulation = _read_object(simulation_path, "simulation")
+        elif backend == "sim":
+            raise LayerError(
+                f"Sim robot instance must declare a simulation file: {instance_path}"
+            )
     return Layers(
+        backend=backend,
         run_path=run_path,
         run=run,
         instance_path=instance_path,

@@ -31,10 +31,9 @@ def inventory(root=Path("/sys/class/net")):
         identity = None
         if kind == "280" and (link / "peak_usb/can_channel_id").is_file():
             usb = (link / "device").resolve().parent
-            if (
-                (usb / "idVendor").read_text().strip() == "0c72"
-                and (usb / "idProduct").read_text().strip() == "0011"
-            ):
+            if (usb / "idVendor").read_text().strip() == "0c72" and (
+                usb / "idProduct"
+            ).read_text().strip() == "0011":
                 adapter = (link / "peak_usb/can_channel_id").read_text().strip()
                 identity = [adapter.upper(), int((link / "dev_id").read_text(), 0)]
         links[link.name] = {
@@ -50,7 +49,10 @@ def assignments(config, adapters):
     instance_path = config.parent / run["robot_instance"]
     instance = json.loads(instance_path.read_text())
     model = json.loads((instance_path.parent / instance["robot_model"]).read_text())
-    if instance["backend"] != "real" or run["dds"]["interface"] != "lo":
+    if (
+        run.get("backend", instance.get("backend", "real")) != "real"
+        or run["dds"]["interface"] != "lo"
+    ):
         raise ValueError("expected a Real deployment with DDS on lo")
     if len(set(adapters)) != len(adapters) or any(
         not re.fullmatch("[0-9A-F]{8}", value) or value == "FFFFFFFF"
@@ -289,5 +291,11 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (KeyError, TypeError, OSError, ValueError, subprocess.SubprocessError) as error:
+    except (
+        KeyError,
+        TypeError,
+        OSError,
+        ValueError,
+        subprocess.SubprocessError,
+    ) as error:
         sys.exit(f"irmv-can-netns: {error}")

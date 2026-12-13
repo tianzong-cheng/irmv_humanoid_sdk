@@ -112,13 +112,7 @@ def read_log_tail(path: Path, count: int = 20) -> list[str]:
 
 
 def configured_backend(config_path: str) -> str | None:
-    """The robot instance's backend, resolved from the run layer's relative link.
-
-    The run layer never declares the backend itself. A malformed link or a
-    missing instance is not worth failing the legend over: the application
-    reports configuration errors, and no Bench key is advertised without a
-    backend that can accept it.
-    """
+    """Best-effort selection for the key legend. The SDK validates the run."""
     try:
         document = json.loads(Path(config_path).read_text(encoding="utf-8"))
         instance_name = document["robot_instance"]
@@ -127,7 +121,7 @@ def configured_backend(config_path: str) -> str | None:
         instance = json.loads(
             (Path(config_path).parent / instance_name).read_text(encoding="utf-8")
         )
-        backend = instance["backend"]
+        backend = document.get("backend", instance.get("backend", "real"))
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return backend if backend in ("fake", "real", "sim") else None

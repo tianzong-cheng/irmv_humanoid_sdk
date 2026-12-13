@@ -238,6 +238,16 @@ class ModelLaunchTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as d:
             config, provisioned, model = self.fixture(d)
+            (provisioned / "instance.json").write_text(
+                json.dumps(
+                    dict(
+                        robot_model="model.json",
+                        imu=False,
+                        buses=None,
+                        actuators="invalid",
+                    )
+                )
+            )
             originals = {
                 name: (provisioned / name).read_bytes()
                 for name in (
@@ -253,6 +263,7 @@ class ModelLaunchTest(unittest.TestCase):
             snapshot = prepare_snapshot(
                 config,
                 converter=self.converter(seen),
+                simulation_path=provisioned / "simulation.json",
             )
             self.assertIsNotNone(snapshot)
             for name, data in originals.items():
@@ -294,7 +305,9 @@ class ModelLaunchTest(unittest.TestCase):
                 (snapshot.directory / "instance.json").read_text()
             )
             self.assertEqual(private_instance["robot_model"], "model.json")
-            self.assertEqual(private_instance["simulation"], "simulation.json")
+            self.assertEqual(
+                private_instance, dict(schema_version=1, robot_model="model.json")
+            )
             private_simulation = json.loads(
                 (snapshot.directory / "simulation.json").read_text()
             )
@@ -970,7 +983,7 @@ class OwnershipTest(unittest.TestCase):
 
         sys.path.insert(0, str(ROOT / "tests/support/simulation"))
         from fake_engine import FakeEngine
-        from launch_fixture import prepare, update_simulation
+        from launch_fixture import prepare, simulation_path, update_simulation
 
         engines = []
 
@@ -1094,10 +1107,15 @@ class OwnershipTest(unittest.TestCase):
                     d / "models/delayed.onnx"
                 )
             config.write_text(json.dumps(cfg))
+            profile = simulation_path(config)
+            instance = config.parent / cfg["robot_instance"]
+            model = json.loads(instance.read_text())["robot_model"]
+            instance.write_text(json.dumps(dict(robot_model=model, buses=False)))
             owner = Experiment(
                 config,
                 BUILD / "robot_runtime",
                 BUILD / "application",
+                simulation_path=profile,
                 engine_factory=Engine,
                 binding=lambda n: {"fixture_only": True},
                 runner_type=Keys,

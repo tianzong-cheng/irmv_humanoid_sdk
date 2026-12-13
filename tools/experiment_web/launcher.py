@@ -42,6 +42,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="receive Real telemetry on the fixed, group-writable host socket",
     )
+    parser.add_argument("--simulation", type=Path)
     parser.add_argument(
         "--config",
         default=None,
@@ -72,7 +73,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     port = options.port if options.port is not None else (8765 if options.robot else 0)
     try:
-        bench = resolve_bench_model(Path(options.config)) if options.config else None
+        bench = (
+            resolve_bench_model(Path(options.config), options.simulation)
+            if options.config
+            else None
+        )
     except RunConfigError as error:
         print(f"irmv_experiment_web: {error}", file=sys.stderr)
         return 1

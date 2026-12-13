@@ -105,8 +105,11 @@ class Experiment:
         viewer_no_shadow=False,
         locomotion_source=None,
         stop_all=False,
+        simulation_path=None,
     ):
         self.config = Path(config).resolve()
+        self.simulation_path = simulation_path
+        self.simulation_args = []
         self.active_config = self.config
         self.snapshot = None
         self.runtime = Path(runtime).resolve()
@@ -210,18 +213,23 @@ class Experiment:
 
     def preflight(self):
         active = self.config
+        simulation = self.simulation_path
         if self.config.is_file():
-            self.snapshot = prepare_snapshot(self.config)
+            self.snapshot = prepare_snapshot(self.config, simulation_path=simulation)
             if self.snapshot is not None:
                 active = self.snapshot.config
+                simulation = self.snapshot.directory / "simulation.json"
                 notice("Evidence", str(self.snapshot.directory / "run"))
         self.active_config = active
         if active.is_file():
-            validate_preparation(active)
-            require_socket_parallel_channels(resolve_layers(active).simulation)
+            layers = validate_preparation(active, simulation)
+            require_socket_parallel_channels(layers.simulation)
+            simulation = layers.simulation_path
+        self.simulation_args = ["--simulation", str(simulation)] if simulation else []
         normalized = json.loads(
             subprocess.check_output(
                 [str(self.normalizer), str(active)]
+                + self.simulation_args
                 + (["--domain", str(self.domain)] if self.domain is not None else []),
                 text=True,
                 timeout=30,
@@ -359,6 +367,7 @@ class Experiment:
             self.children.append(
                 subprocess.Popen(
                     [str(binary), "--config", str(self.active_config)]
+                    + self.simulation_args
                     + (
                         ["--domain", str(self.domain)]
                         if self.domain is not None
@@ -499,17 +508,19 @@ class Experiment:
             )
 
 
-def validate_preparation(config):
+def validate_preparation(config, simulation_path=None):
     """Tie the optional preparation physics to the manifest beside the XML."""
-    layers = resolve_layers(config)
+    layers = resolve_layers(config, simulation_path)
     if layers.backend != "sim":
-        return
+        raise ValueError("simulation requires --simulation PATH")
     verify_preparation(layers.simulation, layers.simulation_path)
+    return layers
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
+    parser.add_argument("--simulation", type=Path, required=True)
     parser.add_argument("--runtime", required=True)
     parser.add_argument("--application", required=True)
     parser.add_argument(
@@ -576,6 +587,7 @@ def main():
         args.application,
         args.normalizer,
         domain=args.domain,
+        simulation_path=args.simulation,
         viewer=args.viewer,
         viewer_follow=args.camera_follow,
         viewer_no_shadow=args.no_shadow,

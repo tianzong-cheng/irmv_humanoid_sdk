@@ -196,6 +196,7 @@ def start_server(
     data_dir: Path,
     assets: Path,
     config: Path | None = None,
+    simulation: Path | None = None,
 ) -> tuple[subprocess.Popen, str]:
     environment = dict(os.environ)
     environment["PYTHONPATH"] = str(SOURCE_ROOT)
@@ -216,6 +217,8 @@ def start_server(
     ]
     if config is not None:
         command += ["--config", str(config)]
+    if simulation is not None:
+        command += ["--simulation", str(simulation)]
     process = subprocess.Popen(
         command,
         cwd=str(SOURCE_ROOT),
@@ -821,9 +824,6 @@ def run_config(
     urdf: Path | None = None,
     imu_link: str | None = None,
     urdf_path: str | None = None,
-    *,
-    backend: str | None = None,
-    simulation: Path | None = None,
 ) -> Path:
     """Write run -> instance -> model, each reference relative to its file.
 
@@ -842,10 +842,6 @@ def run_config(
         model["imu_link"] = imu_link
     (model_dir / "model.json").write_text(json.dumps(model), encoding="utf-8")
     instance = {"schema_version": 1, "robot_model": "model/model.json"}
-    if backend is not None:
-        instance["backend"] = backend
-    if simulation is not None:
-        instance["simulation"] = os.path.relpath(simulation, deployment)
     (deployment / "instance.json").write_text(json.dumps(instance), encoding="utf-8")
     config = base / "config" / "run.json"
     config.parent.mkdir(parents=True, exist_ok=True)
@@ -892,15 +888,12 @@ class BenchServerTest(unittest.TestCase):
         imu_link: str | None = None,
         *,
         pair: bool = True,
-        backend: str | None = None,
         simulation: Path | None = None,
     ) -> None:
         self.config = run_config(
             self.base,
             (urdf or self.urdf) if pair else None,
             imu_link,
-            backend=backend,
-            simulation=simulation,
         )
         self.process, self.url = start_server(
             READER,
@@ -908,6 +901,7 @@ class BenchServerTest(unittest.TestCase):
             self.data,
             self.assets,
             self.config,
+            simulation,
         )
         self.http = opener()
         call(self.http, "GET", self.url)
@@ -1092,7 +1086,7 @@ class BenchServerTest(unittest.TestCase):
 
     def test_sim_preparation_original_urdf_uses_the_converter_asset_root(self) -> None:
         urdf, simulation = sim_preparation_bundle(self.base)
-        self.start(urdf, backend="sim", simulation=simulation)
+        self.start(urdf, simulation=simulation)
         status, body = call(self.http, "GET", f"{self.url}api/bench/urdf")
         self.assertEqual(status, 200)
         self.assertTrue(body["available"])
@@ -1106,7 +1100,7 @@ class BenchServerTest(unittest.TestCase):
 
     def test_sim_preparation_non_urdf_parent_is_not_widened(self) -> None:
         urdf, simulation = sim_preparation_bundle(self.base, urdf_dir="profile")
-        self.start(urdf, backend="sim", simulation=simulation)
+        self.start(urdf, simulation=simulation)
         status, body = call(self.http, "GET", f"{self.url}api/bench/urdf")
         self.assertEqual(status, 200)
         self.assertFalse(body["available"])
@@ -1114,7 +1108,7 @@ class BenchServerTest(unittest.TestCase):
 
     def test_sim_preparation_asset_outside_the_converter_root_is_refused(self) -> None:
         urdf, simulation = sim_preparation_bundle(self.base, mesh="../../outside.stl")
-        self.start(urdf, backend="sim", simulation=simulation)
+        self.start(urdf, simulation=simulation)
         status, body = call(self.http, "GET", f"{self.url}api/bench/urdf")
         self.assertEqual(status, 200)
         self.assertFalse(body["available"])
@@ -1125,7 +1119,7 @@ class BenchServerTest(unittest.TestCase):
         prepared = json.loads(simulation.read_text(encoding="utf-8"))
         prepared["model_path"] = "robot.xml"
         simulation.write_text(json.dumps(prepared), encoding="utf-8")
-        self.start(urdf, backend="sim", simulation=simulation)
+        self.start(urdf, simulation=simulation)
         status, body = call(self.http, "GET", f"{self.url}api/bench/urdf")
         self.assertEqual(status, 200)
         self.assertFalse(body["available"])

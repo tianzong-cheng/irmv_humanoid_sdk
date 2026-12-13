@@ -68,7 +68,7 @@ def run_scenario(build, spec, scenario, directory):
         write_json(directory / "report.json", report)
         return report
     cfg = json.loads(Path(spec["config"]).read_text())
-    layers = resolve_layers(spec["config"])
+    layers = resolve_layers(spec["config"], spec.get("simulation"))
     joints = layers.joint_position_bounds()
     model_file = layers.simulation_model_path()
     model_snapshot = directory / "model.json"
@@ -79,9 +79,7 @@ def run_scenario(build, spec, scenario, directory):
     simulation["model_path"] = str(model_file)
     simulation["socket_directory"] = str(directory / "run")
     write_json(simulation_snapshot, simulation)
-    instance = dict(layers.instance)
-    instance["robot_model"] = model_snapshot.name
-    instance["simulation"] = simulation_snapshot.name
+    instance = dict(schema_version=1, robot_model=model_snapshot.name)
     write_json(instance_snapshot, instance)
     cfg["robot_instance"] = instance_snapshot.name
     cfg["dds"]["domain"] = 227  # Reserved for this test; fresh cases run sequentially.
@@ -244,6 +242,7 @@ def run_scenario(build, spec, scenario, directory):
         config,
         build / "robot_runtime",
         build / "application",
+        simulation_path=simulation_snapshot,
         runner_type=Inputs,
         application_stdin=subprocess.PIPE,
     )
