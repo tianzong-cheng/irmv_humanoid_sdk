@@ -35,6 +35,7 @@ class ShortcutTest(unittest.TestCase):
         self.script.chmod(0o755)
         self.log = self.root / "calls"
         self.log.touch()
+        self.mock("python3", 'echo "$*" >probe; exit 0')
         self.mock("curl", "exit 0")
         self.mock("sleep", "exit 0")
         self.mock(
@@ -89,8 +90,16 @@ class ShortcutTest(unittest.TestCase):
         self.invoke("start", "--arm-real", success=False)
         self.assertEqual(self.log.read_text(), "")
 
+    def test_socketcan_unavailable(self):
+        self.mock("python3", "exit 1")
+        self.invoke("start", "--arm-real", success=False)
+        self.invoke("sdk", "--arm-real", success=False)
+        self.assertEqual(self.log.read_text(), "")
+        self.invoke("studio")
+
     def test_start_reuse_and_stop(self):
         self.invoke("start", "--arm-real")
+        self.assertIn("socket.CAN_RAW", (self.root / "probe").read_text())
         self.invoke("studio")
         self.invoke("sdk", "--arm-real", success=False)
         self.invoke("stop")

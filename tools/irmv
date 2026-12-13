@@ -93,6 +93,10 @@ check_sdk() {
     check_install irmv-sdk
     [[ -e "$ns" ]] || fail "Robot namespace $ns is missing. Check the isolated CAN setup."
     if active irmv-sdk-real; then fail 'The Real SDK is already running.'; fi
+    # Let Linux autoload SocketCAN before the restricted driver runs modprobe.
+    # No interface binding or transmission. The service keeps only CAP_NET_ADMIN.
+    python3 -I -c 'import socket; socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW).close()' ||
+        fail 'SocketCAN unavailable. On the host run sudo modprobe -a can can_raw can_dev and retry.'
 }
 start_sdk() {
     echo 'Starting Real SDK. Motor activation authorized after readiness checks.'

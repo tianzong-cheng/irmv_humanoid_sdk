@@ -43,7 +43,12 @@ Use the stable prefix so upgrades follow the current release. Keep
 Each `--arm-real` invocation authorizes motor activation after readiness
 checks. Verify the independent hardware e-stop before starting. The SDK uses
 `--web --stop-all --locomotion-source none` in the provisioned `irmv-dds`
-namespace. Studio stays running after SDK exit. Use a second terminal for
+namespace. Before starting the SDK, the shortcut opens and closes an unbound
+CAN RAW socket so Linux can load SocketCAN on demand. If module autoloading
+is disabled, run `sudo modprobe -a can can_raw can_dev` on the host before
+launching. The SDK service has no kernel module loading privileges.
+
+Studio stays running after SDK exit. Use a second terminal for
 `status` or `stop` during an interactive run. Stopping services cannot confirm
 a physical stop. The shortcut never moves CAN devices or enables boot units.
 
