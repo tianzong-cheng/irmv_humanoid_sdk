@@ -16,7 +16,7 @@
 // machine against the configured backend (fake, sim or real) with the bounded
 // DDS transport and the asynchronous structured logger.
 //
-//   robot_runtime --config PATH [--domain N] [--arm-real]
+//   robot_runtime --config PATH [--domain N] [--arm-real | --simulation PATH]
 //                 [--fake-scenario PATH] [--output-trace PATH]
 //
 // `--config` is mandatory. `--domain` overrides the configured DDS domain and
@@ -69,6 +69,7 @@ protocol::TimeUs MonotonicUs();
 
 struct RuntimeOptions {
   std::filesystem::path config_path;
+  std::optional<std::filesystem::path> simulation_path{};
   std::optional<std::uint32_t> dds_domain;
   // Operator authorization for the real backend. It is required for a Real
   // configuration and refused for every other backend; without it the runtime

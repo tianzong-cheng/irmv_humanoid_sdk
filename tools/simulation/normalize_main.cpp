@@ -8,22 +8,28 @@
 
 int main(int argc, char** argv) {
   try {
-    if (argc != 2 && argc != 4)
+    if (argc < 2 || argc % 2 != 0)
       throw std::runtime_error(
-          "usage: simulation_normalize CONFIG [--domain N]");
+          "usage: simulation_normalize CONFIG [--simulation PATH] [--domain "
+          "N]");
     irmv::configuration::ConfigOverrides overrides;
-    if (argc == 4) {
-      if (std::string(argv[2]) != "--domain")
+    for (int i = 2; i < argc; i += 2) {
+      if (std::string(argv[i]) == "--simulation") {
+        overrides.simulation_path = argv[i + 1];
+        continue;
+      }
+      if (std::string(argv[i]) != "--domain")
         throw std::runtime_error(
-            "usage: simulation_normalize CONFIG [--domain N]");
+            "usage: simulation_normalize CONFIG [--simulation PATH] [--domain "
+            "N]");
       std::size_t consumed = 0;
       std::uint64_t domain = 0;
       try {
-        domain = std::stoull(argv[3], &consumed);
+        domain = std::stoull(argv[i + 1], &consumed);
       } catch (const std::exception&) {
         throw std::runtime_error("--domain must be an integer");
       }
-      if (consumed != std::string(argv[3]).size() ||
+      if (consumed != std::string(argv[i + 1]).size() ||
           domain > irmv::configuration::kMaxDdsDomain)
         throw std::runtime_error(
             "--domain must be between 0 and " +

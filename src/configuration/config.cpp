@@ -524,14 +524,14 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
            "inline robot configuration is no longer supported; use "
            "robot_instance");
     }
+    if (key == "backend" && it.value() == "fake") continue;
     if (key == "backend" || key == "deployment" || key == "simulation") {
-      Fail(key,
-           "is not supported in the run layer; declare it in the instance");
+      Fail(key, "is not supported here; use --simulation PATH for simulation");
     }
     Fail(key, "is not supported");
   }
 
-  auto layers = detail::ReadRobotLayers(document, path);
+  auto layers = detail::ReadRobotLayers(document, path, overrides);
   // The active profile owns the named maps and sections. Everything below,
   // including the identity, reads the document the profile produced.
   const Json &run = layers.run;

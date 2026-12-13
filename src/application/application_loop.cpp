@@ -547,6 +547,7 @@ void PendingField(const RobotClient &client, const StageSink &sink,
 int LoadConfiguration(const ApplicationOptions &options,
                       configuration::ApplicationConfig *config) {
   configuration::ConfigOverrides overrides;
+  overrides.simulation_path = options.simulation_path;
   if (options.dds_domain) {
     overrides.dds_domain = *options.dds_domain;
   }

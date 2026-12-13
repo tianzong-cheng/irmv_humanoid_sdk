@@ -495,6 +495,26 @@ int main() {
   write("run.json", sim_run);
   write("simulation.json", sim_document);
   const auto sim_config = LoadConfig(root / "run.json");
+  {
+    Json unit = real_instance;
+    unit.erase("backend");
+    write("instance.json", unit);
+    write("run.json", mixed_run);
+    CHECK(LoadConfig(root / "run.json").backend == "real");
+    irmv::configuration::ConfigOverrides opts;
+    opts.simulation_path = root / "simulation.json";
+    const auto simulated = LoadConfig(root / "run.json", opts);
+    CHECK(simulated.backend == "sim");
+    CHECK(simulated.config_id == sim_config.config_id);
+    unit["buses"] = false;
+    unit["imu"] = "unavailable";
+    unit["actuators"] = nullptr;
+    unit["future_hardware"] = 42;
+    write("instance.json", unit);
+    CHECK(LoadConfig(root / "run.json", opts).config_id == simulated.config_id);
+    write("instance.json", sim_instance);
+    write("run.json", sim_run);
+  }
   CHECK(
       sim_config.joint_names ==
       std::vector<std::string>({"hip_pitch", "motor_b", "hip_yaw", "motor_a"}));

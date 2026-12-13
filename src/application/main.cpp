@@ -113,7 +113,7 @@ class TerminalGuard {
 // ---------------------------------------------------------------------------
 
 constexpr std::string_view kUsageLine =
-    "usage: application --config PATH [--domain N]"
+    "usage: application --config PATH [--simulation PATH] [--domain N]"
     " [--locomotion-source local|none]"
     " [--viewer-input-fd N]\n"
     "       application --build-manifest";
@@ -136,6 +136,14 @@ CommandLine ParseCommandLine(int argc, char **argv) {
   for (int index = 1; index < argc; ++index) {
     const std::string_view argument(argv[index]);
     const bool has_value = index + 1 < argc;
+    if (argument == "--simulation") {
+      if (!has_value || !*argv[index + 1]) {
+        result.error = "--simulation requires a path";
+        return result;
+      }
+      result.options.simulation_path = argv[++index];
+      continue;
+    }
     if (argument == "--config") {
       if (!has_value) {
         result.error = "--config requires a path";

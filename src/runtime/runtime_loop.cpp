@@ -1232,8 +1232,8 @@ void ReportMotorFeedback(const configuration::RuntimeConfig &config,
     }
     if (!expected) continue;
     const char *status = received == expected ? "OK"
-                         : received          ? "PARTIAL"
-                                             : "NO FEEDBACK";
+                         : received           ? "PARTIAL"
+                                              : "NO FEEDBACK";
     StderrFormat("robot_runtime: feedback %s %zu/%zu %s\n", bus.name.c_str(),
                  received, expected, status);
   }
@@ -1971,7 +1971,8 @@ protocol::TimeUs MonotonicUs() {
 }
 
 const char *UsageLine() {
-  return "usage: robot_runtime --config PATH [--domain N] [--arm-real] "
+  return "usage: robot_runtime --config PATH [--simulation PATH] [--domain N] "
+         "[--arm-real] "
          "[--fake-scenario PATH] [--output-trace PATH]\n"
          "       robot_runtime --build-manifest";
 }
@@ -1981,6 +1982,14 @@ CommandLine ParseCommandLine(int argc, char **argv) {
   for (int index = 1; index < argc; ++index) {
     const std::string_view argument(argv[index]);
     const bool has_value = index + 1 < argc;
+    if (argument == "--simulation") {
+      if (!has_value || !*argv[index + 1]) {
+        result.error = "--simulation requires a path";
+        return result;
+      }
+      result.options.simulation_path = argv[++index];
+      continue;
+    }
     if (argument == "--config") {
       if (!has_value) {
         result.error = "--config requires a path";
@@ -2054,6 +2063,7 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
   // A domain override is applied by the configuration layer, so the identity
   // digest covers the configuration in effect and not the file on disk.
   configuration::ConfigOverrides overrides;
+  overrides.simulation_path = options.simulation_path;
   if (options.dds_domain) {
     overrides.dds_domain = *options.dds_domain;
   }
@@ -2737,8 +2747,8 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
         stop_requested && !simulation_driver &&
         fsm.execution_state() == protocol::ExecutionState::Fault;
     const bool passive_shutdown = stop_requested && backend->ReceiveOnly();
-    if (stop_requested && (passive_shutdown || fault_shutdown ||
-                           shutdown.MayExit(result, fsm))) {
+    if (stop_requested &&
+        (passive_shutdown || fault_shutdown || shutdown.MayExit(result, fsm))) {
       if (simulation_driver) {
         const auto end = simulation::DriverHostUs() +
                          config.simulation->host_phase_timeout_us;
@@ -2785,8 +2795,9 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
       trace.reset();
       backend->Close();
       if (passive_shutdown) {
-        StderrLine("robot_runtime: receive-only shutdown; no motor commands "
-                   "sent; hardware stop unconfirmed\n");
+        StderrLine(
+            "robot_runtime: receive-only shutdown; no motor commands "
+            "sent; hardware stop unconfirmed\n");
         if (!recorder_stopped) return EXIT_FAILURE;
       } else if (fault_shutdown) {
         StderrLine(result.write_result.accepted

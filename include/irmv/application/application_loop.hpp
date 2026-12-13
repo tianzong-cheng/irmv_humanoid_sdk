@@ -118,6 +118,7 @@ inline constexpr int kExitStopUnknown = 3;
 // relays, so the enumerator is shared instead of defined here.
 struct ApplicationOptions {
   std::filesystem::path config_path;
+  std::optional<std::filesystem::path> simulation_path{};
   std::optional<std::uint32_t> dds_domain;
   // Unset means "follow the configuration": the local source when
   // `application.policy.model_path` is configured, and none otherwise. An

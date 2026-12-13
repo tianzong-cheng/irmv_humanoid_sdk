@@ -311,6 +311,7 @@ inline constexpr std::uint32_t kMaxDdsDomain = 230;
 // always describes the configuration that is actually in effect.
 struct ConfigOverrides {
   std::optional<std::uint32_t> dds_domain;
+  std::optional<std::filesystem::path> simulation_path{};
 };
 
 RuntimeConfig LoadConfig(const std::filesystem::path &path);

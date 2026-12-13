@@ -170,14 +170,8 @@ void ValidatePhysics(const Json &physics, const std::string &path) {
   }
 }
 
-// The instance selects the Sim document by reference. The document is the flat
-// union of the old run and instance simulation sections; its schema version and
-// preparation physics are stripped only after both have been checked. The XML
-// path is resolved against this file, never against the instance that named it.
-Json ReadSimulationLayers(const Json &instance,
-                          const std::filesystem::path &instance_path) {
-  const auto reference = Nonempty(instance, "simulation", "robot_instance");
-  const auto simulation_path = ResolvePath(instance_path, reference);
+// XML references belong to the selected simulation document.
+Json ReadSimulationLayers(const std::filesystem::path &simulation_path) {
   auto simulation = LoadDocument(simulation_path);
   CheckVersion(simulation, "simulation");
   CheckKeys(simulation, "simulation",
@@ -378,7 +372,8 @@ Json ResolveParallelControlProfiles(const Json &raw_run) {
 }
 
 RobotLayers ReadRobotLayers(const Json &raw_run,
-                            const std::filesystem::path &run_path) {
+                            const std::filesystem::path &run_path,
+                            const ConfigOverrides &overrides) {
   constexpr auto kInstance = "robot_instance";
   constexpr auto kModel = "robot_model";
   if (raw_run.contains("robot")) {
@@ -392,11 +387,24 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
   const auto instance_path =
       ResolvePath(run_path, Nonempty(run, kInstance, ""));
   const auto instance = LoadDocument(instance_path);
-  CheckKeys(instance, kInstance,
-            {"schema_version", kModel, "backend", "buses", "imu", "actuators",
-             "simulation"});
-  CheckVersion(instance, kInstance);
-  result.backend = StringMember(instance, "backend", kInstance);
+  if (overrides.simulation_path) {
+    result.backend = "sim";
+  } else {
+    CheckKeys(instance, kInstance,
+              {"schema_version", kModel, "backend", "buses", "imu", "actuators",
+               "simulation"});
+    CheckVersion(instance, kInstance);
+    // Read pre-migration deployments without rewriting calibrated files.
+    result.backend = instance.contains("backend")
+                         ? StringMember(instance, "backend", kInstance)
+                         : "real";
+    if (run.contains("backend")) {
+      if (instance.contains("backend") && result.backend != "fake") {
+        Fail("backend", "conflicts with legacy instance");
+      }
+      result.backend = "fake";
+    }
+  }
   if (result.backend != "real" && result.backend != "sim" &&
       result.backend != "fake") {
     Fail("robot_instance.backend", "must equal fake, real or sim");
@@ -419,12 +427,15 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
       CheckRealOnly(instance, kInstance, "imu");
     }
   }
-  if (!sim) {
-    if (instance.contains("simulation")) {
-      Fail("robot_instance.simulation", "requires the Sim backend");
+  auto simulation_path = overrides.simulation_path;
+  if (!simulation_path && sim) {
+    if (!instance.contains("simulation")) {
+      Fail("robot_instance.simulation", "is required for the Sim backend");
     }
-  } else if (!instance.contains("simulation")) {
-    Fail("robot_instance.simulation", "is required for the Sim backend");
+    simulation_path =
+        ResolvePath(instance_path, Nonempty(instance, "simulation", kInstance));
+  } else if (!sim && instance.contains("simulation")) {
+    Fail("robot_instance.simulation", "requires the Sim backend");
   }
 
   result.model = LoadDocument(
@@ -1058,7 +1069,8 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
     result.robot["buses"] = std::move(resolved_buses);
     if (!resolved_imu.is_null()) result.robot["imu"] = std::move(resolved_imu);
   } else if (sim) {
-    result.simulation = ReadSimulationLayers(instance, instance_path);
+    result.simulation =
+        ReadSimulationLayers(std::filesystem::absolute(*simulation_path));
   }
   result.parallel_bindings = std::move(parallel_bindings);
   return result;

@@ -33,11 +33,10 @@ struct RobotLayers {
 // profile hash the same bytes they always did.
 nlohmann::json ResolveParallelControlProfiles(const nlohmann::json &run);
 
-// Resolves run -> instance -> model (and, for Sim, the instance's simulation
-// document). The backend and deployment tokens are facts of the instance, not
-// of the run, so the returned layers carry the derived values. The run document
-// is first passed through ResolveParallelControlProfiles.
+// Resolve the model through the instance even when simulation bypasses all
+// physical device bindings.
 RobotLayers ReadRobotLayers(const nlohmann::json &run,
-                            const std::filesystem::path &run_path);
+                            const std::filesystem::path &run_path,
+                            const ConfigOverrides &overrides = {});
 
 }  // namespace irmv::configuration::detail
