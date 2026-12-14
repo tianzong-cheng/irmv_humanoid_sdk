@@ -173,6 +173,14 @@ The runtime reports its state on stderr through the structured logger
 (`[runtime] runtime started`, `BootCompleted`, `status`, `shutdown`, …); the
 same records are written into `logs/run_<utcstamp>/humanoid.log`.
 
+Each new fault appears in the runtime diagnostics and on the launcher terminal,
+including faults before startup completes. For a motor fault, look for the
+joint or binding, motor name, CAN bus and decimal motor ID. Position limits
+and observations use radians. For example, a waist yaw fault can read
+`JointPositionExceeded joint=waist_yaw_joint motor=waist_yaw_motor bus=can4 motor_id=13 observed=-0.35703402838 limit=-0.349065850399`.
+A coupled logical joint can implicate both motors. A fault without a motor
+source, such as an IMU error, has no motor address.
+
 ### It is one process among independent processes
 
 `robot_runtime` owns the control loop, the safety gates and the DDS endpoints.

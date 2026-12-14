@@ -25,7 +25,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 START_TIMEOUT_S = float(os.environ.get("IRMV_LAUNCH_TIMEOUT_S", "20"))
@@ -186,34 +186,52 @@ def render_key_legend(
     return lines
 
 
+class RuntimeDiagnostics:
+    """Follow complete lines without tying the runtime to a launcher pipe."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.offset = 0
+
+    def read(self) -> Iterator[str]:
+        try:
+            with self.path.open("r", encoding="utf-8", errors="replace") as log:
+                log.seek(self.offset)
+                while line := log.readline():
+                    if not line.endswith("\n"):
+                        break
+                    self.offset = log.tell()
+                    yield line
+        except OSError:
+            return
+
+    def relay_faults(self) -> None:
+        for line in self.read():
+            if line.startswith("robot_runtime: fault "):
+                print(line, end="", file=sys.stderr, flush=True)
+
+
 def wait_startup(
-    log_path: Path,
+    diagnostics: RuntimeDiagnostics,
     process: subprocess.Popen,
     timeout: float,
     cancelled: Callable[[], bool] | None = None,
 ) -> str | None:
     deadline = time.monotonic() + timeout
-    offset = 0
     while time.monotonic() < deadline:
         if cancelled is not None and cancelled():
             return None
-        try:
-            with log_path.open("r", encoding="utf-8", errors="replace") as log:
-                log.seek(offset)
-                while line := log.readline():
-                    if not line.endswith("\n"):
-                        break
-                    offset = log.tell()
-                    if line.startswith("robot_runtime: feedback "):
-                        print(line, end="", flush=True)
-                    if line.startswith(STARTUP_PREFIX):
-                        status = line.removeprefix(STARTUP_PREFIX).rstrip("\n")
-                        if status in ("ready", "motor-timeout") or status.startswith(
-                            "failed: "
-                        ):
-                            return status
-        except OSError:
-            pass
+        for line in diagnostics.read():
+            if line.startswith("robot_runtime: fault "):
+                print(line, end="", file=sys.stderr, flush=True)
+            if line.startswith("robot_runtime: feedback "):
+                print(line, end="", flush=True)
+            if line.startswith(STARTUP_PREFIX):
+                status = line.removeprefix(STARTUP_PREFIX).rstrip("\n")
+                if status in ("ready", "motor-timeout") or status.startswith(
+                    "failed: "
+                ):
+                    return status
         if process.poll() is not None:
             return None
         time.sleep(0.05)
@@ -309,9 +327,12 @@ def main(argv: list[str]) -> int:
         except ProcessLookupError:
             pass
 
+    diagnostics = RuntimeDiagnostics(log_path)
+
     def wait_for_startup_stop() -> None:
         try:
             runtime_status = runtime_process.wait(timeout=30)
+            diagnostics.relay_faults()
             print(
                 "sdk_launch: runtime exited with %s" % runtime_status,
                 file=sys.stderr,
@@ -338,7 +359,7 @@ def main(argv: list[str]) -> int:
             flush=True,
         )
     startup = wait_startup(
-        log_path,
+        diagnostics,
         runtime_process,
         START_TIMEOUT_S + (30 if options.arm_real else 0),
         (lambda: cancelled_signum is not None) if options.arm_real else None,
@@ -441,11 +462,15 @@ def main(argv: list[str]) -> int:
         if not start_application():
             return 1
 
-    try:
-        application_status = application_process.wait()
-    except KeyboardInterrupt:
-        forward(signal.SIGINT, None)
-        application_status = application_process.wait()
+    while True:
+        try:
+            application_status = application_process.wait(timeout=0.1)
+            break
+        except subprocess.TimeoutExpired:
+            diagnostics.relay_faults()
+        except KeyboardInterrupt:
+            forward(signal.SIGINT, None)
+    diagnostics.relay_faults()
 
     runtime_status = runtime_process.poll()
     if runtime_status is None:
@@ -466,6 +491,7 @@ def main(argv: list[str]) -> int:
                     file=sys.stderr,
                 )
                 return 1
+            diagnostics.relay_faults()
             print("sdk_launch: runtime exited with %d" % runtime_status)
         # The default path leaves the runtime alive; it is a separate decision
         # to stop the machine, and its own ZeroTorque confirmation is the only

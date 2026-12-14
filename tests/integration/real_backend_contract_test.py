@@ -185,6 +185,7 @@ def main() -> int:
             ("far-future", config, "FeedbackInvalid", None),
             ("write-refused", config, "WriteFailed", None),
             ("driver-error", config, "DriverError", None),
+            ("position", config, "JointPositionExceeded", None),
             ("overspeed", config, "JointVelocityExceeded", None),
             ("imu-missing", imu_config, "ImuInvalid", None),
             ("heartbeat", config, None, None),
@@ -326,6 +327,39 @@ def main() -> int:
                         runtime.wait_for(fault, timeout=5) or fault in runtime.output(),
                         f"{script}: missing fault reason {fault}\n" + runtime.output(),
                     )
+                    if script in ("position", "overspeed", "driver-error"):
+                        output = runtime.output()
+                        for joint, (bus, motor) in expected_heartbeat.items():
+                            if script == "position" and joint == "test_right":
+                                continue
+                            address = f"motor={joint} bus={bus} motor_id={motor}"
+                            check(
+                                any(
+                                    line.startswith("robot_runtime: fault ")
+                                    and fault in line and address in line
+                                    for line in output.splitlines()
+                                ),
+                                f"{script}: missing terminal address {address}\n" + output,
+                            )
+                            check(
+                                any(
+                                    fault in line and 'condition="' in line
+                                    and log_field(line, "motor") == joint
+                                    and log_field(line, "bus") == bus
+                                    and log_field(line, "motor_id") == motor
+                                    for line in output.splitlines()
+                                ),
+                                f"{script}: missing structured motor details\n" + output,
+                            )
+                        if script == "position":
+                            check(
+                                any(
+                                    "startup failed: JointPositionExceeded" in line
+                                    and "joint=test_left motor=test_left bus=can0 motor_id=1" in line
+                                    for line in output.splitlines()
+                                ),
+                                "position: missing startup motor\n" + output,
+                            )
                     if script == "heartbeat-stale":
                         check(
                             wait_until(

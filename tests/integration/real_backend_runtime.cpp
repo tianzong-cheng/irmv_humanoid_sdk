@@ -8,7 +8,7 @@
 //   real_backend_runtime --config PATH [--domain N] --arm-real
 //
 // The behaviour comes from IRMV_TEST_SCRIPT: normal, near-future, far-future,
-// write-refused, driver-error, overspeed, imu-missing, motor-missing, heartbeat,
+// write-refused, driver-error, position, overspeed, imu-missing, motor-missing, heartbeat,
 // heartbeat-stale. The heartbeat scripts inject decoded drive Modes with the
 // frame's own host receive stamp, so the real runtime diagnostic sees exactly
 // what a vendor snapshot would carry.
@@ -83,7 +83,7 @@ class ScriptedPort final : public irmv::hardware::DriverPort {
       joint.connected = true;
       joint.rx_stamp_us = stamp;
       joint.freq_hz = 500.0;
-      joint.q = 0.0;
+      joint.q = script_ == "position" && index == 0 ? -108.0 : 0.0;
       joint.dq = script_ == "overspeed" ? 1000.0 : 0.0;
       joint.tau_est = 0.0;
       joint.error_code = script_ == "driver-error" ? 0x80000000u : 0u;

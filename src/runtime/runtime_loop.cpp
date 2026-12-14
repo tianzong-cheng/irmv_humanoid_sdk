@@ -26,6 +26,7 @@
 #include <utility>
 
 #include "irmv/build_identity.hpp"
+#include "irmv/configuration/fault_location.hpp"
 #include "irmv/hardware/backend_factory.hpp"
 #include "irmv/hardware/real_backend.hpp"
 #include "irmv/hardware/sim_backend.hpp"
@@ -67,7 +68,7 @@ void StderrLine(std::string_view text) {
 // bounded like every other one.
 template <typename... Args>
 void StderrFormat(const char *format, Args... args) {
-  std::array<char, 512> line{};
+  std::array<char, telemetry::kMaxBoundedDiagnosticBytes> line{};
   const int length = std::snprintf(line.data(), line.size(), format, args...);
   if (length <= 0) {
     return;
@@ -1084,6 +1085,86 @@ class LogRecord {
   telemetry::LogEvent event_{};
 };
 
+void LogFaultLocation(LogRecord &record,
+                      const configuration::FaultLocation &location) {
+  if (location.joint) record.Field("joint", location.joint);
+  if (location.binding) record.Field("binding", location.binding);
+  if (location.sim_actuator) record.Field("actuator", location.sim_actuator);
+  for (std::size_t i = 0; i < location.motors.size(); ++i) {
+    if (const auto *motor = location.motors[i]) {
+      record.Field(i == 0 ? "motor" : "motor_2", motor->name);
+      record.Field(i == 0 ? "bus" : "bus_2", motor->bus);
+      record.UintField(i == 0 ? "motor_id" : "motor_id_2", motor->motor_id);
+    }
+  }
+}
+
+configuration::FaultLocation ObservationLocation(
+    const configuration::RuntimeConfig &config,
+    const FaultObservationBatch &batch, std::size_t i) {
+  using configuration::FaultCoordinate;
+  auto coordinate = FaultCoordinate::Axis;
+  if (batch.sources[i] == hardware::FaultSource::Actuator) {
+    coordinate = FaultCoordinate::Actuator;
+  } else if (batch.sources[i] == hardware::FaultSource::Binding) {
+    coordinate = FaultCoordinate::Binding;
+  }
+  return ResolveFaultLocation(config, batch.details[i].joint_index, coordinate);
+}
+
+// The latched DDS report is bounded. Relay every new observation, including
+// physical actuator failures that precede projection to joint coordinates.
+void LogFaultObservations(telemetry::Logger &logger,
+                          const configuration::RuntimeConfig &config,
+                          const TickResult &result) {
+  if (!result.new_faults) return;
+  const auto &observations = *result.new_faults;
+  for (std::uint32_t i = 0; i < observations.count; ++i) {
+    const auto &detail = observations.details[i];
+    const auto location = ObservationLocation(config, observations, i);
+    const auto *condition = protocol::FaultConditionName(detail.condition);
+    const auto *reason = protocol::FaultReasonName(detail.reason);
+    LogRecord record(configuration::LogLevel::Error, result.state.stamp_us,
+                     result.state.state_seq, "runtime",
+                     detail.message.View());
+    record.Field("fault", reason);
+    record.Field("condition", condition);
+    record.UintField("fault_id", result.state.fault_id);
+    LogFaultLocation(record, location);
+    std::array<char, 128> values{};
+    if (detail.limit != 0 || detail.observed_value != 0 ||
+        detail.condition == protocol::FaultCondition::JointPositionExceeded ||
+        detail.condition == protocol::FaultCondition::JointVelocityExceeded) {
+      char number[32];
+      record.Field("observed", DoubleText(detail.observed_value, number, 32));
+      record.Field("limit", DoubleText(detail.limit, number, 32));
+      std::snprintf(values.data(), values.size(),
+                    " observed=%.12g limit=%.12g", detail.observed_value,
+                    detail.limit);
+    }
+    std::array<char, 32> error{};
+    if (detail.error_code != 0) {
+      record.UintField("error_code", detail.error_code);
+      std::snprintf(error.data(), error.size(), " error_code=%u",
+                    detail.error_code);
+    }
+    std::array<char, 80> refinement{};
+    if (std::string_view(reason) != condition) {
+      std::snprintf(refinement.data(), refinement.size(), " (%s)", condition);
+    }
+    StderrFormat("robot_runtime: fault %s%s%s%s%s\n", reason,
+                 refinement.data(), location.Format().data(), values.data(),
+                 error.data());
+    if (detail.condition == protocol::FaultCondition::CommandInvalid &&
+        detail.error_code != 0) {
+      record.Field("reason",
+                   RejectReasonName(static_cast<protocol::RejectReason>(
+                       detail.error_code)));
+    }
+    logger.TryLog(record.event());
+  }
+}
+
 void LogStartup(telemetry::Logger &logger,
                 const configuration::RuntimeConfig &config,
                 const protocol::Id &runtime_id, protocol::ExecutionState state,
@@ -1110,8 +1191,9 @@ void LogStartup(telemetry::Logger &logger,
 // whole batch is logged; the fields carry the protocol enumerations the tick
 // reported, never a rendered number. The state machine is read only for the
 // lease-expiry line, which must name the silence that ended the lease.
-void LogTickEvents(telemetry::Logger &logger, const ExecutionFsm &fsm,
-                   const TickResult &result) {
+void LogTickEvents(telemetry::Logger &logger,
+                   const configuration::RuntimeConfig &config,
+                   const ExecutionFsm &fsm, const TickResult &result) {
   const std::uint32_t count =
       std::min<std::uint32_t>(result.event_count, kEventCapacity);
   for (std::uint32_t index = 0; index < count; ++index) {
@@ -1132,6 +1214,15 @@ void LogTickEvents(telemetry::Logger &logger, const ExecutionFsm &fsm,
     }
     if (ReportsOutputAction(event.code)) {
       record.Field("action", OutputActionName(result.state.output_action));
+    }
+    if (event.code == EventCode::FaultLatched && result.new_faults) {
+      const auto &batch = *result.new_faults;
+      for (std::size_t i = 0; i < batch.count; ++i) {
+        if (batch.details[i].reason == event.fault_reason) {
+          LogFaultLocation(record, ObservationLocation(config, batch, i));
+          break;
+        }
+      }
     }
     if (event.code == EventCode::SupervisorTimeout) {
       // The lease's own line names the silence: the sequence of the last
@@ -1210,7 +1301,7 @@ void LogHeartbeatModeChanges(telemetry::Logger &logger,
 }
 
 // Report physical motor freshness independently of logical pair validity.
-// StderrFormat uses bounded writes and the launcher relays only this prefix.
+// The launcher relays these bounded progress lines during startup.
 void ReportMotorFeedback(const configuration::RuntimeConfig &config,
                          const protocol::FeedbackSnapshot &feedback,
                          protocol::TimeUs now) {
@@ -2583,28 +2674,8 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
     ++counters.ticks;
     counters.fsm_dropped =
         result.dropped_result_count + result.dropped_event_count;
-    LogTickEvents(logger, fsm, result);
-    if (result.new_faults != nullptr) {
-      const auto &observations = *result.new_faults;
-      for (std::uint32_t i = 0; i < observations.count; ++i) {
-        const auto &detail = observations.details[i];
-        if (detail.condition != protocol::FaultCondition::CommandInvalid) {
-          continue;
-        }
-        LogRecord record(configuration::LogLevel::Error, result.state.stamp_us,
-                         result.state.state_seq, "runtime",
-                         detail.message.View());
-        if (detail.joint_index < config.joint_count()) {
-          record.Field("joint", config.joint_names[detail.joint_index]);
-        }
-        if (detail.error_code != 0) {
-          record.Field("reason",
-                       RejectReasonName(static_cast<protocol::RejectReason>(
-                           detail.error_code)));
-        }
-        logger.TryLog(record.event());
-      }
-    }
+    LogTickEvents(logger, config, fsm, result);
+    LogFaultObservations(logger, config, result);
     LogHeartbeatModeChanges(logger, config, result, &heartbeat_modes);
 
     // Fault occurrences are not sampled at the recorder's rate: a condition the
@@ -2722,10 +2793,22 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
         startup_pending = false;
       } else if (state == protocol::ExecutionState::Fault) {
         const auto &fault = result.state.faults.details.front();
+        auto location = ResolveFaultLocation(config, fault.joint_index);
+        if (result.new_faults && result.new_faults->count != 0) {
+          const auto &batch = *result.new_faults;
+          for (std::size_t i = 0; i < batch.count; ++i) {
+            if (batch.details[i].condition == fault.condition &&
+                batch.details[i].joint_index == fault.joint_index) {
+              location = ObservationLocation(config, batch, i);
+              break;
+            }
+          }
+        }
         StderrFormat(
-            "robot_runtime: startup failed: %s (%s)%s\n",
+            "robot_runtime: startup failed: %s (%s)%s%s\n",
             protocol::FaultReasonName(fault.reason),
             protocol::FaultConditionName(fault.condition),
+            location.Format().data(),
             fault.condition == protocol::FaultCondition::JointDisconnected
                 ? "; check robot power and CAN connections"
                 : "");

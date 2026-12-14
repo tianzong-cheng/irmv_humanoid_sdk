@@ -27,6 +27,7 @@
 #include "irmv/application/viewer_input.hpp"
 #include "irmv/build_identity.hpp"
 #include "irmv/configuration/application_config.hpp"
+#include "irmv/configuration/fault_location.hpp"
 #include "irmv/configuration/joint_target_limits.hpp"
 #include "irmv/policy/action.hpp"
 #include "irmv/policy/inference.hpp"
@@ -1648,8 +1649,16 @@ int RunApplication(const ApplicationOptions &options,
         for (std::size_t i = 0;
              i < std::min<std::size_t>(report.count, report.details.size());
              ++i) {
-          const auto code =
-              static_cast<std::uint32_t>(report.details[i].reason);
+          const auto &detail = report.details[i];
+          const auto code = static_cast<std::uint32_t>(detail.reason);
+          if (detail.joint_index < config.runtime.joint_count() &&
+              view.state.config_id.View() == config.runtime_config_id()) {
+            const auto location = configuration::ResolveFaultLocation(
+                config.runtime, detail.joint_index);
+            std::fprintf(stderr, "[application] fault=%s%s\n",
+                         protocol::FaultConditionName(detail.condition),
+                         location.Format().data());
+          }
           if (code != 0 && code < 32) {
             fields.fault_reasons |= std::uint32_t{1} << code;
           }

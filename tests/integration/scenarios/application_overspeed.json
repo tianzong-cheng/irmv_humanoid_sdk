@@ -54,6 +54,8 @@
         "file": "application_run1.log",
         "sequence": [
           "behavior=Starting",
+          "fault=JointVelocityExceeded joint=test_left",
+          "fault=JointVelocityExceeded joint=test_right",
           "behavior=Fault runtime=Fault",
           "cause=RuntimeFault",
           "application: exit stop=unknown lower=Fault"

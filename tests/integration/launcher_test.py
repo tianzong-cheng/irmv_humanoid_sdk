@@ -79,6 +79,7 @@ def main() -> int:
             import sys, time
             print("INFO runtime started", flush=True)
             print("robot_runtime: startup ready", flush=True)
+            print("robot_runtime: fault DriverError motor=test_right", flush=True)
             for seq in range(600):
                 print('INFO State {state_seq=%d}' % seq, flush=True)
                 time.sleep(0.05)
@@ -94,6 +95,10 @@ def main() -> int:
         """,
         )
         result = run_launcher(source, workspace, runtime, app)
+        if result.stderr.count("fault DriverError motor=test_right") != 1:
+            kill_reported_runtime(result.stdout)
+            print("FAIL: post-start motor fault was not relayed once", result.stderr)
+            return 1
         if result.returncode != 7:
             print(
                 "FAIL: launcher returned %d, expected the application code 7\n%s\n%s"
@@ -326,6 +331,7 @@ def main() -> int:
                 or faulted.returncode != 1
                 or "startup failed: FeedbackInvalid (JointDisconnected)"
                 not in faulted.stderr
+                or "JointDisconnected) joint=test_left" not in faulted.stderr
                 or "check robot power and CAN connections" not in faulted.stderr
                 or "runtime exited with 0" not in faulted.stderr
                 or "application-marker" in faulted.stdout

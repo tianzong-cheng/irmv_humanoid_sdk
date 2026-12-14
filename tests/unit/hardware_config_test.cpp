@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "irmv/configuration/config.hpp"
+#include "irmv/configuration/fault_location.hpp"
 #include "support/check.hpp"
 #include "support/config_layers.hpp"
 
@@ -180,6 +181,34 @@ int main() {
   CHECK(real.hardware->joints[1].motor_id == 7);
   CHECK(real.hardware->joints[1].direction == -1);
   CHECK(real.hardware->joints[1].encoder_offset == 0.25);
+
+  {
+    using irmv::configuration::FaultCoordinate;
+    using irmv::configuration::ResolveFaultLocation;
+    auto config = real;
+    config.joint_names[0] = "waist_yaw_joint";
+    config.hardware->joints[0].name = "waist_yaw_motor";
+    CHECK(std::string(ResolveFaultLocation(config, 0).Format().data()) ==
+          " joint=waist_yaw_joint motor=waist_yaw_motor bus=can0 motor_id=1");
+    CHECK(ResolveFaultLocation(config, irmv::protocol::kNoJointIndex)
+              .Format()[0] == '\0');
+    CHECK(!ResolveFaultLocation(fake, 0).motors[0]);
+
+    auto &pair = config.parallel_bindings.emplace_back();
+    pair.name = "pair";
+    pair.active_slots = {1, 0};
+    const auto logical = ResolveFaultLocation(config, 0);
+    CHECK(logical.motors[0] == &config.hardware->joints[1]);
+    CHECK(logical.motors[1] == &config.hardware->joints[0]);
+    const auto group = ResolveFaultLocation(config, 0, FaultCoordinate::Binding);
+    CHECK(group.motors == logical.motors);
+    CHECK(!group.joint);
+    const auto physical =
+        ResolveFaultLocation(config, 0, FaultCoordinate::Actuator);
+    CHECK(physical.motors[0] == &config.hardware->joints[0]);
+    CHECK(!physical.motors[1]);
+    CHECK(!physical.joint);
+  }
 
   // Reordering the model axes and buses is not a redefinition: the mapping is
   // still found by physical actuator name, and the referenced bus by its name.
