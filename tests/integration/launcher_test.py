@@ -432,32 +432,48 @@ def main() -> int:
         finally:
             kill_reported_runtime(armed.stdout + armed.stderr)
 
-        # The timeout leaves the faulted runtime available to the supervisor.
-        timed_out = workspace / "motor_timeout.py"
+        # Periodic Real feedback extends readiness beyond the silence timeout.
+        pending = workspace / "motor_wait.py"
         write(
-            timed_out,
+            pending,
             """\
             #!/usr/bin/env python3
             import time
-            print("robot_runtime: feedback can4 0/1 NO FEEDBACK", flush=True)
-            time.sleep(0.2)
-            print("robot_runtime: startup motor-timeout", flush=True)
+            for _ in range(4):
+                print("robot_runtime: feedback can4 0/1 NO FEEDBACK", flush=True)
+                time.sleep(0.2)
+            print("robot_runtime: startup ready", flush=True)
             time.sleep(60)
             """,
         )
         result = run_launcher(
-            source, workspace, timed_out, marker_app, extra=("--arm-real", "--stop-all")
+            source,
+            workspace,
+            pending,
+            marker_app,
+            "0.5",
+            extra=("--arm-real", "--stop-all"),
         )
         if (
             result.returncode != 0
-            or "Runtime in Fault" not in result.stderr
-            or "receive-only" not in result.stderr
-            or result.stdout.count("can4 0/1 NO FEEDBACK") != 1
+            or "receive-only" not in result.stdout
+            or result.stdout.count("can4 0/1 NO FEEDBACK") != 4
             or "application-marker" not in result.stdout
             or "runtime is still running" not in result.stdout
         ):
             kill_reported_runtime(result.stdout + result.stderr)
-            print("FAIL: motor timeout ended supervision", result.stdout, result.stderr)
+            print("FAIL: motor wait ended early", result.stdout, result.stderr)
+            return 1
+
+        silent = run_launcher(
+            source, workspace, slow, marker_app, "0.3", extra=("--arm-real",)
+        )
+        if (
+            silent.returncode != 1
+            or "runtime exited with" not in silent.stderr
+            or "application-marker" in silent.stdout
+        ):
+            print("FAIL: silent armed startup", silent.stdout, silent.stderr)
             return 1
 
         # A cancellation during an armed startup reaches the detached runtime

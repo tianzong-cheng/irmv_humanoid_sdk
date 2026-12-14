@@ -14,7 +14,6 @@ void ExecutionFsm::EnterBoot(TickScope &scope) {
   boot_started_ = true;
   boot_start_us_ = scope.now_us;
   self_check_start_us_ = scope.now_us;
-  motor_wait_expired_ = false;
   boot_window_started_ = false;
   boot_window_start_us_ = 0;
   // A boot starts with no observation history: the grace window of this boot
@@ -32,20 +31,8 @@ void ExecutionFsm::LeaveBoot(TickScope &scope) {
   boot_window_start_us_ = 0;
 }
 
-// Real waits only for first frames. Stale feedback, observed loss and IMU
-// faults keep their existing deadlines. Once every motor has reported, give
-// the normal self-check its full window, even for a late final motor.
-void ExecutionFsm::UpdateMotorWait(protocol::TimeUs now_us,
-                                   const hardware::Backend &backend) {
-  constexpr protocol::TimeUs kMotorWaitUs = 30'000'000;
-  const auto count = std::min(config_.joint_count(), observed_.joints.size());
-  const auto end = observed_.joints.begin() + count;
-  const bool missing = std::find(observed_.joints.begin(), end, false) != end;
-  motor_wait_expired_ = missing && now_us - boot_start_us_ >= kMotorWaitUs;
-  if (observed_.waiting_for_motors && !missing) {
-    self_check_start_us_ = now_us;
-  }
-  observed_.waiting_for_motors = missing && !motor_wait_expired_;
+// The backend distinguishes communication gaps from invalid measurements.
+void ExecutionFsm::ObservePendingPairs(const hardware::Backend &backend) {
   observed_.awaiting_partner.fill(false);
   const auto *pairs = backend.ParallelFeedbackLatest();
   if (!pairs) return;
@@ -54,24 +41,17 @@ void ExecutionFsm::UpdateMotorWait(protocol::TimeUs now_us,
                                   pairs->bindings.size()});
   for (std::size_t i = 0; i < bindings; ++i) {
     const auto &slots = config_.parallel_bindings[i].active_slots;
-    const auto a = slots[0];
-    const auto b = slots[1];
-    if (a >= count || b >= count) continue;
-    if (pairs->bindings[i].awaiting_partner) {
-      observed_.awaiting_partner[a] = !observed_.joints[b];
-      observed_.awaiting_partner[b] = !observed_.joints[a];
-    } else if (pairs->bindings[i].pair_valid) {
-      // The two slots now share the slower motor's frequency estimate.
-      const auto start = std::max(observed_.frequency_start_us[a],
-                                  observed_.frequency_start_us[b]);
-      observed_.frequency_start_us[a] = start;
-      observed_.frequency_start_us[b] = start;
+    if (!pairs->bindings[i].awaiting_partner) continue;
+    for (const auto slot : slots) {
+      if (slot < observed_.awaiting_partner.size()) {
+        observed_.awaiting_partner[slot] = true;
+      }
     }
   }
 }
 
 bool ExecutionFsm::BootReady(TickScope &scope) const {
-  if (scope.report->fault) {
+  if (!scope.report->healthy) {
     return false;
   }
   const protocol::FeedbackSnapshot &feedback = *scope.feedback;
@@ -113,10 +93,10 @@ hardware::TorqueOutput ExecutionFsm::StepBoot(TickScope &scope) {
     self_check_start_us_ = scope.now_us;
   }
   output_action_ = protocol::OutputAction::ZeroTorque;
-  if (observed_.waiting_for_motors) {
-    return ZeroTorqueOutput();
-  }
-  if (scope.now_us - self_check_start_us_ > config_.boot.deadline_us) {
+  // Activation starts a fresh, bounded self-check under zero-torque writes.
+  const bool passive = config_.backend == "real" && scope.backend->ReceiveOnly();
+  if (!passive &&
+      scope.now_us - self_check_start_us_ > config_.boot.deadline_us) {
     const protocol::FaultReport report = MakeFaultReport(
         protocol::FaultReason::BootFailed, protocol::FaultCondition::BootFailed,
         scope.now_us, 0, "boot deadline exceeded");

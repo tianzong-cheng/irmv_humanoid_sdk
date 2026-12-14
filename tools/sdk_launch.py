@@ -4,7 +4,7 @@
 The launcher owns only the start-up order:
 
 1. start ``robot_runtime`` with the given configuration and domain;
-2. wait for readiness or a latched Real motor timeout; stop on other faults;
+2. wait for readiness and stop on startup faults;
 3. start ``application`` with the same configuration;
 4. if the application exits or fails to start, leave the runtime running and
    report its pid. The runtime is never killed here: its ZeroTorque close is the
@@ -226,11 +226,12 @@ def wait_startup(
                 print(line, end="", file=sys.stderr, flush=True)
             if line.startswith("robot_runtime: feedback "):
                 print(line, end="", flush=True)
+                # Real reports progress every five seconds while passive.
+                if cancelled is not None:
+                    deadline = time.monotonic() + timeout
             if line.startswith(STARTUP_PREFIX):
                 status = line.removeprefix(STARTUP_PREFIX).rstrip("\n")
-                if status in ("ready", "motor-timeout") or status.startswith(
-                    "failed: "
-                ):
+                if status == "ready" or status.startswith("failed: "):
                     return status
         if process.poll() is not None:
             return None
@@ -355,28 +356,31 @@ def main(argv: list[str]) -> int:
 
     if options.arm_real:
         print(
-            "sdk_launch: waiting up to 30 s for initial motor feedback",
+            "sdk_launch: waiting for stable motor feedback in receive-only mode. "
+            "Activation is automatic when ready. Ctrl+C cancels startup.",
             flush=True,
         )
     startup = wait_startup(
         diagnostics,
         runtime_process,
-        START_TIMEOUT_S + (30 if options.arm_real else 0),
+        START_TIMEOUT_S,
         (lambda: cancelled_signum is not None) if options.arm_real else None,
     )
-    if startup == "motor-timeout" and options.arm_real:
-        print(
-            "sdk_launch: missing motor feedback after 30 s. Runtime in Fault "
-            "in receive-only mode. No motor commands sent. Supervision will continue.",
-            file=sys.stderr,
-            flush=True,
-        )
-    elif startup != "ready":
+    if startup != "ready":
         if options.arm_real and cancelled_signum is not None:
             return abort_armed_start()
         if startup is not None:
             print(
                 f"sdk_launch: startup {startup}; application not started",
+                file=sys.stderr,
+            )
+            runtime_process.send_signal(signal.SIGTERM)
+            wait_for_startup_stop()
+            return 1
+        if options.arm_real and runtime_process.poll() is None:
+            print(
+                "sdk_launch: runtime stopped reporting startup progress. "
+                "Requesting shutdown.",
                 file=sys.stderr,
             )
             runtime_process.send_signal(signal.SIGTERM)

@@ -240,17 +240,25 @@ without ONNX Runtime or the upper process. The maintenance program is built with
 `-DIRMV_BUILD_MAINTENANCE=ON` (requires the real backend); writes are restricted
 to an [isolated single-actuator bench](docs/maintenance.md). `tools/sdk_launch.py`
 normally starts the application after the runtime reports readiness.
-On Real, Boot waits up to 30 seconds for each motor's first frame, measured
-from the first tick. If any are still missing, the runtime latches Fault and
-continues commanding zero torque. The launcher starts supervision in Fault.
-With recording enabled, use the installed launcher's `--web` option and
-open **Bench maintenance** in the separate host Studio service to see the
-partial pose. Studio still needs a fresh IMU and at least one valid joint.
-Reconnection updates the display. Recovery still requires healthy feedback
-and an explicit Reset. Real arming can enable drives before this wait begins.
+On Real, an authorized start waits in receive-only Boot for stable motor
+communication. **Activation can happen automatically even after a long wait.**
+Keep the robot supervised. Press Ctrl+C to cancel a pending start and verify
+shutdown before leaving the robot. Disconnecting the terminal is not a stop.
 
-Other startup faults still request shutdown. The launcher allows 30 extra
-seconds for Real in addition to the usual readiness timeout (default 20 s).
+Missing, disconnected, stale, slow or unsynchronized motor feedback restarts
+the configured healthy window. There is no overall motor wait deadline.
+The fixed-neck configuration requires at least 400 Hz for 100 consecutive ms
+with fresh, valid feedback. After activation, full feedback checks apply
+immediately. A second healthy window under zero torque precedes application
+startup and Standby. Driver errors, unsafe measurements and required IMU
+failures can still abort startup.
+
+The launcher relays periodic feedback reports while waiting. If the runtime
+stops reporting progress during armed startup, the launcher requests shutdown
+after the readiness timeout (default 20 s). With recording enabled, the host
+Studio service can show the partial pose in **Bench maintenance** when a fresh
+IMU and at least one valid joint are available.
+
 After the application exits, the launcher leaves the runtime running unless
 `--stop-all` was given. `--stop-all` sends `SIGTERM`; it is not an independent
 safety path or a guarantee of a physical stop.

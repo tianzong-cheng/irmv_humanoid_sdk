@@ -310,57 +310,6 @@ int CheckIncompleteSnapshotFaults() {
 
 // ---- (d) boot rules ------------------------------------------------------
 
-int CheckRealMotorWait() {
-  auto config = RuntimeFixture::LoadFixtureConfig();
-  config.backend = "real";
-  {
-    RuntimeFixture f(config);
-    f.SetJointAbsent(1, true);
-    f.Step();
-    f.AdvanceClock(29'999'999);
-    f.Step();
-    CHECK(f.state().execution_state == kBoot);
-    CHECK(!f.state().healthy);
-    CHECK(IsZeroTorque(f.last_tick().output));
-    f.AdvanceClock(1);
-    f.Step();
-    CHECK(f.fsm().motor_wait_expired());
-    CHECK(f.state().execution_state == kFault);
-    CHECK(f.state().faults.details[0].condition ==
-          FaultCondition::JointDisconnected);
-    CHECK(IsZeroTorque(f.last_tick().output));
-    f.SetJointAbsent(1, false);
-    f.Advance(200'000);
-    CHECK(f.state().execution_state == kFault);
-    CHECK(f.state().feedback.joints[1].valid);
-    CHECK(IsZeroTorque(f.last_tick().output));
-  }
-  {
-    RuntimeFixture f(config);
-    f.SetJointAbsent(1, true);
-    f.Step();
-    f.AdvanceClock(29'950'000);
-    f.SetJointAbsent(1, false);
-    f.mutable_feedback().joints[1].freq_hz = 0;
-    f.Step();
-    CHECK(f.state().execution_state == kBoot);
-    f.SetJointFrequency(irmv::test::kFixtureFrequencyHz);
-    f.Advance(config.boot.healthy_window_us + f.ControlPeriodUs());
-    CHECK(f.state().execution_state == kZeroTorque);
-  }
-  {
-    RuntimeFixture f(config);
-    f.SetJointAbsent(1, true);
-    f.Step();
-    f.AdvanceClock(3'000'000);
-    f.SetJointAbsent(0, true);
-    f.Step();
-    CHECK(f.state().execution_state == kFault);
-    CHECK(!f.fsm().motor_wait_expired());
-  }
-  return 0;
-}
-
 int CheckBootWindow() {
   RuntimeFixture f;
   // The window is boot.healthy_window_us = 100000 us of consecutive healthy
@@ -2932,17 +2881,71 @@ struct BenchHarness {
   Sequence next_request{0};
 };
 
+int CheckRealMotorWait() {
+  for (int gap = 0; gap < 3; ++gap) {
+    BenchHarness h;
+    h.config.backend = "real";
+    h.backend.passive = true;
+    const auto window = h.config.boot.healthy_window_us;
+    const auto period = h.config.control_period_us;
+    h.feedback.joints[1] = {};
+    CHECK(!h.Step().arm_requested);
+    h.now += 31'000'000;
+    const auto waiting = h.Step();
+    CHECK(waiting.state.execution_state == kBoot);
+    CHECK(!waiting.state.healthy && !waiting.arm_requested);
+    CHECK(waiting.state.output_action == OutputAction::NoDriveOutput);
+    h.ResetFeedback();
+    CHECK(!h.Step().arm_requested);
+    const auto interrupt = [&]() {
+      h.now += window;
+      h.ResetFeedback();
+      auto &joint = h.feedback.joints[1];
+      if (gap == 0) {
+        joint.valid = joint.connected = false;
+        joint.rx_stamp_us -= 101'243;
+      } else if (gap == 1) {
+        joint.rx_stamp_us -= h.config.timeouts.feedback_us + 1;
+      } else {
+        joint.freq_hz = 0;
+      }
+      return h.fsm.Tick(h.now, h.feedback, {}, h.backend);
+    };
+    const auto interrupted = interrupt();
+    CHECK(interrupted.state.execution_state == kBoot);
+    CHECK(!interrupted.state.healthy && !interrupted.arm_requested);
+    CHECK(interrupted.new_faults->count == 0);
+    h.ResetFeedback();
+    CHECK(!h.Step().arm_requested);
+    h.now += window - 2 * period;
+    CHECK(!h.Step().arm_requested);
+    CHECK(h.Step().arm_requested);
+    CHECK(h.backend.write_calls == 0);
+    h.backend.passive = false;
+    CHECK(h.Step().state.execution_state == kBoot);
+    h.now += window;
+    CHECK(h.Step().state.execution_state == kZeroTorque);
+    CHECK(interrupt().state.execution_state == kFault);
+  }
+  // Activation ends the exemption even inside the original boot grace.
+  BenchHarness h;
+  h.config.backend = "real";
+  h.backend.passive = true;
+  h.Step();
+  h.now += h.config.boot.healthy_window_us;
+  CHECK(h.Step().arm_requested);
+  h.backend.passive = false;
+  h.feedback.joints[1].freq_hz = 0;
+  CHECK(h.Step().state.execution_state == kFault);
+  return 0;
+}
+
 int CheckPassiveRecovery() {
   BenchHarness h;
   h.config.backend = "real";
   h.backend.passive = true;
-  h.feedback.joints[1] = {};
-  h.fsm.Tick(h.now, h.feedback, {}, h.backend);
-  h.now += 30'000'000;
-  h.feedback.joints[0].rx_stamp_us = h.now;
-  h.feedback.imu.rx_stamp_us = h.now;
-  const auto fault = h.fsm.Tick(h.now, h.feedback, {}, h.backend);
-  CHECK(h.fsm.motor_wait_expired());
+  h.feedback.joints[1].error_code = 1;
+  const auto fault = h.Step();
   CHECK(fault.state.execution_state == kFault);
   CHECK(fault.state.output_action == OutputAction::NoDriveOutput);
   CHECK(!fault.bench_latched && !fault.write_attempted && !fault.arm_requested);
@@ -2960,7 +2963,6 @@ int CheckPassiveRecovery() {
   CHECK(reset.results[0].status == ResultStatus::Applied);
   CHECK(reset.state.execution_state == kBoot);
   CHECK(!reset.arm_requested);
-  CHECK(!h.fsm.motor_wait_expired());
   CHECK(h.Send(Operation::Damping, true).results[0].status ==
         ResultStatus::Rejected);
   h.now += h.config.boot.healthy_window_us;

@@ -77,9 +77,6 @@ class ExecutionFsm {
   // Zero while no fault is latched.
   protocol::Sequence fault_id() const { return fault_id_; }
 
-  // Only a missing first motor frame allows supervision after startup Fault.
-  bool motor_wait_expired() const { return motor_wait_expired_; }
-
   protocol::Sequence tick() const { return tick_; }
 
   // The bench latch is process permanence: once accepted it is never cleared,
@@ -445,7 +442,7 @@ class ExecutionFsm {
   // boot.cpp
   void EnterBoot(TickScope &scope);
   void LeaveBoot(TickScope &scope);
-  void UpdateMotorWait(protocol::TimeUs now_us, const hardware::Backend &backend);
+  void ObservePendingPairs(const hardware::Backend &backend);
   void SubmitOutput(TickScope &scope, hardware::Backend &backend);
   bool BootReady(TickScope &scope) const;
   hardware::TorqueOutput StepBoot(TickScope &scope);
@@ -538,14 +535,11 @@ class ExecutionFsm {
   hardware::BenchStatus bench_status_{};
 
   protocol::TimeUs self_check_start_us_{0};
-  bool motor_wait_expired_{false};
   bool boot_started_{false};
   protocol::TimeUs boot_start_us_{0};
   bool boot_window_started_{false};
   protocol::TimeUs boot_window_start_us_{0};
-  // Which required inputs have delivered a frame at least once. The boot grace
-  // window only excuses an input that was never observed, so a joint or the
-  // required IMU that goes missing after its first frame faults immediately.
+  // First-frame history and the current passive pair status.
   FeedbackObservation observed_{};
 
   // Caller-owned storage for one safety check. CheckFeedback resets the

@@ -355,43 +355,32 @@ and they are the same runtime command rejection threshold described above.
 | boot grace / healthy window / boot deadline | process start | 1 s / 100 ms / 2 s | boot failure → `FAULT` |
 | recovery window | the last fault transition | 100 ms | the `RESET` of a matching fault clears it |
 
-Inside the boot grace window a **required sample that has never been observed at
-all** - no receive stamp, no driver error, and the documented default zeros -
-keeps the machine in `BOOT` publishing
-`healthy=false` until the first frame arrives. Waiting for a first frame is
-neither health nor a fault: the runtime never fabricates a valid zero
-measurement. A disconnected sample with nondefault values is not excused as
-never observed. Driver errors, non-finite values on connected joints,
-observed disconnections and overspeed on connected joints fault immediately,
-inside the window as well, and a machine that never receives a frame faults when
-the grace or the boot deadline expires.
+For Fake and Sim, the boot grace covers a missing first sample with no
+receive stamp, no driver error and the documented default zeros. Such a
+sample keeps `BOOT` unhealthy. Once observed, a subsequent loss faults
+immediately. The normal boot deadline applies. The required IMU follows
+its ordinary grace and validity checks on all backends.
 
-Real has a separate **30-second first motor frame deadline** starting on
-the first Boot tick. Only never-observed motors can extend the wait. A fresh,
-in-bounds member of an incomplete parallel pair keeps both logical angles
-unavailable until its partner reports. The required IMU retains the configured
-grace. Each motor starts its frequency grace on first observation, and a
-coupled frequency starts when both members have reported. Freshness checks
-keep their original deadlines. Once all motors report, the self-check gets
-its configured deadline and must satisfy the usual healthy window.
-Real Boot starts in receive-only mode with `NoDriveOutput`, no drive commands
-and no accepted write. Only after the healthy window does the authorized
-runtime submit zero, enable each motor and submit zero again. Boot then
-requires another healthy window under normal zero-torque writes.
+Real starts in receive-only `BOOT` with `NoDriveOutput` and no writes.
+A missing first frame, later disconnect, stale motor sample, low frequency
+or excessive skew between paired actuators restarts the healthy window.
+The runtime keeps publishing telemetry with `healthy=false` during these
+gaps. Affected pairs cannot supply a logical pose. Driver errors, invalid
+connected measurements unrelated to a pair timing gap, non-finite data
+and measured limit violations remain faults. Future timestamps still prevent
+readiness and fault after the ordinary grace.
 
-If a first motor frame is still missing at 30 seconds, Fault latches and
-the launcher keeps supervision and telemetry running. Reconnection alone
-updates the live pose but cannot clear Fault. An explicit matching Reset
-after healthy recovery returns the passive runtime to Boot for the full
-activation checks. Shutdown before activation sends no motor commands.
-After activation, write rejection, fallback and Fault handling are unchanged.
+**The authorized motor wait has no overall deadline.** While it is pending,
+communication can recover without Reset and activation can follow automatically.
+Cancel an unattended start. The launcher renews its startup timeout on each
+periodic motor report and requests shutdown if the runtime goes silent.
 
-The excuse is **per required input and lasts exactly until its first frame**:
-the runtime records whether each joint and the required IMU has ever delivered
-a sample, so a joint or an IMU that goes missing *after* it was observed - its
-sample reverting to that same all-default shape - is an observed loss and
-faults at once, inside the window as well. A first frame that is itself
-erroneous never earns a grace tick of its own: it is judged, not excused.
+All motors and the required IMU must satisfy the configured healthy window
+before the runtime submits zero, enables the motors and submits zero again.
+Full feedback checks apply on the first tick after activation, even inside
+the original startup grace. The bounded self-check then requires another
+healthy window under zero-torque writes before `ZeroTorque` and application
+Standby. Shutdown before activation sends no motor commands.
 
 The command deadline is deliberately anchored to the transport receive stamp,
 not to the sender's `stamp_us`: a delayed packet is judged by when the runtime

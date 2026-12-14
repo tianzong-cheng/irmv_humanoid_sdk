@@ -70,19 +70,22 @@ TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
   //    history is updated before the check: the tick that carries an input's
   //    first sample judges it, so only an input that was never observed can
   //    still be waiting for its first frame.
-  const bool boot_grace =
-      state_ == protocol::ExecutionState::Boot && boot_started_ &&
-      now_us - boot_start_us_ <= config_.boot.frequency_grace_us;
   const bool real_boot = state_ == protocol::ExecutionState::Boot &&
                          config_.backend == "real";
-  if (boot_grace || real_boot) {
-    observed_.Observe(feedback, config_.joint_count(), now_us);
+  const bool passive_boot = real_boot && backend.ReceiveOnly();
+  // Once Real has armed, even its first zero-torque tick is fully checked.
+  const bool boot_grace =
+      state_ == protocol::ExecutionState::Boot && boot_started_ &&
+      (!real_boot || passive_boot) &&
+      now_us - boot_start_us_ <= config_.boot.frequency_grace_us;
+  if (boot_grace) {
+    observed_.Observe(feedback, config_.joint_count());
   }
-  if (real_boot) {
-    UpdateMotorWait(now_us, backend);
+  if (passive_boot) {
+    ObservePendingPairs(backend);
   }
   CheckFeedback(config_, feedback, now_us, boot_grace, observed_,
-                safety_report_, real_boot);
+                safety_report_, passive_boot);
   const SafetyReport &report = safety_report_;
   scope.report = &report;
   // The complete diagnostic of this tick, not the bounded published view: a
@@ -265,7 +268,6 @@ void ExecutionFsm::SubmitOutput(TickScope &scope, hardware::Backend &backend) {
   out.write_result = write;
   last_write_accepted_ = write.accepted;
   if (!write.accepted) {
-    motor_wait_expired_ = false;
     RecordWriteFailure(scope, protocol::FaultCondition::PrimaryWriteFailed,
                        write.error_code);
     const hardware::TorqueOutput fallback = ZeroTorqueOutput();

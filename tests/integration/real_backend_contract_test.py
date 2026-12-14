@@ -189,7 +189,7 @@ def main() -> int:
             ("overspeed", config, "JointVelocityExceeded", None),
             ("imu-missing", imu_config, "ImuInvalid", None),
             ("heartbeat", config, None, None),
-            ("heartbeat-stale", config, "FeedbackInvalid", None),
+            ("heartbeat-stale", config, None, None),
         ]
         expected_heartbeat = {
             "test_left": ("can0", "1"),
@@ -318,6 +318,46 @@ def main() -> int:
                         status == 0,
                         f"{script}: clean stop returned {status}\n{runtime.output()}",
                     )
+                    if script == "heartbeat-stale":
+                        output = runtime.output()
+                        lines = heartbeat_lines(output)
+                        check(
+                            len(lines) == len(expected_heartbeat),
+                            "heartbeat-stale: expected one first observation per "
+                            "joint and no duplicate\n" + output,
+                        )
+                        check(
+                            all(log_field(line, "fresh") == "false" for line in lines),
+                            "heartbeat-stale: the stale snapshot was not marked "
+                            "stale\n" + output,
+                        )
+                        check(
+                            all(log_field(line, "mode") == "1" for line in lines),
+                            "heartbeat-stale: the injected Mode is missing\n" + output,
+                        )
+                        check(
+                            all(receive_stamp_is_before_tick(line) for line in lines),
+                            "heartbeat-stale: the receive stamp was replaced by "
+                            "the tick clock\n" + output,
+                        )
+                        for joint, (bus, motor) in expected_heartbeat.items():
+                            records = [
+                                line
+                                for line in lines
+                                if log_field(line, "joint") == joint
+                            ]
+                            check(
+                                len(records) == 1,
+                                f"heartbeat-stale: {joint} did not have exactly "
+                                "one first observation\n" + output,
+                            )
+                            if records:
+                                check(
+                                    log_field(records[0], "bus") == bus
+                                    and log_field(records[0], "motor_id") == motor,
+                                    f"heartbeat-stale: {joint} does not name its "
+                                    "physical actuator\n" + output,
+                                )
                 else:
                     check(
                         runtime.wait_for('state="Fault"', timeout=12),
@@ -360,73 +400,16 @@ def main() -> int:
                                 ),
                                 "position: missing startup motor\n" + output,
                             )
-                    if script == "heartbeat-stale":
-                        check(
-                            wait_until(
-                                lambda: (
-                                    set(expected_heartbeat)
-                                    <= heartbeat_joints(
-                                        runtime.output(), "drive_mode_observed"
-                                    )
-                                ),
-                                timeout=5,
-                            ),
-                            "heartbeat-stale: the two first observations did not "
-                            "appear\n" + runtime.output(),
-                        )
-                    # Stop and join before asserting the exact occurrence count.
-                    runtime.stop()
-                    runtime.reader.join(timeout=5)
-                    if script == "heartbeat-stale":
-                        output = runtime.output()
-                        lines = heartbeat_lines(output)
-                        check(
-                            len(lines) == len(expected_heartbeat),
-                            "heartbeat-stale: expected one first observation per "
-                            "joint and no duplicate\n" + output,
-                        )
-                        check(
-                            all(log_field(line, "fresh") == "false" for line in lines),
-                            "heartbeat-stale: the stale snapshot was not marked "
-                            "stale\n" + output,
-                        )
-                        check(
-                            all(log_field(line, "mode") == "1" for line in lines),
-                            "heartbeat-stale: the injected Mode is missing\n" + output,
-                        )
-                        check(
-                            all(receive_stamp_is_before_tick(line) for line in lines),
-                            "heartbeat-stale: the receive stamp was replaced by "
-                            "the tick clock\n" + output,
-                        )
-                        for joint, (bus, motor) in expected_heartbeat.items():
-                            records = [
-                                line
-                                for line in lines
-                                if log_field(line, "joint") == joint
-                            ]
-                            check(
-                                len(records) == 1,
-                                f"heartbeat-stale: {joint} did not have exactly "
-                                "one first observation\n" + output,
-                            )
-                            if records:
-                                check(
-                                    log_field(records[0], "bus") == bus
-                                    and log_field(records[0], "motor_id") == motor,
-                                    f"heartbeat-stale: {joint} does not name its "
-                                    "physical actuator\n" + output,
-                                )
             finally:
                 if runtime.process.poll() is None:
                     runtime.stop()
                 runtime.reader.join(timeout=5)
 
-            if fault and script != "write-refused":
+            if (fault and script != "write-refused") or script == "heartbeat-stale":
                 runtime.check_passive()
 
         # A missing first frame must outlast the launcher's old 20 s timeout.
-        # Observe the same live outlet that feeds Studio across the transition.
+        # Observe the live Studio outlet beyond the former 30 s fault deadline.
         document = load_json(imu_config)
         document["telemetry"]["recorder"]["enabled"] = True
         partial = workspace / "partial.json"
@@ -438,9 +421,9 @@ def main() -> int:
             runtime = Runtime(helper, partial, workspace, "motor-missing", live=path)
             try:
                 first = None
-                faults = []
+                elapsed = 0
                 deadline = time.monotonic() + 38
-                while time.monotonic() < deadline and len(faults) < 3:
+                while time.monotonic() < deadline and elapsed < 31_000_000:
                     packet = json.loads(live.recv(65536))
                     if packet["kind"] != "sample":
                         continue
@@ -448,9 +431,8 @@ def main() -> int:
                     stamp = int(row["stamp_us"])
                     if first is None:
                         first = stamp
-                    if row["execution_state"] == 4:
-                        faults.append(stamp)
-                    elif row["execution_state"] != 0 or faults:
+                    elapsed = stamp - first
+                    if row["execution_state"] != 0:
                         raise AssertionError(f"unexpected state: {row}")
                     if (
                         row["joint_valid"] != [True, False]
@@ -460,12 +442,10 @@ def main() -> int:
                     ):
                         raise AssertionError(f"unexpected partial pose: {row}")
                 check(
-                    len(faults) == 3
-                    and faults[0] - first >= 29_900_000
-                    and faults[-1] > faults[0]
-                    and runtime.wait_for("startup motor-timeout", timeout=2)
+                    elapsed >= 31_000_000
+                    and "startup ready" not in runtime.output()
                     and runtime.process.poll() is None,
-                    "motor timeout did not preserve telemetry in Fault\n"
+                    "missing motor did not preserve passive Boot telemetry\n"
                     + runtime.output(),
                 )
             finally:

@@ -11,42 +11,25 @@
 
 namespace irmv::runtime {
 
-// Which required inputs have ever delivered a sample, one flag per possible
-// joint plus one for the IMU. The boot grace window only excuses an input that
-// was never observed at all: a sample that goes missing after the input has
-// already delivered a frame is judged like any other invalid feedback, so a
-// backend that goes quiet after its first frame faults at once instead of
-// waiting out the window.
-//
-// The caller updates the history from the snapshot of the tick *before* it
-// calls CheckFeedback, so the tick that carries an input's first sample already
-// counts as observed. A first frame that is erroneous is therefore judged
-// rather than excused: an unobserved input is the documented all-default shape
-// a backend reports when it has never delivered a frame, not a frame that
-// merely claims absence.
+// The ordinary grace window covers only inputs with no observations yet.
+// Real receive-only Boot separately tracks pairs waiting for communication.
 struct FeedbackObservation {
   std::array<bool, protocol::kMaxJoints> joints{};
   bool imu{false};
-  // Real only. A newly arrived motor (or newly formed pair) needs a
-  // second frame to measure frequency. This never extends freshness.
-  std::array<protocol::TimeUs, protocol::kMaxJoints> frequency_start_us{};
+  // A communication gap invalidated both slots of a parallel binding.
   std::array<bool, protocol::kMaxJoints> awaiting_partner{};
-  bool waiting_for_motors{false};
 
   // Marks every required input this snapshot carries a sample for. A sample is
   // an observation when it is not the documented all-default shape of an input
   // that has never delivered a frame.
   void Observe(const protocol::FeedbackSnapshot &feedback,
-               std::size_t joint_count, protocol::TimeUs now_us = 0);
+               std::size_t joint_count);
 };
 
 struct SafetyReport {
   bool healthy{false};
   bool fault{false};
-  // The snapshot carries no observation at all for at least one required
-  // sample inside the boot grace window, so this report is neither a fault nor
-  // healthy: startup has to wait, keep commanding zero torque, and fault when
-  // the configured grace/startup limit expires.
+  // A required input is still warming up or Real is awaiting stable links.
   bool awaiting_feedback{false};
   bool stale_feedback{false};
   bool frequency_low{false};
@@ -98,25 +81,11 @@ protocol::ValidationResult ValidateTrackingCommand(
     const configuration::RuntimeConfig &config,
     const protocol::JointCommand &command);
 
-// Evaluates one feedback snapshot against the configuration limits and
-// timeouts. Inside the boot grace window stale samples and low control
-// frequency are recorded but not treated as faults; already observed invalid
-// samples, driver errors, position and velocity violations always fault.
-//
-// A sample that has never been observed - the all-default sample of a backend
-// that has not delivered a frame yet - is neither a fault nor healthy inside
-// the grace window: absence is no observation, so it cannot satisfy a startup
-// check and the report sets awaiting_feedback with healthy false while the
-// caller keeps commanding zero torque. The boot deadline/startup limit stays
-// the backstop: once the grace window has closed an absent sample faults
-// exactly like invalid feedback, so a machine that never receives a frame
-// still faults.
-//
-// `observed` is the history of `FeedbackObservation::Observe` over the previous
-// ticks including this one, and it narrows the excuse to inputs that were never
-// observed: once a joint or the required IMU has delivered a sample, a later
-// absent or invalid sample is an observation of a failure and faults
-// immediately, inside the grace window as well.
+// Call Observe before checking a snapshot during the ordinary boot grace.
+// Missing first frames wait only during grace. In Real receive-only Boot,
+// motor communication gaps can recur and keep the report unhealthy until
+// they clear. Driver errors, invalid measurements and limit violations still
+// fault. The required IMU keeps its normal grace and validity checks.
 //
 // `report` is caller-owned storage. Only the scalar verdict fields and the two
 // container counts are reset; the preallocated detail storage is rewritten as
@@ -127,7 +96,7 @@ void CheckFeedback(const configuration::RuntimeConfig &config,
                    const protocol::FeedbackSnapshot &feedback,
                    protocol::TimeUs now_us, bool boot_grace,
                    const FeedbackObservation &observed, SafetyReport &report,
-                   bool real_boot = false);
+                   bool passive_boot = false);
 
 // Computes the torque command for tracking. Any malformed, out of range or
 // non-finite input rejects the whole command: no partial output is produced.

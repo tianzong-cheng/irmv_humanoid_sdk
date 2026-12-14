@@ -1085,9 +1085,6 @@ int main() {
     ScriptedDriverPort *script = port.get();
     RealBackend backend(pair_config, std::move(port));
     backend.Initialize();
-    backend.Arm();
-    script->sends.clear();
-    script->send_calls = 0;
 
     auto observed = [&] {
       irmv::protocol::FeedbackSnapshot snapshot;
@@ -1096,6 +1093,32 @@ int main() {
       SetObserved(&snapshot, 1, pose->actuators[1], -0.25, 0.2, 950, 1000);
       return snapshot;
     };
+
+    // In passive Boot a previously seen partner may drop out, go stale
+    // or fall out of sync. An unsafe remaining actuator still faults.
+    script->snapshot = observed();
+    backend.Read(1000);
+    CHECK(backend.ParallelFeedbackLatest()->bindings[0].pair_valid);
+    backend.Read(50'000);
+    CHECK(backend.ParallelFeedbackLatest()->bindings[0].awaiting_partner);
+    CHECK(backend.FeedbackFaults().size == 0);
+    script->snapshot.joints[1].rx_stamp_us = 1200;
+    backend.Read(1200);
+    CHECK(backend.ParallelFeedbackLatest()->bindings[0].awaiting_partner);
+    CHECK(backend.FeedbackFaults().size == 0);
+    script->snapshot.joints[1].connected = false;
+    script->snapshot.joints[1].valid = false;
+    backend.Read(1200);
+    CHECK(backend.ParallelFeedbackLatest()->bindings[0].awaiting_partner);
+    script->snapshot.joints[0].dq = 20;
+    backend.Read(1200);
+    CHECK(!backend.ParallelFeedbackLatest()->bindings[0].awaiting_partner);
+    CHECK(backend.FeedbackFaults().size == 1);
+    script->snapshot = observed();
+    backend.Read(1000);
+    backend.Arm();
+    script->sends.clear();
+    script->send_calls = 0;
 
     irmv::protocol::FeedbackSnapshot snapshot = observed();
     snapshot.joints[0].error_code = 0x80010000u;

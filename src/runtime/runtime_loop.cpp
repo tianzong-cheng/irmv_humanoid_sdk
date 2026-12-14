@@ -1329,8 +1329,17 @@ void ReportMotorFeedback(const configuration::RuntimeConfig &config,
                  received, expected, status);
   }
   for (std::size_t i = 0; i < motors.size(); ++i) {
-    if (fresh(i)) continue;
     const auto &motor = motors[i];
+    if (fresh(i)) {
+      const double hz = feedback.joints[i].freq_hz;
+      if (hz < config.boot.minimum_frequency_hz) {
+        StderrFormat("robot_runtime: feedback slow %s 0x%03X %s %.1f Hz "
+                     "(minimum %.1f Hz)\n",
+                     motor.bus.c_str(), motor.motor_id, motor.name.c_str(), hz,
+                     config.boot.minimum_frequency_hz);
+      }
+      continue;
+    }
     StderrFormat("robot_runtime: feedback missing %s 0x%03X %s\n",
                  motor.bus.c_str(), motor.motor_id, motor.name.c_str());
   }
@@ -2786,12 +2795,7 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
     // rejection can latch a fault on that same tick.
     if (startup_pending) {
       const auto state = result.state.execution_state;
-      if (state == protocol::ExecutionState::Fault &&
-          fsm.motor_wait_expired() && backend->ReceiveOnly() &&
-          !result.write_attempted) {
-        StderrLine("robot_runtime: startup motor-timeout\n");
-        startup_pending = false;
-      } else if (state == protocol::ExecutionState::Fault) {
+      if (state == protocol::ExecutionState::Fault) {
         const auto &fault = result.state.faults.details.front();
         auto location = ResolveFaultLocation(config, fault.joint_index);
         if (result.new_faults && result.new_faults->count != 0) {
