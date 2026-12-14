@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -30,10 +31,17 @@ struct TrajectoryConfig {
   protocol::TimeUs deadline_us{0};  // final bound; must exceed duration_us
 };
 
+struct ElbowGravity;
+
+void ApplyElbowGravity(const ElbowGravity &model,
+                       const protocol::FeedbackSnapshot &feedback, double blend,
+                       protocol::JointVector &targets);
+
 struct InitializationConfig {
   JointArray target_q{};  // rad, within each joint's position limits
   InitializationGains gains;
   TrajectoryConfig trajectory;
+  std::shared_ptr<const ElbowGravity> elbow_gravity;
 };
 
 // Periods and deadlines of one application session. They are host-side

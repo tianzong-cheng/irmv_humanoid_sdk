@@ -39,7 +39,8 @@ enum class InitializationStatus { Running, Ready, Failed };
 // and `dq == 0`), the position is monotonic towards the target and inside the
 // physical limits, and the peak rate is `|target_q - start_q| * pi / (2 * D)`.
 // At and past the duration the frame is exactly `q = target_q`, `dq = 0`,
-// `tau_ff = 0` with the configured gains.
+// with the configured gains. Optional elbow gravity feed-forward follows the
+// same blend from zero to full compensation, using measured joint angles.
 //
 // Start admits a plan only when the runtime can accept it, and then emits the
 // first frame of that plan itself: every measured origin and every target
@@ -58,7 +59,7 @@ enum class InitializationStatus { Running, Ready, Failed };
 // The move is finished only after the ramp, when every joint has been inside
 // its position and velocity tolerances for the whole
 // `trajectory.stable_window_us`; the final frame, and every later Ready hold,
-// sits exactly on the target with no feed-forward torque.
+// sits exactly on the target and retains any elbow compensation.
 //
 // `trajectory.deadline_us` is the final bound of that judgement: a call at an
 // instant later than the deadline fails and latches before the completion block
@@ -155,12 +156,14 @@ class Initialization {
   bool BeginFrame(protocol::JointCommand *command,
                   const protocol::RobotState &fresh);
 
-  // Writes the target hold values: q = target, dq = 0, tau_ff = 0, the
+  // Writes the target hold values: q = target, dq = 0 and the
   // configured gains, all in canonical joint order.
-  void FillTarget(protocol::JointCommand *command) const;
+  void FillTarget(protocol::JointCommand *command,
+                  const protocol::RobotState &fresh) const;
   // Writes the raised-cosine ramp values for `elapsed` inside the duration: the
   // position of the profile and the velocity that is its derivative.
   void FillRamp(protocol::JointCommand *command,
+                const protocol::RobotState &fresh,
                 protocol::TimeUs elapsed) const;
 
   void Fail();

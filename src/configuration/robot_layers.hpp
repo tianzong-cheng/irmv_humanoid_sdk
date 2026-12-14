@@ -16,6 +16,7 @@ struct RobotLayers {
   nlohmann::json run;
   nlohmann::json robot;
   nlohmann::json model;
+  std::filesystem::path urdf_path;
   nlohmann::json simulation;
   std::vector<std::string> actuator_names;
   std::vector<std::string> logical_joint_names;

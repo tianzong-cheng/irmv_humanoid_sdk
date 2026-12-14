@@ -14,7 +14,9 @@ tools; `numpy` and `onnx` are needed when the application is built, the
 default, because the build generates the policy model fixtures), and network
 access on the first configure — the pinned matched CycloneDDS 11.0.1 pair (C
 runtime and C++ binding) and the pinned nlohmann/json are fetched and built
-from their pinned commits, and ONNX Runtime 1.22.0 is downloaded and SHA-256
+from their pinned commits. CMake also fetches SHA-256-pinned pugixml 1.15
+for URDF parsing (or set `FETCHCONTENT_SOURCE_DIR_PUGIXML` to an extracted
+1.15 release). ONNX Runtime 1.22.0 is downloaded and SHA-256
 verified when the application is configured, unless a prebuilt prefix is
 given. The real-backend submodule requires CMake ≥ 3.26. The robot description (URDF
 and meshes) is the pinned `deps/irmv-humanoid-v3-description` submodule;
@@ -428,6 +430,45 @@ duration is **refused** - the application prints `init=refused`, stays in
 `Damping` and sends nothing - rather than attempted. Raising `duration_us` (and
 `deadline_us` with it) admits a larger move. The shipped values are
 demonstration values for the fake deployment and are **not bench-approved**.
+
+### Optional elbow gravity compensation
+
+For an upright, supported base, add this member under
+`application.initialization` in the active run profile. The numbers illustrate
+the format and have no hardware acceptance evidence.
+
+```json
+{
+  "elbow_gravity_compensation": {
+    "left_elbow_joint": { "scale": 0.5, "max_torque_nm": 2.0 },
+    "right_elbow_joint": { "scale": 0.5, "max_torque_nm": 2.0 }
+  }
+}
+```
+
+Omit either joint to leave it uncompensated. Omit the whole member to disable
+the feature (the default). Each scale must be in (0, 1], where 1 requests the
+full model estimate. Each positive absolute cap must fit both the runtime
+`command_limits.tau_ff` and `torque_limits` for that elbow.
+
+The application reads `urdf_path` relative to the declaring robot model at
+startup. The URDF supplies joint axes, transforms, masses and centers of mass.
+Gravity is 9.81 m/s² along the root's negative Z axis. There is no IMU tilt
+correction. Verify the root orientation, joint signs, zero positions and any
+attached loads against the model. Each link from the elbow through the hand
+needs inertial data. Fixed joints and measured revolute or continuous joints
+are supported on the arm path. Missing or incompatible data fails startup.
+The application configuration ID includes the URDF digest when enabled.
+
+Each initialization frame uses measured positions, including shoulder and
+wrist angles, to compute the static holding torque. The application scales
+and caps it, then multiplies it by the trajectory's raised-cosine progress.
+The first frame has zero feed-forward. At the end of the ramp and in Ready,
+the full configured compensation remains active. The normal PD terms, command
+checks and total torque limits still apply. Policy and external commands
+supply their own feed-forward after handoff. Check torque continuity at that
+transition. This feature targets gravitational load and does not correct
+periodic tracking disturbances.
 
 ### What these phases do not ship
 

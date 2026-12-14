@@ -438,8 +438,9 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
     Fail("robot_instance.simulation", "requires the Sim backend");
   }
 
-  result.model = LoadDocument(
-      ResolvePath(instance_path, Nonempty(instance, kModel, kInstance)));
+  const auto model_path =
+      ResolvePath(instance_path, Nonempty(instance, kModel, kInstance));
+  result.model = LoadDocument(model_path);
   auto &model = result.model;
   CheckKeys(model, kModel,
             {"schema_version", "model_id", "revision", "units", "joints",
@@ -463,6 +464,8 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
              "must be a non-empty path or link name");
       }
     }
+    result.urdf_path =
+        model_path.parent_path() / model.at("urdf_path").get<std::string>();
   }
   const auto &units = ObjectMember(model, "units", kModel);
   CheckKeys(units, "robot_model.units", {"position", "velocity", "torque"});

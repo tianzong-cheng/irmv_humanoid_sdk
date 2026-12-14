@@ -9,12 +9,15 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
 #include <limits>
+#include <string>
 
 #include "irmv/application/initialization.hpp"
 #include "irmv/configuration/application_config.hpp"
 #include "irmv/protocol/types.hpp"
 #include "support/check.hpp"
+#include "support/config_layers.hpp"
 #include "support/runtime_fixture.hpp"
 
 namespace {
@@ -1743,10 +1746,126 @@ int RuntimeAcceptsTheGeneratedFirstFrame() {
   return 0;
 }
 
+// The same two-axis Fake fixture can represent an elbow and a movable wrist.
+// The wrist has a fixed tool, so this checks all three load contributions.
+int GravityCompensation() {
+  using namespace irmv::test;
+  Json run = Json::parse(std::ifstream("config/fake/run.json"));
+  auto model = DefaultModel();
+  auto rename = [](Json &document) {
+    auto text = document.dump();
+    for (auto pos = text.find("test_left"); pos != std::string::npos;
+         pos = text.find("test_left")) {
+      text.replace(pos, 9, "left_elbow_joint");
+    }
+    document = Json::parse(text);
+  };
+  rename(run);
+  rename(model);
+  model["urdf_path"] = "arm.urdf";
+  model["imu_link"] = "base";
+  auto &settings =
+      run["application"]["initialization"]["elbow_gravity_compensation"];
+  auto &left = settings["left_elbow_joint"];
+  left = {{"scale", 0.5}, {"max_torque_nm", 10}};
+  TemporaryLayers files(run, DefaultInstance(), model);
+  const auto urdf = files.directory() / "arm.urdf";
+  const std::string arm = R"(
+    <robot name="test">
+      <link name="base"/>
+      <link name="forearm"><inertial><mass value="2"/>
+        <origin xyz="0.1 0 0"/></inertial></link>
+      <link name="hand"><inertial><mass value="1"/>
+        <origin xyz="0.1 0 0"/></inertial></link>
+      <link name="tool"><inertial><mass value="1"/></inertial></link>
+      <joint name="left_elbow_joint" type="revolute">
+        <parent link="base"/><child link="forearm"/><axis xyz="0 1 0"/>
+      </joint>
+      <joint name="test_right" type="revolute">
+        <parent link="forearm"/><child link="hand"/>
+        <origin xyz="0.2 0 0"/><axis xyz="0 1 0"/>
+      </joint>
+      <joint name="fixed" type="fixed">
+        <parent link="hand"/><child link="tool"/><origin xyz="0.2 0 0"/>
+      </joint>
+    </robot>)";
+  auto rejected = [&]() {
+    try {
+      LoadApplicationConfig(files.path());
+    } catch (const irmv::configuration::ConfigError &) {
+      return true;
+    }
+    return false;
+  };
+  CHECK(rejected());  // Missing file.
+  std::ofstream(urdf) << arm;
+  const auto config = LoadApplicationConfig(files.path());
+  Initialization init(config);
+  JointCommand cmd{};
+  auto state = FreshState(config, {0, 0}, {0, 0}, 1, 1);
+  CHECK(init.Start(state, kEpoch, Producer(), 1, &cmd));
+  CHECK(cmd.joints.tau_ff[0] == 0);
+  const double full = -9.81 * 0.5 * (2 * 0.1 + 0.3 + 0.4);
+  state = FreshState(config, {0, 0}, {0, 0}, 250001, 2);
+  CHECK(init.Step(state, state.stamp_us, &cmd) ==
+        InitializationStatus::Running);
+  CHECK(std::abs(cmd.joints.tau_ff[0] - full / 2) < kTolerance);
+  CHECK(cmd.joints.tau_ff[1] == 0);
+  state = FreshState(config, {0, 0}, {0, 0}, 500001, 3);
+  CHECK(init.Step(state, state.stamp_us, &cmd) ==
+        InitializationStatus::Running);
+  CHECK(std::abs(cmd.joints.tau_ff[0] - full) < kTolerance);
+  state = FreshState(config, {0, 0}, {0, 0}, 600001, 4);
+  CHECK(init.Step(state, state.stamp_us, &cmd) == InitializationStatus::Ready);
+  CHECK(std::abs(cmd.joints.tau_ff[0] - full) < kTolerance);
+  state = FreshState(config, {0, kPi / 2}, {0, 0}, 610001, 5);
+  CHECK(init.Hold(state, state.stamp_us, &cmd) == InitializationStatus::Ready);
+  CHECK(std::abs(cmd.joints.tau_ff[0] + 9.81 * 0.5 * 0.6) < kTolerance);
+  state = FreshState(config, {kPi / 2, 0}, {0, 0}, 620001, 6);
+  CHECK(init.Hold(state, state.stamp_us, &cmd) == InitializationStatus::Ready);
+  CHECK(std::abs(cmd.joints.tau_ff[0]) < kTolerance);
+
+  left["max_torque_nm"] = 2;
+  std::ofstream(files.path()) << run;
+  const auto capped = LoadApplicationConfig(files.path());
+  CHECK(capped.application_config_id != config.application_config_id);
+  state = FreshState(config, {0, 0}, {0, 0}, 1, 1);
+  ApplyElbowGravity(*capped.initialization.elbow_gravity, state.feedback, 1,
+                    cmd.joints);
+  CHECK(cmd.joints.tau_ff[0] == -2);
+  auto rotated = arm;
+  rotated.insert(rotated.find("<parent link=\"base\""),
+                 "<origin rpy=\"0 1.5707963267948966 0\"/>");
+  std::ofstream(urdf) << rotated;
+  const auto vertical = LoadApplicationConfig(files.path());
+  CHECK(capped.application_config_id != vertical.application_config_id);
+  ApplyElbowGravity(*vertical.initialization.elbow_gravity, state.feedback, 1,
+                    cmd.joints);
+  CHECK(std::abs(cmd.joints.tau_ff[0]) < kTolerance);
+
+  left["max_torque_nm"] = 21;
+  std::ofstream(files.path()) << run;
+  CHECK(rejected());
+  left["max_torque_nm"] = 2;
+  left["scale"] = 1.1;
+  std::ofstream(files.path()) << run;
+  CHECK(rejected());
+  left["scale"] = 1;
+  settings["test_right"] = left;
+  std::ofstream(files.path()) << run;
+  CHECK(rejected());
+  settings.erase("test_right");
+  std::ofstream(files.path()) << run;
+  std::ofstream(urdf) << arm.substr(0, arm.size() / 2);
+  CHECK(rejected());
+  return 0;
+}
+
 }  // namespace
 
 int main() {
   int failures = 0;
+  failures += GravityCompensation();
   failures += FirstFrameContinuity();
   failures += MonotonicInterpolation();
   failures += FrameCompleteness();

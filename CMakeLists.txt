@@ -70,6 +70,21 @@ endif()
 
 irmv_make_nlohmann_json_available()
 
+# Compile only the parser, without installing a second package into the SDK.
+if(POLICY CMP0135)
+  cmake_policy(SET CMP0135 NEW)
+endif()
+FetchContent_Declare(
+  pugixml
+  URL https://codeload.github.com/zeux/pugixml/tar.gz/refs/tags/v1.15
+  URL_HASH SHA256=b39647064d9e28297a34278bfb897092bf33b7c487906ddfc094c9e8868bddcb
+  SOURCE_SUBDIR src
+)
+FetchContent_MakeAvailable(pugixml)
+install(FILES "${pugixml_SOURCE_DIR}/LICENSE.md"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/irmv/licenses"
+        RENAME pugixml.txt)
+
 add_library(irmv_protocol src/protocol/validation.cpp)
 target_compile_features(irmv_protocol PUBLIC cxx_std_17)
 target_include_directories(
@@ -116,6 +131,8 @@ target_include_directories(
 
 add_library(
   irmv_configuration
+  "${pugixml_SOURCE_DIR}/src/pugixml.cpp"
+  src/configuration/elbow_gravity.cpp
   src/configuration/application_config.cpp
   src/configuration/config.cpp
   src/configuration/robot_layers.cpp
@@ -124,6 +141,7 @@ add_library(
 target_compile_features(irmv_configuration PUBLIC cxx_std_17)
 target_include_directories(
   irmv_configuration
+  PRIVATE "${pugixml_SOURCE_DIR}/src"
   PUBLIC
     "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
     "$<INSTALL_INTERFACE:include>"
@@ -320,7 +338,7 @@ target_include_directories(
 # links the runtime; the application library itself stays DDS-free.
 target_link_libraries(
   application_initialization_test
-  PRIVATE irmv_application irmv_configuration irmv_runtime
+  PRIVATE irmv_application irmv_configuration irmv_runtime nlohmann_json::nlohmann_json
 )
 
 add_test(NAME application_initialization_test COMMAND application_initialization_test)

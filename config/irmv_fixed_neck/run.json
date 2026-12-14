@@ -440,6 +440,16 @@
      "kd": 1
     }
    },
+   "elbow_gravity_compensation": {
+    "left_elbow_joint": {
+     "scale": 0.5,
+     "max_torque_nm": 2.0
+    },
+    "right_elbow_joint": {
+     "scale": 0.5,
+     "max_torque_nm": 2.0
+    }
+   },
    "trajectory": {
     "duration_us": 500000,
     "position_tolerance": 0.02,

@@ -536,6 +536,7 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
   // including the identity, reads the document the profile produced.
   const Json &run = layers.run;
   config.backend = layers.backend;
+  config.urdf_path = layers.urdf_path;
   if (const auto input = run.find("input");
       input != run.end() && input->is_object()) {
     if (const auto bindings = input->find("bindings");

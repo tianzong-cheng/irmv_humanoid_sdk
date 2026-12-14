@@ -368,6 +368,16 @@
             "gains": {
               "$ref": "#/$defs/initializationGainMap"
             },
+            "elbow_gravity_compensation": {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": false,
+              "properties": {
+                "left_elbow_joint": { "$ref": "#/$defs/elbowGravity" },
+                "right_elbow_joint": { "$ref": "#/$defs/elbowGravity" }
+              },
+              "description": "Opt-in URDF gravity feed-forward for initialization and Ready hold with an upright root."
+            },
             "trajectory": {
               "type": "object",
               "required": [
@@ -715,6 +725,19 @@
         }
       },
       "$comment": "The experimental gain differences of one model, matched by the model's complete SHA-256 and then per joint name. A model that is not listed runs with the values its own contract carries."
+    },
+    "elbowGravity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scale", "max_torque_nm"],
+      "properties": {
+        "scale": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "max_torque_nm": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Absolute cap within the runtime torque and tau_ff limits."
+        }
+      }
     },
     "initializationGainMap": {
       "type": "object",

@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "elbow_gravity.hpp"
 #include "irmv/configuration/sha256.hpp"
 #include "parse_helpers.hpp"
 #include "robot_layers.hpp"
@@ -523,7 +524,15 @@ ApplicationConfig LoadApplicationConfig(const std::filesystem::path &path,
         Fail(period.first,
              "must be an integer multiple of the simulation control period");
   }
-  config.application_config_id = Sha256(CanonicalApplication(config).dump());
+  auto canonical = CanonicalApplication(config);
+  const auto &init = application.at("initialization");
+  constexpr auto key = "elbow_gravity_compensation";
+  if (init.contains(key)) {
+    auto &identity = canonical["application"]["initialization"][key];
+    config.initialization.elbow_gravity =
+        detail::LoadElbowGravity(init.at(key), config.runtime, identity);
+  }
+  config.application_config_id = Sha256(canonical.dump());
   return config;
 }
 

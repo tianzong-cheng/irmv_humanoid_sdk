@@ -166,7 +166,8 @@ bool Initialization::BeginFrame(protocol::JointCommand *command,
   return true;
 }
 
-void Initialization::FillTarget(protocol::JointCommand *command) const {
+void Initialization::FillTarget(protocol::JointCommand *command,
+                                const protocol::RobotState &fresh) const {
   for (std::size_t index = 0; index < config_.joint_count(); ++index) {
     command->joints.q[index] = config_.initialization.target_q[index];
     command->joints.dq[index] = 0.0;
@@ -174,9 +175,14 @@ void Initialization::FillTarget(protocol::JointCommand *command) const {
     command->joints.kp[index] = config_.initialization.gains.kp[index];
     command->joints.kd[index] = config_.initialization.gains.kd[index];
   }
+  if (const auto &gravity = config_.initialization.elbow_gravity) {
+    configuration::ApplyElbowGravity(*gravity, fresh.feedback, 1.0,
+                                     command->joints);
+  }
 }
 
 void Initialization::FillRamp(protocol::JointCommand *command,
+                              const protocol::RobotState &fresh,
                               protocol::TimeUs elapsed) const {
   const configuration::TrajectoryConfig &trajectory =
       config_.initialization.trajectory;
@@ -195,6 +201,11 @@ void Initialization::FillRamp(protocol::JointCommand *command,
     command->joints.tau_ff[index] = 0.0;
     command->joints.kp[index] = config_.initialization.gains.kp[index];
     command->joints.kd[index] = config_.initialization.gains.kd[index];
+  }
+  if (const auto &gravity = config_.initialization.elbow_gravity;
+      gravity && elapsed > 0) {
+    configuration::ApplyElbowGravity(*gravity, fresh.feedback, eased,
+                                     command->joints);
   }
 }
 
@@ -257,7 +268,7 @@ bool Initialization::Start(const protocol::RobotState &fresh,
     Fail();
     return false;
   }
-  FillRamp(first_command, 0);
+  FillRamp(first_command, fresh, 0);
   return true;
 }
 
@@ -308,7 +319,7 @@ InitializationStatus Initialization::Step(const protocol::RobotState &fresh,
         Fail();
         return InitializationStatus::Failed;
       }
-      FillTarget(command);
+      FillTarget(command, fresh);
       active_ = false;
       ready_ = true;
       stable_open_ = false;
@@ -328,9 +339,9 @@ InitializationStatus Initialization::Step(const protocol::RobotState &fresh,
     return InitializationStatus::Failed;
   }
   if (ramp_done) {
-    FillTarget(command);
+    FillTarget(command, fresh);
   } else {
-    FillRamp(command, elapsed);
+    FillRamp(command, fresh, elapsed);
   }
   return InitializationStatus::Running;
 }
@@ -354,7 +365,7 @@ InitializationStatus Initialization::Hold(const protocol::RobotState &fresh,
     Fail();
     return InitializationStatus::Failed;
   }
-  FillTarget(command);
+  FillTarget(command, fresh);
   return InitializationStatus::Ready;
 }
 

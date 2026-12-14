@@ -241,6 +241,8 @@ struct SimulationConfig {
 };
 
 struct RuntimeConfig {
+  // Model-relative asset for opt-in application features.
+  std::filesystem::path urdf_path;
   std::uint32_t schema_version{0};
   std::string deployment;
   std::string backend;
