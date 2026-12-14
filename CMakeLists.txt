@@ -1778,7 +1778,8 @@ add_test(
     "${PROJECT_SOURCE_DIR}/tests/integration/real_backend_contract_test.py"
     "$<TARGET_FILE:real_backend_runtime>"
     "${PROJECT_SOURCE_DIR}"
-    "$<TARGET_FILE:runtime_client>")
+    "$<TARGET_FILE:runtime_client>"
+    ${_irmv_launcher_application_arg})
 set_tests_properties(
   real_backend_contract_test
   PROPERTIES LABELS integration TIMEOUT 180

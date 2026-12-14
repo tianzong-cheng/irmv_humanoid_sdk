@@ -432,6 +432,26 @@ def main() -> int:
         finally:
             kill_reported_runtime(armed.stdout + armed.stderr)
 
+        # Failed activation tears down the runtime. It cannot supervise Fault.
+        failed_arm = workspace / "failed_arm.py"
+        write(
+            failed_arm,
+            """\
+            #!/usr/bin/env python3
+            print("robot_runtime: startup failed: motor enable refused", flush=True)
+            """,
+        )
+        failed = run_launcher(
+            source, workspace, failed_arm, marker_app, extra=("--arm-real",)
+        )
+        if (
+            failed.returncode != 1
+            or "application not started" not in failed.stderr
+            or "application-marker" in failed.stdout
+        ):
+            print("FAIL: activation failure launched supervision", failed.stderr)
+            return 1
+
         # Periodic Real feedback extends readiness beyond the silence timeout.
         pending = workspace / "motor_wait.py"
         write(

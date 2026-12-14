@@ -382,6 +382,22 @@ the original startup grace. The bounded self-check then requires another
 healthy window under zero-torque writes before `ZeroTorque` and application
 Standby. Shutdown before activation sends no motor commands.
 
+During Real startup the launcher distinguishes three runtime reports.
+
+| Runtime report | Launcher response |
+|---|---|
+| `startup ready` | Start the application for the normal Standby handshake. |
+| `startup fault: …` | Keep the live Real runtime and start supervision in Fault. |
+| `startup failed: …` | Abort launch and request runtime shutdown. |
+
+A safety fault latches on the triggering tick, before the launcher starts
+the application. The supervisor can acquire a session in Fault. In
+receive-only Fault the runtime sends no commands. After healthy recovery,
+a matching explicit Reset returns it to Boot for the full activation checks.
+An already activated runtime keeps its normal Fault output and Reset path.
+A failure inside the activation sequence still ends the runtime and cannot
+start supervision. Fake startup fault handling is unchanged.
+
 The command deadline is deliberately anchored to the transport receive stamp,
 not to the sender's `stamp_us`: a delayed packet is judged by when the runtime
 received it. A stalled producer therefore costs the session its target, not its

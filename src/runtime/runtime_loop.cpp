@@ -2808,8 +2808,11 @@ int RunStandaloneRuntime(const RuntimeOptions &options) {
             }
           }
         }
+        // A live Real fault can be supervised. Arm exceptions above tear
+        // down the runtime and must never advertise a recoverable session.
         StderrFormat(
-            "robot_runtime: startup failed: %s (%s)%s%s\n",
+            "robot_runtime: startup %s: %s (%s)%s%s\n",
+            real && !stop_requested ? "fault" : "failed",
             protocol::FaultReasonName(fault.reason),
             protocol::FaultConditionName(fault.condition),
             location.Format().data(),

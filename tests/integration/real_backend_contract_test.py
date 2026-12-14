@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """RealBackend + scripted port + real DDS contract.
 
-Usage: real_backend_contract_test.py <helper> <source directory>
+Usage: real_backend_contract_test.py <helper> <source directory> <client> [application]
 """
 
 import json
@@ -146,6 +146,71 @@ def make_config(source, workspace, imu_required=False):
     return path
 
 
+def check_fault_supervision(source, workspace, helper, application, config):
+    # One unsafe sample, then healthy feedback. No activation until Reset.
+    sends = workspace / "recovery.jsonl"
+    commands = Path(str(sends) + ".commands")
+    terminal = workspace / "terminal.log"
+    env = dict(
+        os.environ,
+        IRMV_TEST_SCRIPT="position-recovery",
+        IRMV_TEST_SEND_LOG=str(sends),
+        IRMV_LOCK_DIR=str(workspace / "locks"),
+        IRMV_LAUNCH_LOG_DIR=str(workspace),
+    )
+    with terminal.open("w") as output:
+        launcher = subprocess.Popen(
+            [
+                sys.executable,
+                str(source / "tools/sdk_launch.py"),
+                "--config",
+                str(config),
+                "--domain",
+                str(DOMAIN),
+                "--runtime",
+                str(helper),
+                "--application",
+                str(application),
+                "--arm-real",
+                "--stop-all",
+            ],
+            cwd=workspace,
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            fault = "behavior=Fault runtime=Fault output=NoDriveOutput session=owned"
+            if not check(
+                wait_until(lambda: fault in terminal.read_text(), 10),
+                "failed to supervise passive Fault\n" + terminal.read_text(),
+            ):
+                return
+            time.sleep(0.3)
+            check(
+                "runtime in Fault: JointPositionExceeded" in terminal.read_text()
+                and "behavior=Standby" not in terminal.read_text()
+                and not commands.read_text()
+                and not sends.read_text(),
+                "passive fault did not stay latched\n" + terminal.read_text(),
+            )
+            launcher.stdin.write(b"r")
+            launcher.stdin.flush()
+            check(
+                wait_until(
+                    lambda: "behavior=Standby runtime=ZeroTorque" in terminal.read_text(),
+                    5,
+                ),
+                "Reset failed to complete Boot\n" + terminal.read_text(),
+            )
+        finally:
+            if launcher.poll() is None:
+                launcher.terminate()
+            launcher.wait(timeout=15)
+            launcher.stdin.close()
+
+
 def main() -> int:
     helper = Path(sys.argv[1]).resolve()
     source = Path(sys.argv[2]).resolve()
@@ -178,6 +243,9 @@ def main() -> int:
             not (workspace / "normal.jsonl").exists(),
             "unauthorized start: the scripted port was opened",
         )
+
+        if len(sys.argv) > 4:
+            check_fault_supervision(source, workspace, helper, sys.argv[4], config)
 
         cases = [
             ("normal", config, None, None),
@@ -367,6 +435,10 @@ def main() -> int:
                         runtime.wait_for(fault, timeout=5) or fault in runtime.output(),
                         f"{script}: missing fault reason {fault}\n" + runtime.output(),
                     )
+                    check(
+                        runtime.wait_for("startup fault: " + fault, timeout=2),
+                        f"{script}: missing supervised fault status\n" + runtime.output(),
+                    )
                     if script in ("position", "overspeed", "driver-error"):
                         output = runtime.output()
                         for joint, (bus, motor) in expected_heartbeat.items():
@@ -394,7 +466,7 @@ def main() -> int:
                         if script == "position":
                             check(
                                 any(
-                                    "startup failed: JointPositionExceeded" in line
+                                    "startup fault: JointPositionExceeded" in line
                                     and "joint=test_left motor=test_left bus=can0 motor_id=1" in line
                                     for line in output.splitlines()
                                 ),

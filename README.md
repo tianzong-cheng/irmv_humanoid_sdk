@@ -249,9 +249,19 @@ Missing, disconnected, stale, slow or unsynchronized motor feedback restarts
 the configured healthy window. There is no overall motor wait deadline.
 The fixed-neck configuration requires at least 400 Hz for 100 consecutive ms
 with fresh, valid feedback. After activation, full feedback checks apply
-immediately. A second healthy window under zero torque precedes application
-startup and Standby. Driver errors, unsafe measurements and required IMU
-failures can still abort startup.
+immediately. A second healthy window under zero torque precedes Standby.
+
+**If the Real runtime latches Fault during startup, the application starts
+in Fault.** The terminal shows the cause and any affected motor. Position
+or velocity violations, driver errors and required IMU faults all follow
+this path. A fault before activation keeps the runtime receive-only with
+`NoDriveOutput`. A fault after activation retains the zero-torque fallback.
+
+Correct the cause and wait for healthy feedback before pressing Reset
+(default `r`). Reset of a receive-only fault restarts Boot and can lead
+to automatic activation once the checks pass. Feedback recovery alone
+never clears the latch. Device-open and activation failures still abort
+startup because the runtime shuts down.
 
 The launcher relays periodic feedback reports while waiting. If the runtime
 stops reporting progress during armed startup, the launcher requests shutdown

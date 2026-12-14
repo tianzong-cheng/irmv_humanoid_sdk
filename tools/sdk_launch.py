@@ -4,7 +4,7 @@
 The launcher owns only the start-up order:
 
 1. start ``robot_runtime`` with the given configuration and domain;
-2. wait for readiness and stop on startup faults;
+2. wait for readiness or a latched Real fault that can be supervised;
 3. start ``application`` with the same configuration;
 4. if the application exits or fails to start, leave the runtime running and
    report its pid. The runtime is never killed here: its ZeroTorque close is the
@@ -231,7 +231,7 @@ def wait_startup(
                     deadline = time.monotonic() + timeout
             if line.startswith(STARTUP_PREFIX):
                 status = line.removeprefix(STARTUP_PREFIX).rstrip("\n")
-                if status == "ready" or status.startswith("failed: "):
+                if status == "ready" or status.startswith(("failed: ", "fault: ")):
                     return status
         if process.poll() is not None:
             return None
@@ -366,7 +366,19 @@ def main(argv: list[str]) -> int:
         START_TIMEOUT_S,
         (lambda: cancelled_signum is not None) if options.arm_real else None,
     )
-    if startup != "ready":
+    if (
+        options.arm_real
+        and startup is not None
+        and startup.startswith("fault: ")
+        and runtime_process.poll() is None
+    ):
+        print(
+            f"sdk_launch: runtime in Fault: {startup.removeprefix('fault: ')}. "
+            "Starting supervision. Recovery requires healthy feedback and Reset.",
+            file=sys.stderr,
+            flush=True,
+        )
+    elif startup != "ready":
         if options.arm_real and cancelled_signum is not None:
             return abort_armed_start()
         if startup is not None:
