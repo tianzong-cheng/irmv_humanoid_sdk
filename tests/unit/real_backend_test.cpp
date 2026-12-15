@@ -13,6 +13,9 @@
 #include <string_view>
 #include <vector>
 
+#ifdef IRMV_HAS_REAL_BACKEND
+#include "hardware/runtime_io.h"
+#endif
 #include "irmv/hardware/device_lease.hpp"
 #include "irmv/hardware/joint_conversion.hpp"
 #include "support/check.hpp"
@@ -292,6 +295,42 @@ bool Contains(const std::string &text, std::string_view needle) {
 }  // namespace
 
 int main() {
+  // RuntimeIo uses a 20 V/V reference for both directions. At 40 V/V
+  // a given physical current takes twice the counts on the same shunt.
+  {
+    const irmv::hardware::DriverCurrentScale original{20.0};
+    const irmv::hardware::DriverCurrentScale high{40.0};
+    CHECK(original.DriverTorqueConstant(2.2) == 2.2);
+    CHECK(original.PhysicalAmps(-10.0) == -10.0);
+    CHECK(high.DriverTorqueConstant(0.45) == 0.225);
+    CHECK(high.PhysicalAmps(-10.0) == -5.0);
+    for (const double torque : {-4.5, 0.0, 4.5}) {
+      const double driver_amps = torque / high.DriverTorqueConstant(0.45);
+      CHECK(high.PhysicalAmps(driver_amps) * 0.45 == torque);
+    }
+  }
+
+#ifdef IRMV_HAS_REAL_BACKEND
+  // Pin the actual codec assumption. A future change upstream must not
+  // silently apply this compensation a second time.
+  {
+    using irmv_control::runtime_io::DecodeCurrent;
+    using irmv_control::runtime_io::EncodeTorque;
+    const irmv::hardware::DriverCurrentScale low{20.0}, high{40.0};
+    const double low_kt = low.DriverTorqueConstant(2.2);
+    const double high_kt = high.DriverTorqueConstant(0.45);
+    // 10 A with a 3.3 V reference, 2 mOhm shunt and 16-bit counts.
+    CHECK(EncodeTorque(22.0, low_kt) == 7943);
+    CHECK(EncodeTorque(4.902, low.DriverTorqueConstant(0.4902)) == 7943);
+    CHECK(EncodeTorque(-4.5, high_kt) == -15887);
+    CHECK(EncodeTorque(0.0, high_kt) == 0);
+    CHECK(EncodeTorque(10.0, high_kt) == 32767);
+    CHECK(EncodeTorque(-10.0, high_kt) == -32768);
+    CHECK(std::abs(low.PhysicalAmps(DecodeCurrent(7943)) - 10.0) < 0.002);
+    CHECK(std::abs(high.PhysicalAmps(DecodeCurrent(-15887)) + 10.0) < 0.001);
+  }
+#endif
+
   // The conversion is applied once, with the expected signs and ratios.
   {
     const irmv::hardware::JointConversion conversion{-1, 10.0, 0.25, 0.13};
@@ -445,6 +484,86 @@ int main() {
     CHECK(!refused.accepted);
     CHECK(refused.error_code == 0x80000001u);
     backend.Close();
+  }
+
+  // Tracking ramps from the last accepted physical frame, even across
+  // producer switches. Safety outputs bypass the ramp and update its origin.
+  {
+    auto limited = TwoJointConfig();
+    limited.control_period_us = 2000;
+    limited.hardware->joints[0].torque_slew_rate_nm_s = 200;
+    limited.hardware->joints[1].torque_slew_rate_nm_s = 100;
+    auto port = std::make_unique<ScriptedDriverPort>();
+    auto *script = port.get();
+    RealBackend backend(limited, std::move(port));
+    backend.Initialize();
+    backend.Arm();
+    const auto matches = [&](double left, double right) {
+      const auto &sent = script->sends.back().output.torque;
+      return std::abs(sent[0] - left) < 1e-10 &&
+             std::abs(sent[1] - right) < 1e-10;
+    };
+    const TorqueOutput target{2, {20, -10}, true};
+    for (int tick = 1; tick <= 50; ++tick) {
+      CHECK(backend.Write(tick * 2000, target).accepted);
+      CHECK(matches(0.4 * tick, -0.2 * tick));
+    }
+    const TorqueOutput reverse{2, {-20, 10}, true};
+    CHECK(backend.Write(101000, reverse).accepted);
+    CHECK(matches(19.8, -9.9));
+    CHECK(backend.Write(101000, reverse).accepted);
+    CHECK(matches(19.8, -9.9));
+    script->next_result = {false, 1};
+    CHECK(!backend.Write(103000, reverse).accepted);
+    script->next_result = {true, 0};
+    CHECK(backend.Write(200000, reverse).accepted);
+    CHECK(matches(19.4, -9.7));
+    CHECK(backend.Write(202000, TorqueOutput{2, {}, true}).accepted);
+    CHECK(matches(19, -9.5));
+    CHECK(backend.Write(202000, TorqueOutput{2, {}}).accepted);
+    CHECK(matches(0, 0));
+    CHECK(backend.Write(204000, TorqueOutput{2, {-2, 3}}).accepted);
+    CHECK(matches(-2, 3));
+    CHECK(backend.Write(206000, target).accepted);
+    CHECK(matches(-1.6, 2.8));
+    backend.Close();
+    backend.Initialize();
+    backend.Arm();
+    CHECK(backend.Write(208000, target).accepted);
+    CHECK(matches(0.4, -0.2));
+  }
+
+  // Both ankle motors share the smaller allowed fraction after mapping.
+  for (bool logical : {false, true}) {
+    auto pair = PairConfig(logical);
+    pair.control_period_us = 2000;
+    pair.hardware->joints[0].torque_slew_rate_nm_s = 100;
+    pair.hardware->joints[1].torque_slew_rate_nm_s = 100;
+    const auto pose =
+        irmv::kinematics::SolveActuators(TestGeometry(), {0.06, -0.03});
+    CHECK(pose);
+    auto port = std::make_unique<ScriptedDriverPort>();
+    auto *script = port.get();
+    script->snapshot.count = 2;
+    for (int i = 0; i < 2; ++i) {
+      SetObserved(&script->snapshot, i, pose->actuators[i], 0, 0, 900);
+    }
+    RealBackend backend(pair, std::move(port));
+    backend.Initialize();
+    backend.Arm();
+    backend.Read(1000);
+    const auto request = logical ? ExpectedTauPr(pose->jacobian, {2, -1})
+                                 : irmv::kinematics::AxisPair{2, -1};
+    CHECK(backend.Write(1000, TorqueOutput{2, {request[0], request[1]}, true})
+              .accepted);
+    const auto &sent = script->sends.back().output.torque;
+    CHECK(std::abs(sent[0] - 0.2) < 1e-8);
+    CHECK(std::abs(sent[1] + 0.1) < 1e-8);
+    CHECK(backend.Write(3000, TorqueOutput{2, {request[0], request[1]}, true})
+              .accepted);
+    CHECK(!backend.Write(50000, TorqueOutput{2, {}, true}).accepted);
+    CHECK(backend.Write(50000, TorqueOutput{2, {}}).accepted);
+    CHECK(script->sends.back().output.torque[0] == 0);
   }
 
   // A failed Open closes what it opened and releases the lease.

@@ -83,6 +83,20 @@
       },
       "$comment": "Real hardware wiring; Sim may carry it and ignores it. One entry per physical CAN-FD channel this model uses. Bus names are model-local labels; the instance binds each name to the device_index and channel of one unit."
     },
+    "motor_profiles": {
+      "type": "object",
+      "propertyNames": { "minLength": 1 },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["torque_constant"],
+        "properties": {
+          "torque_constant": { "$ref": "#/$defs/positiveNumber" },
+          "current_sense_gain": { "enum": [20, 40] },
+          "torque_slew_rate_nm_s": { "$ref": "#/$defs/positiveNumber" }
+        }
+      }
+    },
     "actuators": {
       "type": "object",
       "minProperties": 1,
@@ -354,8 +368,11 @@
         "bus",
         "motor_id",
         "direction",
-        "reduction_ratio",
-        "torque_constant"
+        "reduction_ratio"
+      ],
+      "anyOf": [
+        { "required": ["torque_constant"] },
+        { "required": ["motor_profile"] }
       ],
       "dependentRequired": {
         "position_min": [
@@ -405,6 +422,21 @@
         "torque_constant": {
           "$ref": "#/$defs/positiveNumber",
           "$comment": "N*m/A at the motor, positive."
+        },
+        "current_sense_gain": {
+          "type": "number",
+          "enum": [20, 40],
+          "default": 20,
+          "description": "DRV8353 current sense gain in V/V with a 2 milliohm shunt."
+        },
+        "motor_profile": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Named motor profile. Explicit actuator values override profile fields."
+        },
+        "torque_slew_rate_nm_s": {
+          "$ref": "#/$defs/positiveNumber",
+          "description": "Motor-side tracking torque change limit in N*m/s."
         },
         "motor_model": {
           "type": "string",

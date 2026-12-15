@@ -67,16 +67,22 @@ The numbers in this illustrative example are not calibrated values.
     {"name": "can0", "device_type": 41, "arbitration_bps": 1000000,
      "data_bps": 5000000, "iso_mode": true, "resistance_enabled": true}
   ],
+  "motor_profiles": {
+    "ankle": {
+      "torque_constant": 0.4902, "current_sense_gain": 20,
+      "torque_slew_rate_nm_s": 100
+    }
+  },
   "actuators": {
     "left_ankle_motor_a": {
       "bus": "can0", "motor_id": 1, "direction": 1,
-      "reduction_ratio": 1.0, "torque_constant": 0.1,
+      "reduction_ratio": 1.0, "motor_profile": "ankle",
       "position_min": -2.0, "position_max": 2.0,
       "velocity_limit": 12.0, "torque_limit": 40.0
     },
     "left_ankle_motor_b": {
       "bus": "can0", "motor_id": 2, "direction": -1,
-      "reduction_ratio": 1.0, "torque_constant": 0.1,
+      "reduction_ratio": 1.0, "motor_profile": "ankle",
       "position_min": -2.0, "position_max": 2.0,
       "velocity_limit": 12.0, "torque_limit": 40.0
     }
@@ -268,9 +274,9 @@ Paired safety behavior on Real:
   torque limit would be exceeded, the requested pair is scaled together,
   preserving direction. If a nonzero logical command cannot be transformed, the
   whole bus write is refused before any frame is submitted; the runtime's
-  existing write-failure and zero-torque fallback then applies. An exact zero
-  torque does not depend on geometry and is still delivered for an invalid
-  pair.
+  existing write-failure and zero-torque fallback then applies. A safety zero
+  is delivered even for an invalid pair. A tracking ramp toward zero still
+  requires fresh pair feedback while either motor command remains nonzero.
 - `direct_motor` output also checks the mechanism workspace, but never
   transforms the command through the logical coordinates.
 
@@ -326,10 +332,11 @@ startup before enabling any motor. Verify the actual settings on the target
 adapter; host acceptance is not a readback.
 
 The model's `actuators` object defines each motor's `bus`, `motor_id`,
-`direction`, effective `reduction_ratio`, `torque_constant`,
-and optional `motor_model`; a bound motor also carries its four limits. The
-run's `parallel_feedback_skew_us` maps each binding to the maximum receive-stamp
-difference accepted for a pair; it is not geometry or an encoder calibration.
+`direction` and effective `reduction_ratio`. It can reference a `motor_profile`
+or provide motor parameters inline. The optional `motor_model` label is
+metadata only. A bound motor also carries its four limits. The run's
+`parallel_feedback_skew_us` maps each binding to the maximum receive-stamp
+difference accepted for a pair.
 It is required for a Real run that declares bindings; a Sim run may carry it,
 and the loader ignores it. Fake rejects it.
 
@@ -355,6 +362,58 @@ tau_motor = direction * tau_joint / reduction_ratio
 
 `reduction_ratio` is motor side / joint side. Never divide by an internal ratio
 a second time.
+
+### Motor profiles and tracking torque on Real
+
+Each entry in `motor_profiles` requires a positive `torque_constant` and may
+set `current_sense_gain` and `torque_slew_rate_nm_s`. Explicit values on an
+actuator override those in its profile. Inline models remain supported.
+Omitting the rate leaves that motor without an
+individual slew limit. A supplied rate must be finite and positive.
+
+The shipped profiles use these provisional settings for offline evaluation.
+Verify torque response and closed-loop stability on a supported bench before
+motion. A lower rate can delay corrective torque during balance control.
+
+| Profile | Tracking rate | Maximum change per 2 ms tick |
+| --- | ---: | ---: |
+| 8520 | 200 N·m/s | 0.4 N·m |
+| 6020 | 100 N·m/s | 0.2 N·m |
+
+The Real backend limits tracking torque after ankle mapping and actuator
+caps. Each step starts from the last accepted motor command, including
+across producer changes. The interval is the smaller of elapsed time and
+one nominal control period. The first step starts at the arming zero.
+Both ankle motors move by the same fraction of their requested changes,
+using the tighter constraint. Damping, stops and fault fallbacks take
+effect immediately. Rejected writes never advance the ramp.
+
+The command gate still validates incoming targets independently. Recorded
+`output_torque` is the runtime request before motor mapping and slew limiting.
+The limit applies to the motor command before current encoding. It does
+not bound supply power or guarantee physical torque. Fake and Sim keep
+their existing output behavior.
+
+### Current sensing on Real
+
+Set `current_sense_gain` per physical actuator to match the DRV8353 gain in
+V/V. Both supported settings assume a 2 mΩ shunt and a 3.3 V ADC reference.
+Omitting the field preserves the legacy 20 V/V conversion. The shipped
+lower-body and fixed-neck models use 20 V/V for both motor families.
+Hips and knees use the 8520 profile at 2.2 N·m/A. All other motors,
+including the fixed-neck waist, use the 6020 profile at 0.4902 N·m/A.
+
+The pinned RuntimeIo codec assumes 20 V/V. The adapter passes it
+`torque_constant * 20 / current_sense_gain` for encoding and multiplies
+decoded current by `20 / current_sense_gain` before recording or computing
+torque. Keep the model's `torque_constant` in N·m per physical ampere.
+The signed 16-bit current command spans approximately ±41.25 A at 20 V/V
+and ±20.625 A at 40 V/V. The codec saturates outside that range.
+
+Changing 20 to 40 doubles the command counts for the same torque up to
+saturation. Verify the installed gain, shunt and physical torque calibration
+before enabling motion, especially if a previous calibration used SDK-reported
+current. Historical recordings retain their original scaling.
 
 ## Device ownership
 

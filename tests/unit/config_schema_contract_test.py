@@ -214,8 +214,17 @@ def main() -> int:
         "motor_id",
         "direction",
         "reduction_ratio",
-        "torque_constant",
     }
+    assert actuator["anyOf"] == [
+        {"required": ["torque_constant"]},
+        {"required": ["motor_profile"]},
+    ]
+    profiles = model["properties"]["motor_profiles"]["additionalProperties"]
+    assert profiles["required"] == ["torque_constant"]
+    for record in (profiles, actuator):
+        assert record["properties"]["torque_slew_rate_nm_s"]["$ref"] == (
+            "#/$defs/positiveNumber"
+        )
     for key in ("position_min", "position_max", "velocity_limit", "torque_limit"):
         assert key in actuator["properties"], key
     limit_fields = {"position_min", "position_max", "velocity_limit", "torque_limit"}
@@ -223,6 +232,19 @@ def main() -> int:
     for key, required in actuator["dependentRequired"].items():
         assert set(required) == limit_fields - {key}, key
     assert "encoder_offset" not in actuator["properties"]
+    gain = actuator["properties"]["current_sense_gain"]
+    assert gain["enum"] == [20, 40] and gain["default"] == 20
+    for profile in ("irmv_lower", "irmv_fixed_neck"):
+        path = schema_dir.parent / profile / "model.json"
+        if path.is_file():
+            robot = load(path)
+            for name, motor in robot["actuators"].items():
+                large = "_hip_" in name or "_knee_" in name
+                key = motor["motor_profile"]
+                assert key == ("8520" if large else "6020")
+                effective = {**robot["motor_profiles"][key], **motor}
+                assert effective["current_sense_gain"] == 20
+                assert effective["torque_constant"] == (2.2 if large else 0.4902)
     assert actuator["properties"]["motor_model"]["minLength"] == 1
     assert model["properties"]["imu"]["required"] == ["baudrate"]
     assert model["properties"]["imu"]["properties"].keys() == {"baudrate"}

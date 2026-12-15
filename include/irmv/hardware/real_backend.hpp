@@ -118,6 +118,10 @@ class RealBackend final : public Backend {
   // exception and closes the port.
   std::string CleanupAfterEnableAttempts(std::size_t attempted);
 
+  void LimitTrackingTorque(protocol::TimeUs now_us, TorqueOutput &mapped) const;
+
+  TorqueOutput last_accepted_{};
+  protocol::TimeUs last_accepted_us_{0};
   configuration::RuntimeConfig config_;
   std::unique_ptr<DriverPort> port_;
   DeviceLease lease_;

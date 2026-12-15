@@ -30,6 +30,22 @@ std::string Nonempty(const Json &object, const char *key,
   return text;
 }
 
+void ValidateMotorParameters(const Json &record, const std::string &path) {
+  if (FiniteMember(record, "torque_constant", path) <= 0.0) {
+    Fail(path + ".torque_constant", "must be positive");
+  }
+  if (record.contains("current_sense_gain")) {
+    const double gain = FiniteMember(record, "current_sense_gain", path);
+    if (gain != 20.0 && gain != 40.0) {
+      Fail(path + ".current_sense_gain", "must be 20 or 40 V/V");
+    }
+  }
+  if (record.contains("torque_slew_rate_nm_s") &&
+      FiniteMember(record, "torque_slew_rate_nm_s", path) <= 0.0) {
+    Fail(path + ".torque_slew_rate_nm_s", "must be positive");
+  }
+}
+
 void CheckVersion(const Json &document, const char *path) {
   IntegerInRange(Member(document, "schema_version", path),
                  std::string(path) + ".schema_version", 1, 1);
@@ -444,7 +460,7 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
   CheckKeys(model, kModel,
             {"schema_version", "model_id", "revision", "units", "joints",
              "parallel_bindings", "buses", "actuators", "imu", "urdf_path",
-             "imu_link"});
+             "imu_link", "motor_profiles"});
   CheckVersion(model, kModel);
   // The version is layer metadata, not robot data; it must stay out of the
   // effective configuration identity.
@@ -477,6 +493,7 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
     // Fake has no engine-side model facts.
     CheckRealOnly(model, kModel, "buses");
     CheckRealOnly(model, kModel, "actuators");
+    CheckRealOnly(model, kModel, "motor_profiles");
     CheckRealOnly(model, kModel, "imu");
     CheckRealOnly(model, kModel, "parallel_bindings");
   } else {
@@ -616,14 +633,39 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
     if (model_actuators.empty()) {
       Fail("robot_model.actuators", "must not be empty");
     }
+    Json profiles = Json::object();
+    if (model.contains("motor_profiles")) {
+      profiles = ObjectMember(model, "motor_profiles", kModel);
+      for (const auto &[name, profile] : profiles.items()) {
+        const auto path = "robot_model.motor_profiles." + name;
+        if (name.empty() || name.find('\0') != std::string::npos) {
+          Fail(path, "invalid profile name");
+        }
+        CheckKeys(profile, path, {"torque_constant", "current_sense_gain",
+                                  "torque_slew_rate_nm_s"});
+        ValidateMotorParameters(profile, path);
+      }
+      // Hash resolved physical values, independent of profile naming.
+      model.erase("motor_profiles");
+    }
     std::unordered_set<std::string> addresses;
     for (auto it = model_actuators.begin(); it != model_actuators.end(); ++it) {
       const auto path = "robot_model.actuators." + it.key();
-      const Json &record = it.value();
+      Json record = it.value();
       CheckKeys(record, path,
                 {"bus", "motor_id", "direction", "reduction_ratio",
-                 "torque_constant", "motor_model", "position_min",
+                 "torque_constant", "current_sense_gain", "motor_model",
+                 "motor_profile", "torque_slew_rate_nm_s", "position_min",
                  "position_max", "velocity_limit", "torque_limit"});
+      if (record.contains("motor_profile")) {
+        const auto name = Nonempty(record, "motor_profile", path);
+        if (!profiles.contains(name)) {
+          Fail(path + ".motor_profile", "unknown motor profile");
+        }
+        for (const auto &[key, value] : profiles.at(name).items()) {
+          if (!record.contains(key)) record[key] = value;
+        }
+      }
       const auto bus = Nonempty(record, "bus", path);
       if (!model_bus_names.count(bus)) {
         Fail(path + ".bus", "does not name a configured bus");
@@ -639,11 +681,9 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
       if (reduction_ratio <= 0.0) {
         Fail(path + ".reduction_ratio", "must be positive");
       }
-      const double torque_constant =
-          FiniteMember(record, "torque_constant", path);
-      if (torque_constant <= 0.0) {
-        Fail(path + ".torque_constant", "must be positive");
-      }
+      ValidateMotorParameters(record, path);
+      const double torque_constant = record.at("torque_constant");
+      const double gain = record.value("current_sense_gain", 20.0);
       const bool any_limit =
           record.contains("position_min") || record.contains("position_max") ||
           record.contains("velocity_limit") || record.contains("torque_limit");
@@ -651,7 +691,12 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
                          {"motor_id", motor_id},
                          {"direction", direction > 0.0 ? 1 : -1},
                          {"reduction_ratio", reduction_ratio},
-                         {"torque_constant", torque_constant}};
+                         {"torque_constant", torque_constant},
+                         {"current_sense_gain", gain}};
+      if (record.contains("torque_slew_rate_nm_s")) {
+        normalized["torque_slew_rate_nm_s"] =
+            record.at("torque_slew_rate_nm_s").get<double>();
+      }
       if (record.contains("motor_model")) {
         normalized["motor_model"] = Nonempty(record, "motor_model", path);
       }
@@ -994,6 +1039,10 @@ RobotLayers ReadRobotLayers(const Json &raw_run,
       joint["direction"] = record.at("direction");
       joint["reduction_ratio"] = record.at("reduction_ratio");
       joint["torque_constant"] = record.at("torque_constant");
+      joint["current_sense_gain"] = record.at("current_sense_gain");
+      if (record.contains("torque_slew_rate_nm_s")) {
+        joint["torque_slew_rate_nm_s"] = record.at("torque_slew_rate_nm_s");
+      }
       if (record.contains("motor_model")) {
         joint["motor_model"] = record.at("motor_model");
       }

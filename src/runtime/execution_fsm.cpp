@@ -222,6 +222,7 @@ TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
 
   // 9. Output for the resulting state.
   out.output = ComputeStateOutput(scope);
+  out.output.tracking = output_action_ == protocol::OutputAction::Tracking;
   if (bench_latched_ || backend.ReceiveOnly()) {
     // Both states prohibit every torque submission. Only Bench has physical
     // disable evidence. Receive-only can commit session and reset requests,

@@ -57,6 +57,10 @@ struct HardwareJointConfig {
   double reduction_ratio{1.0};
   double encoder_offset{0.0};
   double torque_constant{0.0};
+  // DRV8353 current sense amplifier gain in V/V (2 milliohm shunt).
+  double current_sense_gain{20.0};
+  // Motor-side tracking limit. Zero internally means absent in legacy models.
+  double torque_slew_rate_nm_s{0.0};
 };
 
 struct ImuConfig {

@@ -11,6 +11,8 @@ namespace irmv::hardware {
 struct TorqueOutput {
   std::uint32_t count{0};
   std::array<double, protocol::kMaxJoints> torque{};
+  // Only tracking may ramp. Stop, damping and fallback writes are immediate.
+  bool tracking{false};
 };
 
 struct WriteResult {

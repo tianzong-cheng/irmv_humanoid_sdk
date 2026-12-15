@@ -509,6 +509,10 @@ target_include_directories(
     "${PROJECT_SOURCE_DIR}/tests"
 )
 target_link_libraries(real_backend_test PRIVATE irmv_hardware)
+if(IRMV_HAS_REAL_BACKEND)
+  target_compile_definitions(real_backend_test PRIVATE IRMV_HAS_REAL_BACKEND=1)
+  target_link_libraries(real_backend_test PRIVATE IRMVControl::runtime_io)
+endif()
 
 add_test(NAME real_backend_test COMMAND real_backend_test)
 set_tests_properties(real_backend_test PROPERTIES LABELS core)

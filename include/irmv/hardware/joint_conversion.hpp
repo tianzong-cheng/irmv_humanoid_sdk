@@ -6,6 +6,21 @@
 
 namespace irmv::hardware {
 
+// The pinned RuntimeIo encodes torque / Kt and decodes current at 20 V/V.
+// Both conversions use the same 2 mOhm shunt. Adapt its units at the port
+// boundary while keeping the physical Kt for joint torque estimation.
+struct DriverCurrentScale {
+  double gain;
+
+  double PhysicalAmps(double driver_amps) const {
+    return driver_amps * (20.0 / gain);
+  }
+
+  double DriverTorqueConstant(double physical_kt) const {
+    return physical_kt * (20.0 / gain);
+  }
+};
+
 // One joint's single, explicit conversion between rotor-side driver quantities
 // and joint-output protocol quantities. The adapter is the only caller; the
 // helper exists so the signs and ratios are testable without a device.

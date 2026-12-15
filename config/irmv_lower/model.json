@@ -124,41 +124,53 @@
       "resistance_enabled": false
     }
   ],
+  "motor_profiles": {
+    "8520": {
+      "torque_constant": 2.2,
+      "current_sense_gain": 20,
+      "torque_slew_rate_nm_s": 200.0
+    },
+    "6020": {
+      "torque_constant": 0.4902,
+      "current_sense_gain": 20,
+      "torque_slew_rate_nm_s": 100.0
+    }
+  },
   "actuators": {
     "left_hip_pitch_motor": {
       "bus": "can0",
       "motor_id": 1,
       "direction": 1,
       "reduction_ratio": 1.0,
-      "torque_constant": 2.2
+      "motor_profile": "8520"
     },
     "left_hip_roll_motor": {
       "bus": "can0",
       "motor_id": 2,
       "direction": 1,
       "reduction_ratio": 1.0,
-      "torque_constant": 2.2
+      "motor_profile": "8520"
     },
     "left_hip_yaw_motor": {
       "bus": "can0",
       "motor_id": 3,
       "direction": -1,
       "reduction_ratio": 1.0,
-      "torque_constant": 2.2
+      "motor_profile": "8520"
     },
     "left_knee_motor": {
       "bus": "can0",
       "motor_id": 4,
       "direction": 1,
       "reduction_ratio": 1.0,
-      "torque_constant": 2.2
+      "motor_profile": "8520"
     },
     "left_ankle_upper_motor": {
       "bus": "can0",
       "motor_id": 5,
       "direction": -1,
       "reduction_ratio": 1.0,
-      "torque_constant": 0.45,
+      "motor_profile": "6020",
       "position_min": -2.5,
       "position_max": 2.5,
       "velocity_limit": 20.943951023932,
@@ -169,7 +181,7 @@
       "motor_id": 6,
       "direction": -1,
       "reduction_ratio": 1.0,
-      "torque_constant": 0.45,
+      "motor_profile": "6020",
       "position_min": -2.5,
       "position_max": 2.5,
       "velocity_limit": 20.943951023932,
@@ -180,35 +192,35 @@
       "motor_id": 7,
       "direction": -1,
       "reduction_ratio": 1.0,
-      "torque_constant": 2.2
+      "motor_profile": "8520"
     },
     "right_hip_roll_motor": {
       "bus": "can1",
       "motor_id": 8,
       "direction": 1,
       "reduction_ratio": 1.0,
-      "torque_constant": 2.2
+      "motor_profile": "8520"
     },
     "right_hip_yaw_motor": {
       "bus": "can1",
       "motor_id": 9,
       "direction": -1,
       "reduction_ratio": 1.0,
-      "torque_constant": 2.2
+      "motor_profile": "8520"
     },
     "right_knee_motor": {
       "bus": "can1",
       "motor_id": 10,
       "direction": -1,
       "reduction_ratio": 1.0,
-      "torque_constant": 2.2
+      "motor_profile": "8520"
     },
     "right_ankle_upper_motor": {
       "bus": "can1",
       "motor_id": 11,
       "direction": -1,
       "reduction_ratio": 1.0,
-      "torque_constant": 0.45,
+      "motor_profile": "6020",
       "position_min": -2.5,
       "position_max": 2.5,
       "velocity_limit": 20.943951023932,
@@ -219,7 +231,7 @@
       "motor_id": 12,
       "direction": -1,
       "reduction_ratio": 1.0,
-      "torque_constant": 0.45,
+      "motor_profile": "6020",
       "position_min": -2.5,
       "position_max": 2.5,
       "velocity_limit": 20.943951023932,

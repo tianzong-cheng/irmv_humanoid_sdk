@@ -355,6 +355,10 @@ Json CanonicalConfig(const RuntimeConfig &config) {
       joint["reduction_ratio"] = mapping.reduction_ratio;
       joint["encoder_offset"] = mapping.encoder_offset;
       joint["torque_constant"] = mapping.torque_constant;
+      joint["current_sense_gain"] = mapping.current_sense_gain;
+      if (mapping.torque_slew_rate_nm_s > 0.0) {
+        joint["torque_slew_rate_nm_s"] = mapping.torque_slew_rate_nm_s;
+      }
     }
     joints.push_back(std::move(joint));
   }
@@ -668,6 +672,12 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
       }
       mapping.encoder_offset =
           FiniteMember(joint, "encoder_offset", instance_path);
+      if (joint.contains("torque_slew_rate_nm_s")) {
+        mapping.torque_slew_rate_nm_s =
+            FiniteMember(joint, "torque_slew_rate_nm_s", model_path);
+      }
+      mapping.current_sense_gain =
+          FiniteMember(joint, "current_sense_gain", model_path);
       mapping.torque_constant =
           FiniteMember(joint, "torque_constant", model_path);
       if (mapping.torque_constant <= 0.0) {

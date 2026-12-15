@@ -61,7 +61,8 @@ class IrmvDriverPort final : public DriverPort {
       upstream::JointOptions &target = options.joints[index];
       target.bus_index = bus->second;
       target.motor_id = joint.motor_id;
-      target.torque_constant = joint.torque_constant;
+      target.torque_constant = DriverCurrentScale{joint.current_sense_gain}
+                                   .DriverTorqueConstant(joint.torque_constant);
     }
     options.joint_count = hardware.joints.size();
 
@@ -100,14 +101,16 @@ class IrmvDriverPort final : public DriverPort {
       raw_rotor.available = sample.rx_stamp_us != 0;
       raw_rotor.position_rad = sample.position_rad;
       raw_rotor.velocity_rad_s = sample.speed_rad_s;
-      raw_rotor.current_a = sample.current_a;
+      raw_rotor.current_a =
+          DriverCurrentScale{mapping.current_sense_gain}.PhysicalAmps(
+              sample.current_a);
       raw_rotor.rx_stamp_us = sample.rx_stamp_us;
       const JointConversion conversion{
           mapping.direction, mapping.reduction_ratio, mapping.encoder_offset,
           mapping.torque_constant};
       const RotorJointSample rotor{sample.valid,        sample.connected,
                                    sample.position_rad, sample.speed_rad_s,
-                                   sample.current_a,    sample.rx_stamp_us,
+                                   raw_rotor.current_a, sample.rx_stamp_us,
                                    sample.freq_hz,      sample.error_code};
       snapshot.joints[index] = ToProtocolFeedback(conversion, rotor);
       // Any decoded frame with this receive stamp can revoke standby, even

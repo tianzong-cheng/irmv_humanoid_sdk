@@ -202,6 +202,7 @@ int CheckNormalPath() {
   CHECK(tracking.applied());
   CHECK(tracking.execution_state == kTracking);
   CHECK(tracking.output_action == kActionTracking);
+  CHECK(f.last_tick().output.tracking);
   CHECK(tracking.epoch == 2);
   CHECK(tracking.producer_id == irmv::test::FixtureProducerId());
   CHECK(f.state().execution_state == kTracking);
@@ -222,6 +223,7 @@ int CheckNormalPath() {
   const FixtureResult stopped = f.StopRequest(Operation::Damping);
   CHECK(stopped.applied());
   CHECK(stopped.execution_state == kDamping);
+  CHECK(!f.last_tick().output.tracking);
   CHECK(stopped.epoch == 3);
   CHECK(stopped.output_action == kActionDamping);
   CHECK(f.state().execution_state == kDamping);

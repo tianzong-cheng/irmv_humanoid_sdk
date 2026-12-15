@@ -241,6 +241,70 @@ int main() {
     CHECK(LoadConfig(file.path()).config_id != real.config_id);
   }
 
+  // Omitted gains preserve legacy units. Gain follows the physical motor.
+  CHECK(real.hardware->joints[0].current_sense_gain == 20.0);
+  {
+    Json model = HardwareModel();
+    auto &gain = model["actuators"]["test_left"]["current_sense_gain"];
+    gain = 20;
+    const TemporaryLayers legacy(Deployment(), RealInstance(), model);
+    CHECK(LoadConfig(legacy.path()).config_id == real.config_id);
+    gain = 40;
+    const TemporaryLayers mixed(Deployment(), RealInstance(), model);
+    const auto config = LoadConfig(mixed.path());
+    CHECK(config.config_id != real.config_id);
+    CHECK(config.hardware->joints[0].current_sense_gain == 40.0);
+    CHECK(config.hardware->joints[1].current_sense_gain == 20.0);
+    for (const auto bad : {0.0, 20.5, 80.0}) {
+      gain = bad;
+      CHECK(ThrowsAt(Deployment(), RealInstance(), model,
+                     "robot_model.actuators.test_left.current_sense_gain"));
+    }
+  }
+
+  // Profiles resolve before hashing. Overrides stay local to one motor.
+  {
+    Json model = HardwareModel();
+    auto &profile = model["motor_profiles"]["test"];
+    profile = {{"torque_constant", 0.1}, {"current_sense_gain", 40},
+               {"torque_slew_rate_nm_s", 100}};
+    auto &left = model["actuators"]["test_left"];
+    left.erase("torque_constant");
+    left["motor_profile"] = "test";
+    auto &right = model["actuators"]["test_right"];
+    right["motor_profile"] = "test";
+    right["torque_slew_rate_nm_s"] = 200;
+    const TemporaryLayers file(Deployment(), RealInstance(), model);
+    const auto config = LoadConfig(file.path());
+    const auto &motors = config.hardware->joints;
+    CHECK(motors[0].torque_constant == 0.1);
+    CHECK(motors[1].torque_constant == 0.13);
+    CHECK(motors[0].current_sense_gain == 40);
+    CHECK(motors[0].torque_slew_rate_nm_s == 100);
+    CHECK(motors[1].torque_slew_rate_nm_s == 200);
+    Json flat = HardwareModel();
+    for (auto &[name, motor] : flat["actuators"].items()) {
+      motor["current_sense_gain"] = 40;
+      motor["torque_slew_rate_nm_s"] = name == "test_left" ? 100 : 200;
+    }
+    const TemporaryLayers inline_file(Deployment(), RealInstance(), flat);
+    CHECK(LoadConfig(inline_file.path()).config_id == config.config_id);
+    profile["torque_slew_rate_nm_s"] = 150;
+    const TemporaryLayers changed(Deployment(), RealInstance(), model);
+    CHECK(LoadConfig(changed.path()).config_id != config.config_id);
+    profile["torque_slew_rate_nm_s"] = 0;
+    CHECK(ThrowsAt(Deployment(), RealInstance(), model,
+                   "robot_model.motor_profiles.test.torque_slew_rate_nm_s"));
+    profile["torque_slew_rate_nm_s"] = 100;
+    left["motor_profile"] = "unknown";
+    CHECK(ThrowsAt(Deployment(), RealInstance(), model,
+                   "robot_model.actuators.test_left.motor_profile"));
+    left["motor_profile"] = "test";
+    left["torque_slew_rate_nm_s"] = -1;
+    CHECK(ThrowsAt(Deployment(), RealInstance(), model,
+                   "robot_model.actuators.test_left.torque_slew_rate_nm_s"));
+  }
+
   // Conditionally required fields and cross-field facts.
   {
     Json model = HardwareModel();
