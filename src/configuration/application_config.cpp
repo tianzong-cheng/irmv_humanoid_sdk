@@ -141,14 +141,6 @@ void ReadInitialization(const Json &object, const std::string &path,
   ReadJointMap(Member(object, "target_position", path),
                path + ".target_position", runtime.joint_names,
                JointValueRule::Finite, initialization.target_q);
-  for (std::size_t index = 0; index < runtime.joint_count(); ++index) {
-    const double target = initialization.target_q[index];
-    if (target < runtime.position_min[index] ||
-        target > runtime.position_max[index]) {
-      Fail(path + ".target_position." + runtime.joint_names[index],
-           "is outside the joint position limits");
-    }
-  }
   ReadGainMap(Member(object, "gains", path), path + ".gains",
               runtime.joint_names, initialization.gains);
   ReadTrajectory(ObjectMember(object, "trajectory", path), path + ".trajectory",

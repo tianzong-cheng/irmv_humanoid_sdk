@@ -36,15 +36,15 @@ enum class InitializationStatus { Running, Ready, Failed };
 //
 // so the velocity command is the analytic derivative of the position profile,
 // both ends have zero velocity (the first frame carries the measured position
-// and `dq == 0`), the position is monotonic towards the target and inside the
-// physical limits, and the peak rate is `|target_q - start_q| * pi / (2 * D)`.
+// and `dq == 0`), the position is monotonic towards the target, and the peak
+// rate is `|target_q - start_q| * pi / (2 * D)`.
 // At and past the duration the frame is exactly `q = target_q`, `dq = 0`,
 // with the configured gains. Optional elbow gravity feed-forward follows the
 // same blend from zero to full compensation, using measured joint angles.
 //
 // Start admits a plan only when the runtime can accept it, and then emits the
-// first frame of that plan itself: every measured origin and every target
-// inside `runtime.position_min`/`runtime.position_max`, every planned peak rate
+// first frame of that plan itself: every measured origin inside
+// `runtime.position_min`/`runtime.position_max`, every planned peak rate
 // inside `runtime.target_velocity_limits`, and the first frame (the measured
 // position, zero velocity, zero feed-forward and the configured gains) inside
 // `runtime.continuity.position_delta`, `velocity_delta` and `torque_delta`
@@ -54,7 +54,8 @@ enum class InitializationStatus { Running, Ready, Failed };
 // to raise `trajectory.duration_us` (and `deadline_us` with it) for a move that
 // starts far from its target. Because the emitted first frame is exactly the
 // one the guard validated, no caller can send a first frame the guard did not
-// approve.
+// approve. The configured target may lie outside the position range; measured
+// feedback positions remain protected by the runtime safety check.
 //
 // The move is finished only after the ramp, when every joint has been inside
 // its position and velocity tolerances for the whole
@@ -92,8 +93,8 @@ class Initialization {
   // producer, while a move is already active (a repeated Start is the FSM's to
   // intercept, and refusing here keeps a restart from silently moving the
   // trajectory origin without resetting the timing), and when the plan itself
-  // is not one the runtime would accept (see the class comment: origin or
-  // target outside the position limits, peak rate above the target velocity
+  // is not one the runtime would accept (see the class comment: measured
+  // origin outside the position limits, peak rate above the target velocity
   // limit, or a first frame breaking a continuity bound). A refusal changes
   // nothing and latches nothing - including filling nothing into
   // `first_command` - so the operator can raise

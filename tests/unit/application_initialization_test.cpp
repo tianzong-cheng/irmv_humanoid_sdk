@@ -860,9 +860,8 @@ int AdmissionRefusals() {
     CHECK(initialization.active());
   }
 
-  // A target outside the physical limits is refused too, even when the measured
-  // origin is a perfectly good position: a hand-built configuration cannot get
-  // an un-executable plan past the guard.
+  // A target outside the physical limits is admitted too, while the measured
+  // feedback origin remains the protected position.
   {
     ApplicationConfig config_out = FakeConfig();
     SetDuration(config_out, 2'000'000);
@@ -873,16 +872,9 @@ int AdmissionRefusals() {
     Initialization initialization(config_out);
     const RobotState fresh = FreshState(config_out, JointPair{0.0, 0.0}, still,
                                         start_us - 1'000, 90);
-    CHECK(StartRefused(initialization, fresh, kEpoch, start_us, Producer()) ==
-          0);
-    CHECK(!initialization.active());
-    CHECK(!initialization.failed());
-    // The same move to a target inside the limits is admitted.
-    config_out.initialization.target_q[0] = 1.5;
-    const RobotState ok = FreshState(config_out, JointPair{0.0, 0.0}, still,
-                                     start_us - 1'000, 91);
-    CHECK(StartOk(initialization, ok, kEpoch, start_us, Producer()) == 0);
+    CHECK(StartOk(initialization, fresh, kEpoch, start_us, Producer()) == 0);
     CHECK(initialization.active());
+    CHECK(!initialization.failed());
   }
 
   // The guard's boundaries are inclusive: a plan whose peak rate equals the

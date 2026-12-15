@@ -191,7 +191,7 @@ Reject reasons (frozen set, `REJECT_NONE` for an applied request):
 | `REQUEST_CONFLICT` | the same `request_id` of the same supervisor with a different payload |
 | `EPOCH_MISMATCH` | `expected_epoch` does not equal the watermark, or `proposed_epoch` does not exceed it |
 | `INVALID_TRANSITION` | the operation is not allowed in the current state |
-| `INVALID_COMMAND` | the target payload is invalid for the configured layout or command bounds (unknown or repeated joints, non-finite values, count mismatch, position/velocity/gain/feed-forward bound, or a configured in-session slew bound; the position bound is skipped only when `runtime.safety.enforce_target_position_limits` is false) |
+| `INVALID_COMMAND` | the target payload is invalid for the configured layout or command bounds (unknown or repeated joints, non-finite values, count mismatch, velocity/gain/feed-forward bound, or a configured in-session slew bound) |
 | `STALE_SOURCE` | the source state the target was computed from is older than the source-state deadline |
 | `DISCONTINUITY` | the first frame, or a jump beyond the configured continuity limits |
 | `RECOVERY_NOT_READY` | the request needs the recovery/healthy window that has not elapsed yet |
@@ -305,17 +305,15 @@ No request re-enables control in `BENCH`; the runtime must restart. Real
 standby heartbeats are firmware-mode evidence, not electrical isolation.
 
 Across backends, runtime position and speed protection use measured joint
-feedback (`JointPositionExceeded` and `JointVelocityExceeded`). Every accepted
-tracking frame is also bounded per joint: its position target must lie inside the
-configured position range unless `runtime.safety.enforce_target_position_limits`
-is set to `false` (the default is `true`; disabling it leaves every other bound
-and the measured-feedback position protection in force), its target velocity may
-not exceed
-`target_velocity_limits`, its `kp`/`kd` may not be negative or exceed
-`runtime.safety.command_limits`, and its feed-forward torque may not exceed the
-configured `tau_ff` bound and `torque_limits`. A frame outside any bound is
-rejected as `InvalidCommand`; it is never clamped or partially applied. The
-torque the runtime computes for an accepted frame is still limited to
+feedback (`JointPositionExceeded` and `JointVelocityExceeded`). Position targets
+are not bounded by the configured position range, so a tracking or external
+target may command outside it while actual feedback positions remain protected.
+Every accepted tracking frame is still bounded per joint: its target velocity
+may not exceed `target_velocity_limits`, its `kp`/`kd` may not be negative or
+exceed `runtime.safety.command_limits`, and its feed-forward torque may not
+exceed the configured `tau_ff` bound and `torque_limits`. A frame outside any
+bound is rejected as `InvalidCommand`; it is never clamped or partially applied.
+The torque the runtime computes for an accepted frame is still limited to
 `torque_limits` before it is sent.
 
 The continuity bounds (`runtime.continuity.{position,velocity,torque}_delta`)

@@ -3568,11 +3568,11 @@ int CheckExternalEntryRejectionsKeepTheOldContext() {
   CHECK(discontinuous.rejected());
   CHECK(discontinuous.reason == RejectReason::Discontinuity);
 
-  // A frame outside the configured command limits is invalid, not a
-  // discontinuity.
+  // A frame outside the configured non-position command limits is invalid,
+  // not a discontinuity.
   const Id unbounded_producer = irmv::test::MakeId(0x67);
   ExternalTarget unbounded = f.MakeExternalTarget(unbounded_producer, 1);
-  unbounded.joints.q[0] = 1'000.0;
+  unbounded.joints.kp[0] = f.config.max_kp[0] + 1.0;
   CHECK(f.OfferExternalTarget(unbounded) == ExternalOfferResult::Accepted);
   const FixtureResult invalid = f.StartExternal(unbounded_producer);
   CHECK(invalid.rejected());
@@ -3870,13 +3870,21 @@ int CheckExternalContinuationStaleSourceBeforeShape() {
   target = limited.MakeExternalTarget(FixtureSecondProducerId(), 2);
   target.joints.q[0] = limited.config.position_max[0] + 0.25;
   CHECK(limited.OfferExternalTarget(target) == ExternalOfferResult::Replaced);
+  const auto accepted = limited.Step();
+  CHECK(accepted.new_faults == nullptr || accepted.new_faults->count == 0);
+  CHECK(limited.state().execution_state == kTracking);
+  CHECK(limited.fsm().current_target().joints.q[0] == target.joints.q[0]);
+
+  target = limited.MakeExternalTarget(FixtureSecondProducerId(), 3);
+  target.joints.dq[0] = limited.config.target_velocity_limits[0] + 0.25;
+  CHECK(limited.OfferExternalTarget(target) == ExternalOfferResult::Replaced);
   const auto invalid = limited.Step();
   const auto *limit = FindNewFault(invalid, FaultCondition::CommandInvalid, 0);
   CHECK(limit != nullptr);
-  CHECK(limit->observed_value == target.joints.q[0]);
-  CHECK(limit->limit == limited.config.position_max[0]);
-  CHECK(limit->message.View().find("seq=2") != std::string_view::npos);
-  CHECK(limit->message.View().find("field=q") != std::string_view::npos);
+  CHECK(limit->observed_value == target.joints.dq[0]);
+  CHECK(limit->limit == limited.config.target_velocity_limits[0]);
+  CHECK(limit->message.View().find("seq=3") != std::string_view::npos);
+  CHECK(limit->message.View().find("field=dq") != std::string_view::npos);
   return 0;
 }
 
@@ -3968,12 +3976,22 @@ int CheckContinuitySwitchSkipsOnlyTheEntryGuard() {
   CHECK(f.state().producer_id == FixtureSecondProducerId());
   CHECK(f.state().execution_state == kTracking);
 
+  RuntimeFixture wide(config);
+  CHECK(ReachLocalTracking(wide) == 0);
+  wide.SetCommandEnabled(false);
+  ExternalTarget outside =
+      wide.MakeExternalTarget(FixtureSecondProducerId(), 1);
+  outside.joints.q[0] = wide.config.position_max[0] + 0.25;
+  CHECK(wide.OfferExternalTarget(outside) == ExternalOfferResult::Accepted);
+  CHECK(wide.StartExternal().applied());
+  CHECK(wide.state().execution_state == kTracking);
+
   RuntimeFixture bounded(config);
   CHECK(ReachLocalTracking(bounded) == 0);
   bounded.SetCommandEnabled(false);
   ExternalTarget invalid =
       bounded.MakeExternalTarget(FixtureSecondProducerId(), 1);
-  invalid.joints.q[0] = 1'000.0;
+  invalid.joints.kp[0] = bounded.config.max_kp[0] + 1.0;
   CHECK(bounded.OfferExternalTarget(invalid) == ExternalOfferResult::Accepted);
   CHECK(bounded.StartExternal().rejected());
   CHECK(bounded.last_result().reason == RejectReason::InvalidCommand);

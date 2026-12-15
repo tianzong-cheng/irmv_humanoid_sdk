@@ -83,14 +83,13 @@ bool Initialization::PlanRunnable(
   for (std::size_t index = 0; index < config_.joint_count(); ++index) {
     const double measured = origin[index];
     const double target = config_.initialization.target_q[index];
-    // The measured origin is the first target of the move and the ramp ends on
-    // the configured target, so both must be positions the runtime accepts.
+    // The measured origin is actual feedback and must stay inside its configured
+    // position range; the target itself may exceed it.
     if (!std::isfinite(measured) || measured < runtime.position_min[index] ||
         measured > runtime.position_max[index]) {
       return false;
     }
-    if (!std::isfinite(target) || target < runtime.position_min[index] ||
-        target > runtime.position_max[index]) {
+    if (!std::isfinite(target)) {
       return false;
     }
     // Every frame of the ramp must stay inside the runtime's target velocity

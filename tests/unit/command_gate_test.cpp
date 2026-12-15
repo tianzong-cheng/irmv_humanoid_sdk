@@ -129,11 +129,10 @@ void StampSource(CommandGate &gate, JointCommand &command, TimeUs now_us,
   command.source_state_seq = *source_seq;
 }
 
-// A deployment may disable only the command position-target bound. Velocity,
-// gain and feed-forward bounds and measured-feedback protection stay in force.
-int CheckTargetPositionSwitch() {
+// Position targets are not bounded by the configured position range. Velocity,
+// gain and feed-forward bounds remain enforced.
+int CheckTargetPositionNotBounded() {
   const RuntimeConfig config = LoadConfig("config/fake/run.json");
-  CHECK(config.enforce_target_position_limits);
   const auto outside = [](const RuntimeConfig &limits) {
     JointCommand command = CommandFor(limits);
     command.command_seq = 1;
@@ -145,24 +144,16 @@ int CheckTargetPositionSwitch() {
     CommandGate gate(config);
     gate.RecordState(10, 0);
     gate.Authorize(RuntimeId(), SessionId(), ProducerId(), 1);
-    const GateResult result = gate.Accept({outside(config), 1000}, 1000);
-    CHECK(!result.accepted());
-    CHECK(result.reason == RejectReason::InvalidCommand);
-  }
-  RuntimeConfig relaxed = config;
-  relaxed.enforce_target_position_limits = false;
-  {
-    CommandGate gate(relaxed);
-    gate.RecordState(10, 0);
-    gate.Authorize(RuntimeId(), SessionId(), ProducerId(), 1);
-    CHECK(gate.Accept({outside(relaxed), 1000}, 1000).accepted());
+    CHECK(gate.Accept({outside(config), 1000}, 1000).accepted());
+    CHECK(gate.current_target().joints.q[0] ==
+          config.position_max[0] + 0.5);
   }
   {
-    CommandGate gate(relaxed);
+    CommandGate gate(config);
     gate.RecordState(10, 0);
     gate.Authorize(RuntimeId(), SessionId(), ProducerId(), 1);
-    JointCommand fast = outside(relaxed);
-    fast.joints.dq[0] = relaxed.target_velocity_limits[0] + 0.5;
+    JointCommand fast = outside(config);
+    fast.joints.dq[0] = config.target_velocity_limits[0] + 0.5;
     const GateResult result = gate.Accept({fast, 1000}, 1000);
     CHECK(!result.accepted());
     CHECK(result.reason == RejectReason::InvalidCommand);
@@ -180,7 +171,7 @@ int main() {
   CHECK(config.state_window_capacity == 1024);
   CHECK(config.position_max[0] == 2.0);
   CHECK(config.target_velocity_limits[0] == 10.0);
-  CHECK(CheckTargetPositionSwitch() == 0);
+  CHECK(CheckTargetPositionNotBounded() == 0);
 
   const Id runtime = RuntimeId();
   const Id session = SessionId();
@@ -606,11 +597,11 @@ int main() {
     CHECK(gate.last_valid_command_rx_us() == 60'000);
   }
 
-  // The accepted command is bounded per joint: position targets stay inside
-  // the joint limits, target velocity inside target_velocity_limits, gains
-  // inside command_limits.kp/kd and the feed-forward term inside
-  // command_limits.tau_ff. Equality is accepted; a larger finite magnitude is
-  // an invalid owner command, never a clamped or truncated request.
+  // The accepted command is bounded per joint: target velocity inside
+  // target_velocity_limits, gains inside command_limits.kp/kd and the
+  // feed-forward term inside command_limits.tau_ff. Position targets are not
+  // bounded. Equality is accepted; a larger finite magnitude is an invalid
+  // owner command, never a clamped or truncated request.
   {
     CommandGate gate(config);
     gate.RecordState(10, 55'000);
@@ -635,16 +626,6 @@ int main() {
     };
 
     JointCommand outside = boundary;
-    outside.command_seq = 2;
-    outside.joints.q[0] = config.position_max[0] + 0.001;
-    CHECK(rejected(outside));
-
-    outside = boundary;
-    outside.command_seq = 2;
-    outside.joints.q[1] = config.position_min[1] - 0.001;
-    CHECK(rejected(outside));
-
-    outside = boundary;
     outside.command_seq = 2;
     outside.joints.dq[0] = config.target_velocity_limits[0] + 1.0;
     CHECK(rejected(outside));

@@ -211,8 +211,7 @@
      "right_ankle_pitch_joint": 25,
      "right_ankle_roll_joint": 25
     }
-   },
-   "enforce_target_position_limits": false
+   }
   },
   "boot": {
    "frequency_grace_us": 1000000,

@@ -21,11 +21,11 @@ python3 tools/sim_launch.py \
 ```
 
 The profile uses DDS domain 225 on `lo`, binds `t` to entering External, and
-disables the entry continuity guard and the target position bound. Initialization
-uses a 0.2 rad position tolerance and a 6 s deadline. These are bring-up
-relaxations for simulation only; measured position/velocity protection and the
-absolute command bounds remain configured. Do not reuse this profile on
-hardware.
+disables the entry continuity guard. Target positions are not bounded by the
+runtime; initialization uses a 0.2 rad position tolerance and a 6 s deadline.
+These are bring-up relaxations for simulation only; measured position/velocity
+protection and the absolute command bounds remain configured. Do not reuse this
+profile on hardware.
 
 The prepared low-face-count mesh variant used during debugging is a local
 optimization and is not part of this directory; regenerate assets with

@@ -38,7 +38,7 @@ void ApplyElbowGravity(const ElbowGravity &model,
                        protocol::JointVector &targets);
 
 struct InitializationConfig {
-  JointArray target_q{};  // rad, within each joint's position limits
+  JointArray target_q{};  // rad; measured feedback positions are range-checked
   InitializationGains gains;
   TrajectoryConfig trajectory;
   std::shared_ptr<const ElbowGravity> elbow_gravity;
