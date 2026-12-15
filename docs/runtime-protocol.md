@@ -365,7 +365,8 @@ Real starts in receive-only `BOOT` with `NoDriveOutput` and no writes.
 A missing first frame, later disconnect, stale motor sample, low frequency
 or excessive skew between paired actuators restarts the healthy window.
 The runtime keeps publishing telemetry with `healthy=false` during these
-gaps. Affected pairs cannot supply a logical pose. Driver errors, invalid
+gaps. Affected pairs cannot supply a logical pose. Driver errors are reported
+as warnings without invalidating measurements or latching a fault. Invalid
 connected measurements unrelated to a pair timing gap, non-finite data
 and measured limit violations remain faults. Future timestamps still prevent
 readiness and fault after the ordinary grace.
@@ -720,6 +721,7 @@ history of every distinct condition established by the safety checks:
 * a disconnected joint contributes `JointDisconnected`, not additional faults
   for the missing sample's validity, age, frequency, position, or velocity.
   Independent driver errors and faults on other joints are still reported;
+  a driver error is a warning observation and never latches a fault on its own;
 * the key is `{condition, joint_index}`; driver-error and write-failure keys
   additionally include `error_code`, so a different driver error is a new
   occurrence while the same one persists;

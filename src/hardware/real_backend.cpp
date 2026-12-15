@@ -191,9 +191,6 @@ bool AssessPair(const ParallelBindingConfig &config, const JointFeedback &a,
     }
     return false;
   }
-  if (a.error_code != 0 || b.error_code != 0) {
-    return false;
-  }
   const bool fresh_a =
       IsFreshForRead(a.rx_stamp_us, now_us, feedback_timeout_us);
   if (!fresh_a || !IsFreshForRead(b.rx_stamp_us, now_us, feedback_timeout_us)) {
@@ -275,14 +272,14 @@ void WriteLogicalFeedback(const AxisPair &logical, const AxisPair &dq_logical,
   out_a->dq = dq_logical[0];
   out_a->tau_est = tau_logical[0];
   out_a->freq_hz = frequency;
-  out_a->error_code = 0;
+  out_a->error_code = a.error_code;
   out_b->valid = true;
   out_b->connected = true;
   out_b->q = logical[1];
   out_b->dq = dq_logical[1];
   out_b->tau_est = tau_logical[1];
   out_b->freq_hz = frequency;
-  out_b->error_code = 0;
+  out_b->error_code = b.error_code;
 }
 
 // A requested logical torque becomes a motor torque by solving
@@ -840,10 +837,8 @@ protocol::FeedbackSnapshot RealBackend::Read(protocol::TimeUs now_us) {
           fault.detail.condition == FaultCondition::JointFeedbackStale ||
           fault.binding_cause == BindingFaultCause::Skew;
       const auto usable = [&](const JointFeedback &sample, std::size_t axis) {
-        return sample.error_code == 0 &&
-               (!sample.connected ||
-                (sample.valid &&
-                 JointWithinLimits(sample, axis, binding, fault)));
+        return !sample.connected ||
+               (sample.valid && JointWithinLimits(sample, axis, binding, fault));
       };
       group.awaiting_partner = timing_gap && usable(a, 0) && usable(b, 1);
       if (fault.detail.condition != protocol::FaultCondition::None &&

@@ -17,7 +17,7 @@ namespace {
 constexpr std::uint32_t kDetailCapacity =
     static_cast<std::uint32_t>(protocol::kMaxJoints);
 
-// Lower value means lower priority. FeedbackInvalid > DriverError > ImuInvalid
+// Lower value means lower priority. FeedbackInvalid > ImuInvalid
 // > JointPositionExceeded > JointVelocityExceeded.
 int ReasonPriority(protocol::FaultReason reason) {
   switch (reason) {
@@ -27,10 +27,8 @@ int ReasonPriority(protocol::FaultReason reason) {
       return 2;
     case protocol::FaultReason::ImuInvalid:
       return 3;
-    case protocol::FaultReason::DriverError:
-      return 4;
     case protocol::FaultReason::FeedbackInvalid:
-      return 5;
+      return 4;
     default:
       return 0;
   }
@@ -335,13 +333,11 @@ void CheckFeedback(const configuration::RuntimeConfig &config,
     }
     if (joint.error_code != 0) {
       report.driver_error = true;
-      fault = true;
-      RaiseReason(&reason, protocol::FaultReason::DriverError);
+      // Preserve the code for diagnostics without consuming a fault slot.
       const protocol::FaultDetail driver = MakeFaultDetail(
           protocol::FaultReason::DriverError,
           protocol::FaultCondition::JointDriverError, joint_index,
           joint.error_code, 0.0, 0.0, joint.rx_stamp_us, "driver error");
-      AppendDetail(&report.details, driver);
       AppendFaultObservation(report.observations, driver);
     }
     if (!disconnected && joint.freq_hz < config.boot.minimum_frequency_hz) {

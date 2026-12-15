@@ -1074,8 +1074,9 @@ int main() {
     CHECK(std::abs(script->sends[0].output.torque[1]) <= 0.05);
   }
 
-  // Every way a pair can stop being usable rejects both slots: driver error,
-  // stale, reordered, missing, out of physical bounds and all-default absence.
+  // Every way a pair can stop being usable rejects both slots: stale,
+  // reordered, missing, out of physical bounds and all-default absence. A
+  // driver error survives projection without invalidating the pair.
   {
     const RuntimeConfig pair_config = PairConfig(true);
     const auto pose =
@@ -1124,12 +1125,14 @@ int main() {
     snapshot.joints[0].error_code = 0x80010000u;
     script->snapshot = snapshot;
     auto feedback = backend.Read(1000);
-    CHECK(!feedback.joints[0].valid);
-    CHECK(!feedback.joints[1].valid);
+    CHECK(feedback.joints[0].valid);
+    CHECK(feedback.joints[1].valid);
     CHECK(feedback.joints[0].error_code == 0x80010000u);
     CHECK(feedback.joints[1].error_code == 0);
-    CHECK(feedback.joints[0].q == 0.0);
-    CHECK(feedback.joints[1].q == 0.0);
+    CHECK(std::abs(feedback.joints[0].q - 0.06) < 1e-8);
+    CHECK(std::abs(feedback.joints[1].q + 0.03) < 1e-8);
+    CHECK(backend.FeedbackFaults().size == 0);
+    CHECK(backend.Write(1000, TorqueOutput{2, {1.0, 0.5}}).accepted);
 
     // Stale against the deployment feedback timeout.
     script->snapshot = observed();
@@ -1190,7 +1193,7 @@ int main() {
     CHECK(backend.ParallelFeedbackLatest()->bindings[0].awaiting_partner);
     script->snapshot.joints[0].error_code = 1;
     backend.Read(1000);
-    CHECK(!backend.ParallelFeedbackLatest()->bindings[0].awaiting_partner);
+    CHECK(backend.ParallelFeedbackLatest()->bindings[0].awaiting_partner);
 
     // Never observed at all: the documented all-default shape survives.
     script->snapshot = irmv::protocol::FeedbackSnapshot{};

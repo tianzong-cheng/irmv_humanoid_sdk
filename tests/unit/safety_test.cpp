@@ -426,9 +426,9 @@ int main() {
         nullptr);
 
   // A driver error is a status the driver reported, so an unobserved sample
-  // carrying one is not "absent": it faults at once inside the grace window.
-  // Its invalid-feedback detail outranks the driver error, exactly as it does
-  // outside the window.
+  // carrying one is not "absent" and is judged inside the grace window. The
+  // driver error alone is a warning; the disconnected sample still faults, and
+  // its invalid-feedback detail is the published one.
   feedback = HealthyFeedback(config);
   feedback.joints[1] = irmv::protocol::JointFeedback{};
   feedback.joints[1].error_code = 7;
@@ -438,8 +438,12 @@ int main() {
   CHECK(report->feedback_invalid);
   CHECK(report->reason == FaultReason::FeedbackInvalid);
   CHECK(!report->awaiting_feedback);
-  const FaultDetail *boot_driver =
-      FindDetail(report->details, FaultReason::DriverError, 1);
+  CHECK(report->details.count == 1);
+  CHECK(FindDetail(report->details, FaultReason::DriverError, 1) == nullptr);
+  CHECK(FindDetail(report->details, FaultReason::FeedbackInvalid, 1) !=
+        nullptr);
+  const FaultDetail *boot_driver = FindObservation(
+      report->observations, FaultCondition::JointDriverError, 1);
   CHECK(boot_driver != nullptr);
   CHECK(boot_driver->error_code == 7);
 
@@ -706,46 +710,50 @@ int main() {
   feedback = HealthyFeedback(config);
   feedback.joints[0].error_code = 0x80000000u;
   Check(*report, config, feedback, kNowUs, false);
-  CHECK(report->fault);
+  CHECK(!report->fault);
+  CHECK(report->healthy);
   CHECK(report->driver_error);
   CHECK(!report->feedback_invalid);
-  CHECK(report->reason == FaultReason::DriverError);
+  CHECK(report->reason == FaultReason::None);
   CHECK(!report->damping_eligible);
-  CHECK(report->details.count == 1);
-  CHECK(report->details.details[0].reason == FaultReason::DriverError);
-  CHECK(report->details.details[0].joint_index == 0);
-  CHECK(report->details.details[0].error_code == 0x80000000u);
-  CHECK(report->details.details[0].sample_stamp_us == kFreshUs);
-  CHECK(report->details.details[0].condition ==
-        FaultCondition::JointDriverError);
+  CHECK(report->details.count == 0);
   CHECK(report->observations.count == 1);
   const FaultDetail *driver_observation = FindObservation(
       report->observations, FaultCondition::JointDriverError, 0);
   CHECK(driver_observation != nullptr);
+  CHECK(driver_observation->reason == FaultReason::DriverError);
   CHECK(driver_observation->error_code == 0x80000000u);
   CHECK(driver_observation->sample_stamp_us == kFreshUs);
 
-  // FeedbackInvalid outranks DriverError when both are observed.
+  // A driver error is only an observation and never outranks a real fault.
   feedback = HealthyFeedback(config);
   feedback.joints[0].error_code = 0x80000000u;
   feedback.joints[1].rx_stamp_us = kNowUs - config.timeouts.feedback_us - 1;
   Check(*report, config, feedback, kNowUs, false);
+  CHECK(report->fault);
   CHECK(report->reason == FaultReason::FeedbackInvalid);
   CHECK(report->driver_error);
   CHECK(report->stale_feedback);
-  CHECK(report->details.count == 2);
-  CHECK(FindDetail(report->details, FaultReason::DriverError, 0) != nullptr);
+  CHECK(report->details.count == 1);
+  CHECK(FindDetail(report->details, FaultReason::DriverError, 0) == nullptr);
   CHECK(FindDetail(report->details, FaultReason::FeedbackInvalid, 1) !=
         nullptr);
+  CHECK(report->observations.count == 2);
+  CHECK(FindObservation(report->observations,
+                        FaultCondition::JointDriverError, 0) != nullptr);
+  CHECK(FindObservation(report->observations,
+                        FaultCondition::JointFeedbackStale, 1) != nullptr);
 
-  // The boot grace window does not excuse driver errors.
+  // The boot grace window does not turn a driver error into a fault either.
   feedback = HealthyFeedback(config);
   feedback.joints[1].error_code = 5;
   Check(*report, config, feedback, kNowUs, true);
-  CHECK(report->fault);
+  CHECK(!report->fault);
+  CHECK(report->healthy);
   CHECK(report->driver_error);
-  CHECK(report->reason == FaultReason::DriverError);
-  CHECK(!report->damping_eligible);
+  CHECK(report->reason == FaultReason::None);
+  CHECK(report->details.count == 0);
+  CHECK(report->observations.count == 1);
 
   // ---- CheckFeedback: position limits ----
   feedback = HealthyFeedback(config);
@@ -996,16 +1004,12 @@ int main() {
   CHECK(report->fault);
   CHECK(report->velocity_exceeded);
   CHECK(report->driver_error);
-  CHECK(report->reason == FaultReason::DriverError);
+  CHECK(report->reason == FaultReason::JointVelocityExceeded);
   CHECK(!report->damping_eligible);
-  CHECK(report->details.count == 3);
-  CHECK(CountDetails(report->details, FaultReason::DriverError) == 1);
+  CHECK(report->details.count == 2);
+  CHECK(CountDetails(report->details, FaultReason::DriverError) == 0);
   CHECK(CountDetails(report->details, FaultReason::JointVelocityExceeded) == 2);
-  const FaultDetail *driver =
-      FindDetail(report->details, FaultReason::DriverError, 2);
-  CHECK(driver != nullptr);
-  CHECK(driver->error_code == 0x80000000u);
-  CHECK(driver->output_action == OutputAction::ZeroTorque);
+  CHECK(FindDetail(report->details, FaultReason::DriverError, 2) == nullptr);
   CHECK(FindDetail(report->details, FaultReason::JointVelocityExceeded, 0) !=
         nullptr);
   CHECK(FindDetail(report->details, FaultReason::JointVelocityExceeded, 1) !=
@@ -1015,6 +1019,11 @@ int main() {
                           FaultCondition::JointVelocityExceeded) == 2);
   CHECK(CountObservations(report->observations,
                           FaultCondition::JointDriverError) == 1);
+  const FaultDetail *driver =
+      FindObservation(report->observations,
+                      FaultCondition::JointDriverError, 2);
+  CHECK(driver != nullptr);
+  CHECK(driver->error_code == 0x80000000u);
 
   // Every simultaneous fresh overspeed joint is visible in the details.
   feedback = HealthyFeedback(config);
@@ -1051,8 +1060,9 @@ int main() {
   CHECK(CountObservations(report->observations,
                           FaultCondition::JointVelocityExceeded) == kMaxJoints);
 
-  // Driver errors (higher-priority pass) keep their slots when overspeed
-  // details would overflow the report capacity; flags and reason are intact.
+  // Driver errors are warnings only: they do not consume a published detail
+  // slot when overspeed fills the report capacity, but every observation is
+  // still retained.
   wide_feedback = HealthyFeedback(max_joint_config);
   for (std::size_t i = 0; i < kMaxJoints; ++i) {
     wide_feedback.joints[i].dq = 20.0;
@@ -1062,10 +1072,12 @@ int main() {
   CHECK(report->fault);
   CHECK(report->driver_error);
   CHECK(report->velocity_exceeded);
-  CHECK(report->reason == FaultReason::DriverError);
+  CHECK(report->reason == FaultReason::JointVelocityExceeded);
   CHECK(!report->damping_eligible);
   CHECK(report->details.count == kMaxJoints);
-  CHECK(CountDetails(report->details, FaultReason::DriverError) == kMaxJoints);
+  CHECK(CountDetails(report->details, FaultReason::DriverError) == 0);
+  CHECK(CountDetails(report->details, FaultReason::JointVelocityExceeded) ==
+        kMaxJoints);
   CHECK(report->observations.count == 2 * kMaxJoints);
   CHECK(report->observations.dropped == 0);
   CHECK(CountObservations(report->observations,
