@@ -1124,10 +1124,13 @@ void LogFaultObservations(telemetry::Logger &logger,
     const auto location = ObservationLocation(config, observations, i);
     const auto *condition = protocol::FaultConditionName(detail.condition);
     const auto *reason = protocol::FaultReasonName(detail.reason);
-    LogRecord record(configuration::LogLevel::Error, result.state.stamp_us,
-                     result.state.state_seq, "runtime",
-                     detail.message.View());
-    record.Field("fault", reason);
+    const bool warning =
+        detail.condition == protocol::FaultCondition::JointDriverError;
+    const auto level = warning ? configuration::LogLevel::Warning
+                               : configuration::LogLevel::Error;
+    LogRecord record(level, result.state.stamp_us, result.state.state_seq,
+                     "runtime", detail.message.View());
+    record.Field(warning ? "warning" : "fault", reason);
     record.Field("condition", condition);
     record.UintField("fault_id", result.state.fault_id);
     LogFaultLocation(record, location);
@@ -1152,7 +1155,8 @@ void LogFaultObservations(telemetry::Logger &logger,
     if (std::string_view(reason) != condition) {
       std::snprintf(refinement.data(), refinement.size(), " (%s)", condition);
     }
-    StderrFormat("robot_runtime: fault %s%s%s%s%s\n", reason,
+    StderrFormat("robot_runtime: %s %s%s%s%s%s\n", warning ? "warning" : "fault",
+                 reason,
                  refinement.data(), location.Format().data(), values.data(),
                  error.data());
     if (detail.condition == protocol::FaultCondition::CommandInvalid &&

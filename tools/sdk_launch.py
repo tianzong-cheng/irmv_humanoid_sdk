@@ -207,7 +207,7 @@ class RuntimeDiagnostics:
 
     def relay_faults(self) -> None:
         for line in self.read():
-            if line.startswith("robot_runtime: fault "):
+            if line.startswith(("robot_runtime: fault ", "robot_runtime: warning ")):
                 print(line, end="", file=sys.stderr, flush=True)
 
 
@@ -222,7 +222,7 @@ def wait_startup(
         if cancelled is not None and cancelled():
             return None
         for line in diagnostics.read():
-            if line.startswith("robot_runtime: fault "):
+            if line.startswith(("robot_runtime: fault ", "robot_runtime: warning ")):
                 print(line, end="", file=sys.stderr, flush=True)
             if line.startswith("robot_runtime: feedback "):
                 print(line, end="", flush=True)

@@ -34,13 +34,14 @@ def heartbeat_lines(output):
 
 
 def log_field(line, name):
-    marker = " " + name + '="'
-    start = line.find(marker)
-    if start < 0:
-        return None
-    start += len(marker)
-    end = line.find('"', start)
-    return line[start:end] if end >= 0 else None
+    for marker in (" " + name + '="', "{" + name + '="'):
+        start = line.find(marker)
+        if start < 0:
+            continue
+        start += len(marker)
+        end = line.find('"', start)
+        return line[start:end] if end >= 0 else None
+    return None
 
 
 def wait_until(predicate, timeout):
@@ -252,7 +253,7 @@ def main() -> int:
             ("near-future", config, None, None),
             ("far-future", config, "FeedbackInvalid", None),
             ("write-refused", config, "WriteFailed", None),
-            ("driver-error", config, "DriverError", None),
+            ("driver-error", config, None, None),
             ("position", config, "JointPositionExceeded", None),
             ("overspeed", config, "JointVelocityExceeded", None),
             ("imu-missing", imu_config, "ImuInvalid", None),
@@ -276,6 +277,25 @@ def main() -> int:
                         "runtime started" in output,
                         f"{script}: the runtime did not start",
                     )
+                    if script == "driver-error":
+                        for joint, (bus, motor) in expected_heartbeat.items():
+                            address = f"motor={joint} bus={bus} motor_id={motor}"
+                            check(
+                                any(
+                                    line.startswith("robot_runtime: warning DriverError")
+                                    and address in line and "error_code=2147483648" in line
+                                    for line in output.splitlines()
+                                ),
+                                f"missing driver warning for {address}\n" + output,
+                            )
+                            check(
+                                any(
+                                    log_field(line, "warning") == "DriverError"
+                                    and log_field(line, "motor") == joint
+                                    for line in output.splitlines()
+                                ),
+                                f"missing structured warning for {joint}\n" + output,
+                            )
                     if script == "heartbeat":
                         check(
                             wait_until(
@@ -295,6 +315,25 @@ def main() -> int:
                     status = runtime.stop()
                     runtime.reader.join(timeout=5)
                     output = runtime.output()
+                    if script == "driver-error":
+                        for joint, (bus, motor) in expected_heartbeat.items():
+                            address = f"motor={joint} bus={bus} motor_id={motor}"
+                            check(
+                                any(
+                                    line.startswith("robot_runtime: warning DriverError")
+                                    and address in line and "error_code=2147483648" in line
+                                    for line in output.splitlines()
+                                ),
+                                f"missing driver warning for {address}\n" + output,
+                            )
+                            check(
+                                any(
+                                    log_field(line, "warning") == "DriverError"
+                                    and log_field(line, "motor") == joint
+                                    for line in output.splitlines()
+                                ),
+                                f"missing structured warning for {joint}\n" + output,
+                            )
                     if script == "heartbeat":
                         lines = heartbeat_lines(output)
                         observed = [
@@ -439,7 +478,7 @@ def main() -> int:
                         runtime.wait_for("startup fault: " + fault, timeout=2),
                         f"{script}: missing supervised fault status\n" + runtime.output(),
                     )
-                    if script in ("position", "overspeed", "driver-error"):
+                    if script in ("position", "overspeed"):
                         output = runtime.output()
                         for joint, (bus, motor) in expected_heartbeat.items():
                             if script == "position" and joint == "test_right":

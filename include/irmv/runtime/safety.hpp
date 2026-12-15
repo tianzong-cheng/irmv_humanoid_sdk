@@ -84,8 +84,9 @@ protocol::ValidationResult ValidateTrackingCommand(
 // Call Observe before checking a snapshot during the ordinary boot grace.
 // Missing first frames wait only during grace. In Real receive-only Boot,
 // motor communication gaps can recur and keep the report unhealthy until
-// they clear. Driver errors, invalid measurements and limit violations still
-// fault. The required IMU keeps its normal grace and validity checks.
+// they clear. Driver errors are reported as warnings and do not latch a
+// fault; invalid measurements and limit violations still fault. The required
+// IMU keeps its normal grace and validity checks.
 //
 // `report` is caller-owned storage. Only the scalar verdict fields and the two
 // container counts are reset; the preallocated detail storage is rewritten as

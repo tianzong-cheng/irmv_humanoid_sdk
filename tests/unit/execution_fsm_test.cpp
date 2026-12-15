@@ -389,24 +389,26 @@ int CheckBootObservedFaults() {
     CHECK(event->fault_reason ==
           irmv::protocol::FaultReason::JointPositionExceeded);
   }
-  {  // Driver error, high bit of a 32 bit code preserved
+  {  // Driver error is a warning, never a fault; high bit of the code survives
     RuntimeFixture f;
     f.SetDriverError();
     f.Advance(f.ControlPeriodUs());
-    CHECK(f.state().execution_state == kFault);
-    const RuntimeEvent *event =
-        FindEvent(f.last_tick(), EventCode::FaultLatched);
-    CHECK(event != nullptr);
-    CHECK(event->fault_reason == irmv::protocol::FaultReason::DriverError);
-    CHECK(f.state().faults.count > 0);
-    bool found_code = false;
-    for (std::uint32_t index = 0; index < f.state().faults.count; ++index) {
-      if (f.state().faults.details[index].error_code ==
-          irmv::test::kDriverErrorCode) {
-        found_code = true;
+    CHECK(f.state().execution_state == kBoot);
+    CHECK(FindEvent(f.last_tick(), EventCode::FaultLatched) == nullptr);
+    CHECK(f.state().fault_id == 0);
+    CHECK(f.state().faults.count == 0);
+    CHECK(f.state().healthy);
+    CHECK(f.last_tick().new_faults != nullptr);
+    CHECK(f.last_tick().new_faults->count == 2);
+    for (std::uint32_t joint = 0; joint < 2; ++joint) {
+      const FaultDetail *driver = FindNewFault(
+          f.last_tick(), FaultCondition::JointDriverError, joint);
+      CHECK(driver != nullptr);
+      if (driver != nullptr) {
+        CHECK(driver->reason == irmv::protocol::FaultReason::DriverError);
+        CHECK(driver->error_code == irmv::test::kDriverErrorCode);
       }
     }
-    CHECK(found_code);
   }
   return 0;
 }
@@ -1043,22 +1045,23 @@ int CheckZeroTorqueOnLaterObservation() {
   f.Acquire();
   CHECK(f.Request(Operation::Damping).applied());
 
-  // The driver error latches a zero-torque fault.
+  // A driver error alone is a warning: the state stays Damping and its
+  // observation names the action the machine actually commands.
   f.SetDriverError();
   f.Advance(f.ControlPeriodUs());
-  CHECK(f.state().execution_state == kFault);
-  CHECK(f.state().output_action == kActionZeroTorque);
+  CHECK(f.state().execution_state == kDamping);
+  CHECK(f.state().output_action == kActionDamping);
   CHECK(!f.state().damping_eligible);
-  CHECK(IsZeroTorque(f.last_tick().output));
+  CHECK(!IsZeroTorque(f.last_tick().output));
   const FaultDetail *driver =
       FindNewFault(f.last_tick(), FaultCondition::JointDriverError, 0);
   CHECK(driver != nullptr);
   if (driver != nullptr) {
-    CHECK(driver->output_action == kActionZeroTorque);
+    CHECK(driver->output_action == kActionDamping);
   }
 
-  // The driver recovers, but a subsequent position violation still records
-  // the fault's zero-torque output.
+  // A subsequent position violation still records the fault's zero-torque
+  // output.
   f.ClearDriverError();
   f.mutable_feedback().joints[0].q = 2.5;
   f.Advance(f.ControlPeriodUs());
@@ -2638,13 +2641,15 @@ int CheckFaultNewObservations() {
   CHECK(f.Request(Operation::Damping).applied());
 
   // The first tick that establishes a fault reports every condition it found,
-  // not just the first one the published report holds.
+  // not just the first one the published report holds: the velocity violation
+  // latches the fault while both driver errors remain warning observations.
   f.SetDriverError();
+  f.SetJointVelocity(11.0);
   f.Advance(f.ControlPeriodUs());
   CHECK(f.state().execution_state == kFault);
   const TickResult &latched = f.last_tick();
   CHECK(latched.new_faults != nullptr);
-  CHECK(latched.new_faults->count == 2);
+  CHECK(latched.new_faults->count == 4);
   CHECK(latched.new_faults->dropped == 0);
   const FaultDetail *driver0 =
       FindNewFault(latched, FaultCondition::JointDriverError, 0);
@@ -2652,6 +2657,10 @@ int CheckFaultNewObservations() {
       FindNewFault(latched, FaultCondition::JointDriverError, 1);
   CHECK(driver0 != nullptr);
   CHECK(driver1 != nullptr);
+  CHECK(FindNewFault(latched, FaultCondition::JointVelocityExceeded, 0) !=
+        nullptr);
+  CHECK(FindNewFault(latched, FaultCondition::JointVelocityExceeded, 1) !=
+        nullptr);
   CHECK(driver0->error_code == irmv::test::kDriverErrorCode);
   CHECK(driver0->reason == FaultReason::DriverError);
   CHECK(driver0->detected_stamp_us == f.now_us());
@@ -2682,6 +2691,8 @@ int CheckFaultNewObservations() {
   // it: only actual inactivity followed by a new observation is a recurrence.
   f.mutable_feedback().joints[0].connected = true;
   f.ClearDriverError();
+  f.mutable_feedback().joints[0].dq = irmv::test::kFixtureDq[0];
+  f.mutable_feedback().joints[1].dq = irmv::test::kFixtureDq[1];
   f.Advance(f.ControlPeriodUs());
   CHECK(f.last_tick().new_faults->count == 0);
   CHECK(f.state().execution_state == kFault);
@@ -2941,10 +2952,23 @@ int CheckRealMotorWait() {
 }
 
 int CheckPassiveRecovery() {
+  {  // A driver error in passive Boot is a warning, not a fault.
+    BenchHarness h;
+    h.config.backend = "real";
+    h.backend.passive = true;
+    h.feedback.joints[1].error_code = 1;
+    const auto warned = h.Step();
+    CHECK(warned.state.execution_state == kBoot);
+    CHECK(warned.state.healthy);
+    CHECK(warned.state.fault_id == 0);
+    CHECK(warned.new_faults != nullptr);
+    CHECK(warned.new_faults->count == 1);
+  }
+
   BenchHarness h;
   h.config.backend = "real";
   h.backend.passive = true;
-  h.feedback.joints[1].error_code = 1;
+  h.feedback.joints[1].valid = false;
   const auto fault = h.Step();
   CHECK(fault.state.execution_state == kFault);
   CHECK(fault.state.output_action == OutputAction::NoDriveOutput);
@@ -3101,7 +3125,7 @@ int CheckWriteFailureObservations() {
 // proves that new_faults carries the complete SafetyReport observations rather
 // than a copy of report.details.
 RuntimeConfig MakeWideFaultConfig() {
-  constexpr std::size_t kWideJoints = 13;
+  constexpr std::size_t kWideJoints = 14;
   RuntimeConfig config = RuntimeFixture::LoadFixtureConfig();
   config.joint_names.clear();
   for (std::size_t index = 0; index < kWideJoints; ++index) {
@@ -3120,8 +3144,8 @@ RuntimeConfig MakeWideFaultConfig() {
 }
 
 int CheckCompleteObservationBatchBeyondPublishedCapacity() {
-  constexpr std::size_t kWideJoints = 13;
-  constexpr std::size_t kFiniteFaultJoints = 11;
+  constexpr std::size_t kWideJoints = 14;
+  constexpr std::size_t kFiniteFaultJoints = 12;
   RuntimeConfig config = MakeWideFaultConfig();
   config.hardware.emplace();
   ScriptedWriteBackend backend;
@@ -3140,9 +3164,9 @@ int CheckCompleteObservationBatchBeyondPublishedCapacity() {
   CHECK(fsm.execution_state() == kBoot);
 
   // Tick 2 is outside the boot grace window. All joints are connected but
-  // invalid, stale, slow, driver-faulty and over velocity. The first eleven
+  // invalid, stale, slow, driver-faulty and over velocity. The first twelve
   // are also out of position; the last two are non-finite. Both produce six
-  // observations, for 78 in total, exceeding the wire report's capacity.
+  // observations, for 84 in total, exceeding the wire report's capacity.
   now += config.boot.frequency_grace_us + 1;
   irmv::protocol::FeedbackSnapshot faulty;
   faulty.count = static_cast<std::uint32_t>(kWideJoints);
@@ -3173,9 +3197,9 @@ int CheckCompleteObservationBatchBeyondPublishedCapacity() {
   CHECK(ticked.new_faults->dropped == 0);
   // The last joint is beyond the truncated published report but present in the
   // complete batch.
-  CHECK(FindNewFault(ticked, FaultCondition::JointFeedbackInvalid, 12) !=
+  CHECK(FindNewFault(ticked, FaultCondition::JointFeedbackInvalid, 13) !=
         nullptr);
-  CHECK(FindNewFault(ticked, FaultCondition::JointFeedbackNonFinite, 12) !=
+  CHECK(FindNewFault(ticked, FaultCondition::JointFeedbackNonFinite, 13) !=
         nullptr);
   for (std::uint32_t i = 0; i < ticked.new_faults->count; ++i) {
     const auto condition = ticked.new_faults->details[i].condition;
