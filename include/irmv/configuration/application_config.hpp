@@ -31,7 +31,7 @@ struct TrajectoryConfig {
 };
 
 struct InitializationConfig {
-  JointArray target_q{};  // rad, within each joint's position limits
+  JointArray target_q{};  // rad; measured feedback positions are range-checked
   InitializationGains gains;
   TrajectoryConfig trajectory;
 };

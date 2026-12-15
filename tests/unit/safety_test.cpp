@@ -739,8 +739,8 @@ int main() {
   CHECK(FindDetail(report->details, FaultReason::FeedbackInvalid, 1) !=
         nullptr);
   CHECK(report->observations.count == 2);
-  CHECK(FindObservation(report->observations,
-                        FaultCondition::JointDriverError, 0) != nullptr);
+  CHECK(FindObservation(report->observations, FaultCondition::JointDriverError,
+                        0) != nullptr);
   CHECK(FindObservation(report->observations,
                         FaultCondition::JointFeedbackStale, 1) != nullptr);
 
@@ -1019,9 +1019,8 @@ int main() {
                           FaultCondition::JointVelocityExceeded) == 2);
   CHECK(CountObservations(report->observations,
                           FaultCondition::JointDriverError) == 1);
-  const FaultDetail *driver =
-      FindObservation(report->observations,
-                      FaultCondition::JointDriverError, 2);
+  const FaultDetail *driver = FindObservation(
+      report->observations, FaultCondition::JointDriverError, 2);
   CHECK(driver != nullptr);
   CHECK(driver->error_code == 0x80000000u);
 
@@ -1299,18 +1298,22 @@ int main() {
   output = ComputeTracking(config, command, HealthyFeedback(config));
   CHECK(!output.valid);
 
-  // Finite targets outside the command bounds are invalid, never clamped or
-  // run as a plausible target.
+  // Position targets may exceed the configured position range; measured
+  // positions are protected by CheckFeedback instead.
   command = CommandFor(config);
   command.joints.q[0] = config.position_max[0] + 0.5;
   output = ComputeTracking(config, command, HealthyFeedback(config));
-  CHECK(!output.valid);
+  CHECK(output.valid);
+  CHECK(output.output.count == 2);
 
   command = CommandFor(config);
   command.joints.q[0] = config.position_min[0] - 0.5;
   output = ComputeTracking(config, command, HealthyFeedback(config));
-  CHECK(!output.valid);
+  CHECK(output.valid);
+  CHECK(output.output.count == 2);
 
+  // Finite targets outside the other command bounds are invalid, never clamped
+  // or run as a plausible target.
   command = CommandFor(config);
   command.joints.dq[0] = config.target_velocity_limits[0] + 0.01;
   output = ComputeTracking(config, command, HealthyFeedback(config));

@@ -594,13 +594,14 @@ int main() {
   CHECK(ThrowsWithMessage(ValidApplicationAfter("\"kp\": 10.0", "\"kp\": 0.0"),
                           gains + ".test_left.kp", "position"));
 
-  // Target positions must stay inside the physical limits of their joint.
-  CHECK(ThrowsAt(
-      ValidApplicationAfter("\"test_left\": -0.5", "\"test_left\": 2.5"),
-      initialization + ".target_position.test_left"));
-  CHECK(ThrowsAt(
-      ValidApplicationAfter("\"test_left\": -0.5", "\"test_left\": -2.5"),
-      initialization + ".target_position.test_left"));
+  // Target positions may exceed the physical limits of their joint.
+  {
+    const TemporaryConfig outside(
+        ValidApplicationAfter("\"test_left\": -0.5", "\"test_left\": 2.5"));
+    const ApplicationConfig outside_config =
+        LoadApplicationConfig(outside.path());
+    CHECK(outside_config.initialization.target_q[0] == 2.5);
+  }
 
   // The limits themselves are inclusive, kd may be zero (only kp has to hold
   // position), and an optional velocity action may stay unbound: its byte is

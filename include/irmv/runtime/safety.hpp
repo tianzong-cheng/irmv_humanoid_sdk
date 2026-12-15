@@ -73,10 +73,10 @@ double RawTrackingTorque(const protocol::JointVector &joints,
 // must be finite. A command is rejected when a target velocity exceeds
 // target_velocity_limits, kp/kd exceeds
 // runtime.safety.command_limits.kp/kd, or the feed-forward torque exceeds
-// runtime.safety.command_limits.tau_ff. A position target leaves the joint's
-// position limits only when runtime.safety.enforce_target_position_limits is
-// true, which is the default. A rejected command is not clamped or partially
-// applied; the owning session treats it as invalid.
+// runtime.safety.command_limits.tau_ff. Position targets are not bounded;
+// measured feedback positions are protected by CheckFeedback. A rejected
+// command is not clamped or partially applied; the owning session treats it as
+// invalid.
 protocol::ValidationResult ValidateTrackingCommand(
     const configuration::RuntimeConfig &config,
     const protocol::JointCommand &command);

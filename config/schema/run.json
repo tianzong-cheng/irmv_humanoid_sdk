@@ -195,10 +195,6 @@
             "target_velocity_limits": {
               "$ref": "#/$defs/positiveJointMap"
             },
-            "enforce_target_position_limits": {
-              "type": "boolean",
-              "$comment": "Default true. When false, a tracking command's position target is not bounded by robot.joints[].position_min/max; target velocity, gain, feed-forward and measured-feedback position checks remain enforced."
-            },
             "command_limits": {
               "type": "object",
               "required": [
@@ -220,7 +216,7 @@
                   "$comment": "Nm; a command with a larger per-joint feed-forward torque is rejected. LoadConfig requires each value not to exceed runtime.safety.torque_limits for the same joint."
                 }
               },
-              "$comment": "Per-joint maxima of one accepted tracking command. Position targets are bounded by robot.joints[].position_min/max and target velocities by target_velocity_limits; these three bound the gains and feed-forward term. A rejected command faults CommandInvalid in the owning session instead of being run with a clamped or truncated request."
+              "$comment": "Per-joint maxima of one accepted tracking command. Target velocities are bounded by target_velocity_limits; these three bound the gains and feed-forward term. Position targets are not bounded here; measured feedback positions are protected by the runtime safety check. A rejected command faults CommandInvalid in the owning session instead of being run with a clamped or truncated request."
             },
             "command_slew_limits": {
               "type": "object",
