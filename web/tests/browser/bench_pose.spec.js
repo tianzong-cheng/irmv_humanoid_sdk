@@ -125,6 +125,28 @@ test('renders a fresh Bench sample with a mapped pose', async ({ page }) => {
     .toBeGreaterThan(0);
 });
 
+test('draws a horizontal ground reference beneath the robot', async ({
+  page,
+}) => {
+  await maintenance(page, state());
+  await expect.poll(() => canvasInk(page)).toBeGreaterThan(200);
+  const ground = await page.evaluate(() => {
+    const pose = globalThis.__workbench.benchPose.lastPose;
+    let minZ = Infinity;
+    for (const transform of pose.transforms.values()) {
+      minZ = Math.min(minZ, transform.position[2]);
+    }
+    return {
+      ...globalThis.__workbench.benchPose.canvas.lastGround,
+      minZ,
+    };
+  });
+  expect(ground.center).toHaveLength(3);
+  expect(ground.center.every(Number.isFinite)).toBe(true);
+  expect(ground.halfExtent).toBeGreaterThan(0.1);
+  expect(ground.center[2]).toBeLessThanOrEqual(ground.minZ);
+});
+
 test('polls at 10 Hz without repainting the same measured sample', async ({
   page,
 }) => {

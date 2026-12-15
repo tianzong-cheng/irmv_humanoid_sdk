@@ -43,6 +43,11 @@ const BOX_EDGES = [
 const CYLINDER_SEGMENTS = 32;
 const ESTIMATED_COLOR = [0.94, 0.58, 0.22];
 const MESH_COLOR = [0.41, 0.72, 0.8];
+const GROUND_DIVISIONS = 16;
+const GROUND_PLANE_COLOR = [0.28, 0.38, 0.47];
+const GROUND_GRID_COLOR = [0.55, 0.66, 0.75];
+const GROUND_PLANE_ALPHA = 0.22;
+const GROUND_GRID_ALPHA = 0.5;
 const LIGHT_DIRECTION = [-0.36, -0.55, 0.75];
 const LIGHT_LENGTH = Math.hypot(...LIGHT_DIRECTION);
 const LIGHT = LIGHT_DIRECTION.map((value) => value / LIGHT_LENGTH);
@@ -66,7 +71,7 @@ void main() {
   gl_Position = vec4(
     (cx - uCenter.x) * uScale.x,
     (cy + uCenter.y) * uScale.y,
-    (cz - uDepth.x) * uDepth.y - 1.0,
+    1.0 - (cz - uDepth.x) * uDepth.y,
     1.0
   );
 }
@@ -77,17 +82,21 @@ function FragmentSource(derivatives) {
 precision mediump float;
 uniform vec3 uColor;
 uniform vec3 uLight;
+uniform float uUnlit;
+uniform float uAlpha;
 varying vec3 vWorld;
 void main() {
   float light = 1.0;
 #ifdef GL_OES_standard_derivatives
-  vec3 normal = cross(dFdx(vWorld), dFdy(vWorld));
-  float length = length(normal);
-  if (length > 0.000001) {
-    light = 0.35 + 0.65 * abs(dot(normal / length, uLight));
+  if (uUnlit < 0.5) {
+    vec3 normal = cross(dFdx(vWorld), dFdy(vWorld));
+    float length = length(normal);
+    if (length > 0.000001) {
+      light = 0.35 + 0.65 * abs(dot(normal / length, uLight));
+    }
   }
 #endif
-  gl_FragColor = vec4(uColor * light, 1.0);
+  gl_FragColor = vec4(uColor * light, uAlpha);
 }
 `;
 }
@@ -276,7 +285,12 @@ export class PoseCanvas {
     this.missingMesh = null;
     this.lastModel = null;
     this.lastPose = null;
+    this.lastGround = null;
     this.modelMatrix = new Float32Array(16);
+    this.groundPlaneBuffer = null;
+    this.groundGridBuffer = null;
+    this.groundPlaneCount = 6;
+    this.groundGridCount = 0;
     this.boundLost = (event) => this.HandleContextLost(event);
     this.boundRestored = () => this.HandleContextRestored();
     if (this.meshCanvas?.addEventListener) {
@@ -348,9 +362,45 @@ export class PoseCanvas {
       depth: gl.getUniformLocation(program, 'uDepth'),
       color: gl.getUniformLocation(program, 'uColor'),
       light: gl.getUniformLocation(program, 'uLight'),
+      unlit: gl.getUniformLocation(program, 'uUnlit'),
+      alpha: gl.getUniformLocation(program, 'uAlpha'),
     };
+    this.CreateGroundBuffers(gl);
     this.usesMesh = true;
     return true;
+  }
+
+  CreateGroundBuffers(gl) {
+    if (!this.groundPlaneBuffer) {
+      const plane = gl.createBuffer();
+      if (plane) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, plane);
+        gl.bufferData(
+          gl.ARRAY_BUFFER,
+          new Float32Array([
+            -1, -1, 0, 1, -1, 0, 1, 1, 0, -1, -1, 0, 1, 1, 0, -1, 1, 0,
+          ]),
+          gl.STATIC_DRAW,
+        );
+        this.groundPlaneBuffer = plane;
+      }
+    }
+    if (!this.groundGridBuffer) {
+      const lines = [];
+      for (let index = 0; index <= GROUND_DIVISIONS; index += 1) {
+        const value = (index / GROUND_DIVISIONS) * 2 - 1;
+        lines.push(value, -1, 0, value, 1, 0);
+        lines.push(-1, value, 0, 1, value, 0);
+      }
+      this.groundGridCount = lines.length / 3;
+      const grid = gl.createBuffer();
+      if (grid) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, grid);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lines), gl.STATIC_DRAW);
+        this.groundGridBuffer = grid;
+      }
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
   }
 
   HandleContextLost(event) {
@@ -358,6 +408,8 @@ export class PoseCanvas {
     this.contextLost = true;
     this.usesMesh = false;
     this.drawnMeshTriangles = 0;
+    this.groundPlaneBuffer = null;
+    this.groundGridBuffer = null;
     for (const entry of this.meshes.values()) {
       entry.buffer = null;
     }
@@ -455,6 +507,7 @@ export class PoseCanvas {
     }
     this.drawnMeshTriangles = 0;
     this.missingMesh = null;
+    this.lastGround = null;
   }
 
   Draw(model, pose) {
@@ -478,6 +531,12 @@ export class PoseCanvas {
     let maxY = -Infinity;
     let minDepth = Infinity;
     let maxDepth = -Infinity;
+    let minWorldX = Infinity;
+    let maxWorldX = -Infinity;
+    let minWorldY = Infinity;
+    let maxWorldY = -Infinity;
+    let minWorldZ = Infinity;
+    let maxWorldZ = -Infinity;
     const addPoint = (point) => {
       const projected = Project(point);
       if (projected.x < minX) minX = projected.x;
@@ -486,6 +545,12 @@ export class PoseCanvas {
       if (projected.y > maxY) maxY = projected.y;
       if (projected.depth < minDepth) minDepth = projected.depth;
       if (projected.depth > maxDepth) maxDepth = projected.depth;
+      if (point[0] < minWorldX) minWorldX = point[0];
+      if (point[0] > maxWorldX) maxWorldX = point[0];
+      if (point[1] < minWorldY) minWorldY = point[1];
+      if (point[1] > maxWorldY) maxWorldY = point[1];
+      if (point[2] < minWorldZ) minWorldZ = point[2];
+      if (point[2] > maxWorldZ) maxWorldZ = point[2];
     };
 
     for (const [name, transform] of pose.transforms) {
@@ -626,6 +691,33 @@ export class PoseCanvas {
       y: point.y * scale + offsetY,
     });
     const project = (point) => screen(Project(point));
+    const robotSize = Math.max(
+      maxWorldX - minWorldX,
+      maxWorldY - minWorldY,
+      maxWorldZ - minWorldZ,
+      0.2,
+    );
+    const ground = {
+      center: [
+        (minWorldX + maxWorldX) / 2,
+        (minWorldY + maxWorldY) / 2,
+        minWorldZ - robotSize * 0.01,
+      ],
+      halfExtent: robotSize * 1.5,
+    };
+    const [groundX, groundY, groundZ] = ground.center;
+    const groundRadius = ground.halfExtent;
+    for (const sx of [-1, 1]) {
+      for (const sy of [-1, 1]) {
+        const depth = Project([
+          groundX + sx * groundRadius,
+          groundY + sy * groundRadius,
+          groundZ,
+        ]).depth;
+        if (depth < minDepth) minDepth = depth;
+        if (depth > maxDepth) maxDepth = depth;
+      }
+    }
     const depthSpan = Math.max(1e-3, maxDepth - minDepth);
     const fit = {
       width,
@@ -640,6 +732,16 @@ export class PoseCanvas {
       minDepth,
       depthScale: 2 / depthSpan,
     };
+    this.lastGround = ground;
+    const usesWebGL =
+      this.usesMesh &&
+      this.gl &&
+      !this.gl.isContextLost() &&
+      this.program &&
+      this.locations;
+    if (!usesWebGL) {
+      this.DrawGround2D(context, project, ground);
+    }
 
     // A faint reference tripod at the root keeps orientation legible.
     const root = pose.transforms.get(model.rootLink);
@@ -750,7 +852,7 @@ export class PoseCanvas {
       }
     }
 
-    this.RenderMeshes(items, fit);
+    this.RenderMeshes(items, fit, ground);
 
     // The kinematic skeleton is the measured structure, never decorative.
     context.lineWidth = 2.5;
@@ -786,7 +888,47 @@ export class PoseCanvas {
     return true;
   }
 
-  RenderMeshes(items, fit) {
+  DrawGround2D(context, project, ground) {
+    const [centerX, centerY, floorZ] = ground.center;
+    const radius = ground.halfExtent;
+    const corners = [
+      [centerX - radius, centerY - radius, floorZ],
+      [centerX + radius, centerY - radius, floorZ],
+      [centerX + radius, centerY + radius, floorZ],
+      [centerX - radius, centerY + radius, floorZ],
+    ].map(project);
+    context.fillStyle = 'rgba(154, 174, 192, 0.06)';
+    context.strokeStyle = 'rgba(154, 174, 192, 0.28)';
+    context.lineWidth = 1;
+    context.setLineDash([]);
+    context.beginPath();
+    context.moveTo(corners[0].x, corners[0].y);
+    for (const corner of corners.slice(1)) {
+      context.lineTo(corner.x, corner.y);
+    }
+    context.closePath();
+    context.fill();
+    context.stroke();
+    context.beginPath();
+    for (let index = 0; index <= GROUND_DIVISIONS; index += 1) {
+      const offset = radius * (2 * (index / GROUND_DIVISIONS) - 1);
+      const alongY = [
+        project([centerX + offset, centerY - radius, floorZ]),
+        project([centerX + offset, centerY + radius, floorZ]),
+      ];
+      context.moveTo(alongY[0].x, alongY[0].y);
+      context.lineTo(alongY[1].x, alongY[1].y);
+      const alongX = [
+        project([centerX - radius, centerY + offset, floorZ]),
+        project([centerX + radius, centerY + offset, floorZ]),
+      ];
+      context.moveTo(alongX[0].x, alongX[0].y);
+      context.lineTo(alongX[1].x, alongX[1].y);
+    }
+    context.stroke();
+  }
+
+  RenderMeshes(items, fit, ground = null) {
     const { gl, program, locations } = this;
     if (!this.usesMesh || !gl || gl.isContextLost() || !program || !locations) {
       return;
@@ -811,6 +953,39 @@ export class PoseCanvas {
     gl.uniform2f(locations.depth, fit.minDepth, fit.depthScale);
     gl.uniform3fv(locations.light, LIGHT);
     const matrix = this.modelMatrix;
+    if (ground && this.groundPlaneBuffer && this.groundGridBuffer) {
+      const radius = ground.halfExtent;
+      matrix.fill(0);
+      matrix[0] = radius;
+      matrix[5] = radius;
+      matrix[10] = 1;
+      matrix[12] = ground.center[0];
+      matrix[13] = ground.center[1];
+      matrix[14] = ground.center[2];
+      matrix[15] = 1;
+      gl.uniformMatrix4fv(locations.model, false, matrix);
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.uniform1f(locations.unlit, 1);
+      gl.enableVertexAttribArray(locations.position);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.groundPlaneBuffer);
+      gl.vertexAttribPointer(locations.position, 3, gl.FLOAT, false, 0, 0);
+      gl.uniform3fv(locations.color, GROUND_PLANE_COLOR);
+      gl.uniform1f(locations.alpha, GROUND_PLANE_ALPHA);
+      gl.drawArrays(gl.TRIANGLES, 0, this.groundPlaneCount);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.groundGridBuffer);
+      gl.vertexAttribPointer(locations.position, 3, gl.FLOAT, false, 0, 0);
+      gl.uniform3fv(locations.color, GROUND_GRID_COLOR);
+      gl.uniform1f(locations.alpha, GROUND_GRID_ALPHA);
+      gl.drawArrays(gl.LINES, 0, this.groundGridCount);
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
+      gl.enable(gl.DEPTH_TEST);
+    }
+    gl.uniform1f(locations.unlit, 0);
+    gl.uniform1f(locations.alpha, 1);
     for (const item of items) {
       if (item.type !== 'mesh') {
         continue;
@@ -861,11 +1036,20 @@ export class PoseCanvas {
           gl.deleteBuffer(entry.buffer);
         }
       }
+      if (this.groundPlaneBuffer) {
+        gl.deleteBuffer(this.groundPlaneBuffer);
+      }
+      if (this.groundGridBuffer) {
+        gl.deleteBuffer(this.groundGridBuffer);
+      }
       if (this.program) {
         gl.deleteProgram(this.program);
       }
     }
     this.meshes.clear();
+    this.groundPlaneBuffer = null;
+    this.groundGridBuffer = null;
+    this.lastGround = null;
     this.program = null;
     this.locations = null;
     this.gl = null;

@@ -187,7 +187,9 @@ polls the coupled bench state every 100 ms (10 Hz target), repaints only when
 `stamp_us`/`state_seq` changes, and abandons mesh loading when the page is
 left. Without WebGL the view shows the measured skeleton, axes, labels and
 bounded primitive shapes and labels the caption `Skeleton only`; it never falls
-back to per-triangle Canvas drawing.
+back to per-triangle Canvas drawing. A world-horizontal reference grid is drawn
+at the lowest robot geometry, in WebGL when meshes are available and in the
+overlay otherwise, so IMU tilt is readable against the ground plane.
 
 `imu_link` names the URDF link rigidly carrying the IMU. It is required when the
 recording metadata says the IMU axis frame is `unknown`, because the runtime
