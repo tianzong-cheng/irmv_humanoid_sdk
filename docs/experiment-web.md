@@ -110,8 +110,15 @@ start times come from the recorder directory's host-clock timestamp, never from
 monotonic sample times. Renamed directories may show an unavailable start time.
 Rows include recorded duration and recording/completion status; unreadable rows
 show the reason and cannot be opened. **Replay** opens saved data; the current
-replay is marked **Viewing**. Escape or the close button dismisses the browser
-and restores focus to History. No recording is opened automatically.
+ replay is marked **Viewing**. Escape or the close button dismisses the browser
+ and restores focus to History. No recording is opened automatically.
+
+Run selectors in the local API are validated run-directory names. The service
+keeps the catalog between changes by revalidating directory names and
+`meta.json`/`index.json` stats, so replaying one run does not rescan every
+experiment. Opening a runtime asks the service once for matching application
+streams; metadata clock/boot filtering and the application index identity
+summary avoid reading unrelated velocity streams.
 
 Opening a different experiment clears charts, cursor and diagnostic details.
 Reopening the same experiment retains charts. Saved layouts remain available

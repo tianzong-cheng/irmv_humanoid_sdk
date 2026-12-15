@@ -567,31 +567,26 @@ export class Workbench {
     let matched = this.run?.id === runId ? this.matchedApplications : [];
     let sourceMessage = '';
     if (appRunId === undefined && runtime.kind === 'runtime') {
-      matched = [];
       let unavailable = false;
-      for (const candidate of this.runs.filter(
-        (run) => run.kind === 'application' && run.readable,
-      )) {
-        try {
-          const reply = await this.api.Context(
-            runId,
-            candidate.run_id,
-            signal,
-            params,
-          );
-          if (generation !== this.loadGeneration) return;
-          if (reply.context?.association?.ok === true) {
-            matched.push({ ...candidate, description: reply });
-          }
-        } catch (error) {
-          if (error.name === 'AbortError') throw error;
-          unavailable = true;
-        }
+      let reply = { matches: [] };
+      try {
+        reply = await this.api.Applications(runId, signal);
+      } catch (error) {
+        if (error.name === 'AbortError') throw error;
+        unavailable = true;
       }
       if (generation !== this.loadGeneration) return;
+      const byId = new Map(this.runs.map((run) => [run.run_id, run]));
+      matched = (reply.matches ?? []).map((match) => ({
+        ...(byId.get(match.run_id) ?? match),
+        ...match,
+      }));
+      unavailable = unavailable || reply.unavailable === true;
       if (matched.length === 1) {
         appRunId = matched[0].run_id;
-        described = matched[0].description;
+        described = await this.api.Context(runId, appRunId, signal, params);
+        if (generation !== this.loadGeneration) return;
+        matched[0].description = described;
       }
       sourceMessage = unavailable
         ? 'Some application streams could not be checked. Refresh the experiment to retry.'

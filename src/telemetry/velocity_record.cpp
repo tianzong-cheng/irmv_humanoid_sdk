@@ -34,6 +34,10 @@ constexpr char kHexDigits[] = "0123456789abcdef";
 // run reports one coarser loss rather than silence. The worker's write losses
 // use the same bound. Unlike the runtime recorder, neither table allocates.
 constexpr std::size_t kVelocityLossSegments = 64;
+// Distinct known runtime/session identities retained in the optional index
+// summary. A run that sees more identities marks the summary incomplete and
+// readers fall back to the velocity stream.
+constexpr std::size_t kVelocityIdentitySummaryLimit = 64;
 
 std::string HexBytes(const std::uint8_t *bytes, std::size_t count) {
   std::string text(2 * count, '0');
@@ -297,6 +301,146 @@ bool DecodeLoss(const Json &entry, VelocityLossSpan *loss, std::string *why) {
   return true;
 }
 
+bool DecodeIdentity(const Json &entry, VelocityRecordIdentity *identity,
+                    std::string *why) {
+  if (!entry.is_object()) {
+    *why = "an identity summary entry is not an object";
+    return false;
+  }
+  std::string runtime_id;
+  std::string session_id;
+  if (!FieldString(entry, "runtime_id", &runtime_id) ||
+      !FieldString(entry, "session_id", &session_id)) {
+    *why = "an identity summary entry has no runtime_id/session_id strings";
+    return false;
+  }
+  if (!HexIdValue(runtime_id, &identity->runtime_id) ||
+      !HexIdValue(session_id, &identity->session_id)) {
+    *why = "an identity summary entry is not two 32-digit hex ids";
+    return false;
+  }
+  if (identity->runtime_id == protocol::kNoId ||
+      identity->session_id == protocol::kNoId) {
+    *why = "an identity summary entry is the all-zero id";
+    return false;
+  }
+  return true;
+}
+
+bool ReadVelocityHeader(const std::filesystem::path &run_directory,
+                        VelocityRecordRange *summary) {
+  std::error_code code;
+
+  // The metadata owns the run's schema identity. A run whose metadata is
+  // missing or of another version is not interpreted at all.
+  const std::filesystem::path metadata_path =
+      run_directory / std::string(kVelocityMetadataFile);
+  std::ifstream metadata_file(metadata_path);
+  if (!metadata_file) {
+    summary->error = "cannot open " + metadata_path.string();
+    return false;
+  }
+  const Json metadata = Json::parse(metadata_file, nullptr, false);
+  if (metadata.is_discarded() || !metadata.is_object()) {
+    summary->error = metadata_path.string() + " is not valid JSON";
+    return false;
+  }
+  std::string why;
+  if (!SchemaMatches(metadata, &why)) {
+    summary->error = metadata_path.string() + ": " + why;
+    return false;
+  }
+
+  // The index owns the loss table, completion marker and optional identity
+  // summary. Without it the run is readable but incomplete: the worker never
+  // published its final state.
+  const std::filesystem::path index_path =
+      run_directory / std::string(kVelocityIndexFile);
+  const bool index_exists = std::filesystem::exists(index_path, code);
+  if (code) {
+    summary->error = "cannot inspect " + index_path.string();
+    return false;
+  }
+  if (!index_exists) {
+    return true;
+  }
+  std::ifstream file(index_path);
+  if (!file) {
+    summary->error = "cannot open " + index_path.string();
+    return false;
+  }
+  const Json document = Json::parse(file, nullptr, false);
+  if (document.is_discarded() || !document.is_object()) {
+    summary->error = index_path.string() + " is not valid JSON";
+    return false;
+  }
+  if (!SchemaMatches(document, &why)) {
+    summary->error = index_path.string() + ": " + why;
+    return false;
+  }
+  const auto complete = document.find("complete");
+  if (complete != document.end()) {
+    if (!complete->is_boolean()) {
+      summary->error = index_path.string() + " has no completion marker";
+      return false;
+    }
+    summary->complete = complete->get<bool>();
+  }
+  if (summary->complete) {
+    // A finalized run with a failed write is not intact: the worker's final
+    // marker already says false, but an index hand-edited to true must not
+    // hide a loss that is still in the table.
+    const auto failures = document.find("write_failures");
+    if (failures != document.end() && failures->is_number_unsigned() &&
+        failures->get<std::uint64_t>() != 0) {
+      summary->complete = false;
+    }
+  }
+  const auto losses = document.find("losses");
+  if (losses != document.end()) {
+    if (!losses->is_array()) {
+      summary->error = index_path.string() + " has no loss table";
+      return false;
+    }
+    for (const Json &entry : *losses) {
+      VelocityLossSpan loss;
+      if (!DecodeLoss(entry, &loss, &why)) {
+        summary->error = index_path.string() + ": " + why;
+        return false;
+      }
+      summary->losses.push_back(loss);
+    }
+  }
+  const auto identities_complete = document.find("identities_complete");
+  if (identities_complete != document.end()) {
+    if (!identities_complete->is_boolean()) {
+      summary->error =
+          index_path.string() + " has an invalid identities_complete marker";
+      return false;
+    }
+    summary->identities_complete = identities_complete->get<bool>();
+  }
+  const auto identities = document.find("identities");
+  if (identities != document.end()) {
+    if (!identities->is_array()) {
+      summary->error = index_path.string() + " has no identity summary";
+      return false;
+    }
+    for (const Json &entry : *identities) {
+      VelocityRecordIdentity identity;
+      if (!DecodeIdentity(entry, &identity, &why)) {
+        summary->error = index_path.string() + ": " + why;
+        return false;
+      }
+      summary->identities.push_back(identity);
+    }
+  } else if (summary->identities_complete) {
+    summary->error = index_path.string() + " has no identity summary";
+    return false;
+  }
+  return true;
+}
+
 bool DecodeSample(const Json &line, VelocitySample *sample, std::string *why) {
   if (!line.is_object()) {
     *why = "the line is not a JSON object";
@@ -413,6 +557,9 @@ struct VelocityRecorder::Impl {
   void Drain();
   bool WriteLine(const VelocitySample &sample);
   bool WriteIndex(bool complete) const;
+  // Worker-only: remember a persisted known identity and report whether the
+  // summary changed. Past the limit the summary is published as incomplete.
+  bool RecordIdentity(const VelocitySample &sample);
   // Control-thread loss accounting. Fixed storage: the control path may not
   // allocate.
   void NoteQueueRefusal(const VelocitySample &sample) noexcept;
@@ -465,6 +612,8 @@ struct VelocityRecorder::Impl {
   LossSpan write_loss_open{};
   bool write_loss_open_valid{false};
   std::uint64_t write_failure_count{0};
+  std::vector<VelocityRecordIdentity> identities;
+  bool identities_complete{true};
 };
 
 bool VelocityRecorder::Impl::Prepare(
@@ -778,12 +927,39 @@ bool VelocityRecorder::Impl::WriteIndex(bool complete) const {
   Json losses = Json::array();
   AppendLosses(&losses);
   index["losses"] = std::move(losses);
+  Json identities_json = Json::array();
+  for (const VelocityRecordIdentity &identity : identities) {
+    identities_json.push_back({{"runtime_id", HexId(identity.runtime_id)},
+                               {"session_id", HexId(identity.session_id)}});
+  }
+  index["identities_complete"] = identities_complete;
+  index["identities"] = std::move(identities_json);
   return WriteJsonAtomic(run_directory / std::string(kVelocityIndexFile),
                          index);
 }
 
+bool VelocityRecorder::Impl::RecordIdentity(const VelocitySample &sample) {
+  if (!sample.identity_known || !identities_complete) {
+    return false;
+  }
+  for (const VelocityRecordIdentity &known : identities) {
+    if (known.runtime_id == sample.runtime_id &&
+        known.session_id == sample.session_id) {
+      return false;
+    }
+  }
+  if (identities.size() >= kVelocityIdentitySummaryLimit) {
+    identities_complete = false;
+    return true;
+  }
+  identities.push_back(
+      VelocityRecordIdentity{sample.runtime_id, sample.session_id});
+  return true;
+}
+
 void VelocityRecorder::Impl::Drain() {
   VelocitySample sample;
+  bool identity_changed = false;
   while (queue.TryPop(sample)) {
     if (live) {
       static_cast<void>(live->TrySend("sample", EncodeLiveVelocity(sample)));
@@ -791,11 +967,17 @@ void VelocityRecorder::Impl::Drain() {
     if (WriteLine(sample)) {
       written.fetch_add(1, std::memory_order_relaxed);
       CloseWriteLoss();
+      if (RecordIdentity(sample)) {
+        identity_changed = true;
+      }
     } else {
       write_failures.fetch_add(1, std::memory_order_relaxed);
       ++write_failure_count;
       NoteWriteFailure(sample);
     }
+  }
+  if (identity_changed) {
+    static_cast<void>(WriteIndex(false));
   }
 }
 
@@ -1040,86 +1222,8 @@ bool VisitVelocityRange(const std::filesystem::path &run_directory,
     return false;
   }
   *summary = VelocityRecordRange{};
-  std::error_code code;
-
-  // The metadata owns the run's schema identity. A run whose metadata is
-  // missing or of another version is not interpreted at all.
-  const std::filesystem::path metadata_path =
-      run_directory / std::string(kVelocityMetadataFile);
-  std::ifstream metadata_file(metadata_path);
-  if (!metadata_file) {
-    summary->error = "cannot open " + metadata_path.string();
+  if (!ReadVelocityHeader(run_directory, summary)) {
     return false;
-  }
-  const Json metadata = Json::parse(metadata_file, nullptr, false);
-  if (metadata.is_discarded() || !metadata.is_object()) {
-    summary->error = metadata_path.string() + " is not valid JSON";
-    return false;
-  }
-  std::string why;
-  if (!SchemaMatches(metadata, &why)) {
-    summary->error = metadata_path.string() + ": " + why;
-    return false;
-  }
-
-  // The index owns the loss table and the final completion marker. Without it
-  // the run is readable but incomplete: the worker never published its final
-  // state.
-  const std::filesystem::path index_path =
-      run_directory / std::string(kVelocityIndexFile);
-  const bool index_exists = std::filesystem::exists(index_path, code);
-  if (code) {
-    summary->error = "cannot inspect " + index_path.string();
-    return false;
-  }
-  if (index_exists) {
-    std::ifstream file(index_path);
-    if (!file) {
-      summary->error = "cannot open " + index_path.string();
-      return false;
-    }
-    const Json document = Json::parse(file, nullptr, false);
-    if (document.is_discarded() || !document.is_object()) {
-      summary->error = index_path.string() + " is not valid JSON";
-      return false;
-    }
-    if (!SchemaMatches(document, &why)) {
-      summary->error = index_path.string() + ": " + why;
-      return false;
-    }
-    const auto complete = document.find("complete");
-    if (complete != document.end()) {
-      if (!complete->is_boolean()) {
-        summary->error = index_path.string() + " has no completion marker";
-        return false;
-      }
-      summary->complete = complete->get<bool>();
-    }
-    if (summary->complete) {
-      // A finalized run with a failed write is not intact: the worker's final
-      // marker already says false, but an index hand-edited to true must not
-      // hide a loss that is still in the table.
-      const auto failures = document.find("write_failures");
-      if (failures != document.end() && failures->is_number_unsigned() &&
-          failures->get<std::uint64_t>() != 0) {
-        summary->complete = false;
-      }
-    }
-    const auto losses = document.find("losses");
-    if (losses != document.end()) {
-      if (!losses->is_array()) {
-        summary->error = index_path.string() + " has no loss table";
-        return false;
-      }
-      for (const Json &entry : *losses) {
-        VelocityLossSpan loss;
-        if (!DecodeLoss(entry, &loss, &why)) {
-          summary->error = index_path.string() + ": " + why;
-          return false;
-        }
-        summary->losses.push_back(loss);
-      }
-    }
   }
 
   const std::filesystem::path stream_path =
@@ -1163,6 +1267,19 @@ bool VisitVelocityRange(const std::filesystem::path &run_directory,
   }
   if (file.bad()) {
     summary->error = "cannot read " + stream_path.string();
+    return false;
+  }
+  summary->ok = true;
+  return true;
+}
+
+bool ReadVelocitySummary(const std::filesystem::path &run_directory,
+                         VelocityRecordRange *summary) {
+  if (summary == nullptr) {
+    return false;
+  }
+  *summary = VelocityRecordRange{};
+  if (!ReadVelocityHeader(run_directory, summary)) {
     return false;
   }
   summary->ok = true;

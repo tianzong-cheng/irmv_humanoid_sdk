@@ -540,12 +540,17 @@ int main(int argc, char **argv) {
   std::error_code link_code;
   std::filesystem::create_symlink(outside, root / "run_escaped", link_code);
   CHECK(!link_code);
+  // A symlink alias inside the root is not a second run either.
+  link_code.clear();
+  std::filesystem::create_symlink(runtime_a, root / "run_alias", link_code);
+  CHECK(!link_code);
 
   RecordQuery query(root);
   Json catalog = Call(&query, {{"op", "describe"}});
   CHECK(catalog["ok"] == true);
   CHECK(catalog["runs"].is_array());
   CHECK(RunIdByName(catalog, "run_escaped").empty());
+  CHECK(RunIdByName(catalog, "run_alias").empty());
   CHECK(!RunIdByName(catalog, runtime_a.filename().string()).empty());
   CHECK(!RunIdByName(catalog, runtime_b.filename().string()).empty());
   CHECK(!RunIdByName(catalog, application_a.filename().string()).empty());
@@ -564,6 +569,8 @@ int main(int argc, char **argv) {
       RunIdByName(catalog, application_a.filename().string());
   const std::string application_b_id =
       RunIdByName(catalog, application_b.filename().string());
+  CHECK(runtime_a_id == runtime_a.filename().string());
+  CHECK(application_a_id == application_a.filename().string());
 
   Json described = Call(&query, {{"op", "describe"}, {"run_id", runtime_a_id}});
   CHECK(described["ok"] == true);
@@ -720,6 +727,48 @@ int main(int argc, char **argv) {
   CHECK(mismatched["context"]["association"]["ok"] == false);
   CHECK(mismatched["context"]["association"]["reason"] == "boot_id mismatch");
 
+  // Application matching filters by metadata first and returns only matches.
+  Json matched =
+      Call(&query,
+           {{"op", "applications"},
+            {"run_id", runtime_a_id},
+            {"candidates", Json::array({application_a_id, application_b_id})}});
+  CHECK(matched["ok"] == true);
+  CHECK(matched["unavailable"] == false);
+  CHECK(matched["matches"].size() == 1);
+  if (matched["matches"].size() == 1) {
+    CHECK(matched["matches"][0]["run_id"] == application_a_id);
+    CHECK(matched["matches"][0]["name"] == application_a.filename().string());
+    CHECK(matched["matches"][0]["association"]["ok"] == true);
+  }
+  Json with_missing = Call(
+      &query, {{"op", "applications"},
+               {"run_id", runtime_a_id},
+               {"candidates", Json::array({application_a_id, "no_such"})}});
+  CHECK(with_missing["ok"] == true);
+  CHECK(with_missing["unavailable"] == true);
+  CHECK(with_missing["matches"].size() == 1);
+
+  // An older index without the summary falls back to streaming the rows.
+  {
+    const std::filesystem::path index_path = application_a / "index.json";
+    Json index_document;
+    {
+      std::ifstream input(index_path);
+      input >> index_document;
+    }
+    index_document.erase("identities");
+    index_document.erase("identities_complete");
+    std::ofstream output(index_path);
+    output << index_document.dump();
+  }
+  Json legacy_match =
+      Call(&query, {{"op", "applications"},
+                    {"run_id", runtime_a_id},
+                    {"candidates", Json::array({application_a_id})}});
+  CHECK(legacy_match["ok"] == true);
+  CHECK(legacy_match["matches"].size() == 1);
+
   Json refused = Call(
       &query,
       {{"op", "describe"}, {"run_id", RunIdByName(catalog, "run_schema3")}});
@@ -732,6 +781,13 @@ int main(int argc, char **argv) {
   CHECK(unimplemented["ok"] == false);
   CHECK(unimplemented["error"].get<std::string>().find("not implemented") !=
         std::string::npos);
+
+  for (const char *selector : {"../run_schema3", "run_schema3/child",
+                               "run_alias", "run_escaped", ""}) {
+    const Json missing =
+        Call(&query, {{"op", "context"}, {"run_id", selector}});
+    CHECK(missing["ok"] == false);
+  }
 
   // The raw reader still holds the invalid value exactly: the catalog's
   // validity contract is about meaning, not about rewriting bytes.

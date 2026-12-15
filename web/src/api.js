@@ -236,6 +236,13 @@ export class Api {
     });
   }
 
+  Applications(runId, signal) {
+    return this._request(
+      `/api/runs/${encodeURIComponent(runId)}/applications`,
+      { signal },
+    );
+  }
+
   Range(query, { signal } = {}) {
     return this._request(`/api/runs/${encodeURIComponent(query.runId)}/range`, {
       params: {

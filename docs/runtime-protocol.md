@@ -671,6 +671,12 @@ entered by key and does not change the configured source or invent a model
 block; a confirmed external context is recorded in `policy_sessions.jsonl` with
 the producer process instance and the gains of its adopted first frame.
 
+`index.json` carries the row counts, loss spans, final `complete` marker and an
+optional bounded summary of distinct known `(runtime_id, session_id)` pairs
+(`identities`, `identities_complete`). Older indexes without the summary remain
+readable; Studio falls back to streaming the rows when it is absent or marked
+incomplete.
+
 `velocity.jsonl` has one row per accepted sampling deadline: `stamp_us`,
 `sample_seq`, `identity_known`, `runtime_id`, `session_id`,
 `latest_state_seq`, `forward` (m/s), `lateral` (m/s) and `yaw` (rad/s). Before

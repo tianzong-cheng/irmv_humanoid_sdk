@@ -121,6 +121,15 @@ struct VelocityLossSpan {
   VelocityLossReason reason{VelocityLossReason::None};
 };
 
+// One runtime/session identity carried by known-identity rows. The index keeps
+// a bounded summary of these pairs so Studio can match an application run to a
+// runtime without scanning the whole stream. A legacy or overflowed summary
+// leaves `identities_complete` false and callers fall back to the rows.
+struct VelocityRecordIdentity {
+  protocol::Id runtime_id{};
+  protocol::Id session_id{};
+};
+
 // One read of a run's velocity stream.
 struct VelocityRecordRange {
   // False when `error` names why the stream could not be read as a whole: an
@@ -142,6 +151,10 @@ struct VelocityRecordRange {
   // the write was cut short. Its bytes are ignored; every complete line before
   // it is still read.
   bool truncated{false};
+  // Distinct known identities recorded by the index. Valid only when
+  // `identities_complete` is true.
+  std::vector<VelocityRecordIdentity> identities;
+  bool identities_complete{false};
 };
 
 // The bounded, non-blocking writer of one application run's velocity stream.
@@ -212,6 +225,14 @@ class VelocityRecorder {
 bool ReadVelocityRange(const std::filesystem::path &run_directory,
                        protocol::TimeUs begin_us, protocol::TimeUs end_us,
                        VelocityRecordRange *range);
+
+// Reads only the metadata/index facts of one application run: schema, loss
+// table, completion marker and the bounded known-identity summary. It never
+// opens `velocity.jsonl`, so it cannot detect a malformed or truncated stream;
+// callers that need the rows or a trusted intact flag use ReadVelocityRange.
+// `identities_complete` is false for an older index that predates the summary.
+bool ReadVelocitySummary(const std::filesystem::path &run_directory,
+                         VelocityRecordRange *summary);
 
 // The streaming form of ReadVelocityRange: one decoded line at a time, with the
 // visitor called for every sample inside the range, and no row vector built.

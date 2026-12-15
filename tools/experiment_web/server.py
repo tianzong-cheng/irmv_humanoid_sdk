@@ -21,7 +21,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .bridge import BridgePool
-from .catalog import CatalogError, paginate, valid_run_id
+from .catalog import CatalogCache, CatalogError, paginate, valid_run_id
 from .layout_store import LayoutError, LayoutStore
 from .live_store import LiveError, LiveReceiver, LiveStore
 from .urdf_model import UrdfError, load_urdf
@@ -120,6 +120,7 @@ class ExperimentWebServer:
             ):
                 raise ValueError(f"the IMU link is not in the URDF: {imu_link}")
         self.pool = BridgePool(self.reader, self.records_root)
+        self.catalog = CatalogCache(self.records_root, self.pool.query)
         self.layouts = LayoutStore(self.data_dir)
         self.live = LiveStore(self.records_root)
         self.live_socket_path = (
@@ -565,22 +566,33 @@ class _Handler(BaseHTTPRequestHandler):
             _error(self, HTTPStatus.BAD_REQUEST, str(error))
 
     def _api_get(self, path: str, params: dict[str, list[str]]) -> None:
-        parts = [part for part in path.split("/") if part]
+        parts = [unquote(part) for part in path.split("/") if part]
         if parts == ["api", "runs"]:
-            reply = self._bridge({"op": "describe"})
-            if reply is None:
+            snapshot = self.app.catalog.snapshot()
+            if snapshot.get("transport_error"):
+                _error(
+                    self,
+                    HTTPStatus.BAD_GATEWAY,
+                    str(snapshot.get("error", "bridge failure")),
+                    str(snapshot.get("request_id", "")),
+                )
                 return
-            if not reply.get("ok"):
-                _json_response(self, HTTPStatus.OK, reply)
+            if not snapshot.get("ok"):
+                _json_response(self, HTTPStatus.OK, snapshot)
                 return
-            runs = reply.get("runs", [])
+            runs = snapshot.get("runs", [])
             page, continuation = paginate(
                 runs, _one(params, "continuation"), _limit(params)
             )
             live = self.app.live.CatalogStatus()
-            for run in page:
-                run["live"] = live.get(run["run_id"], {"active": False, "age_ms": None})
-            reply["runs"] = page
+            reply = dict(snapshot)
+            reply["runs"] = [
+                {
+                    **run,
+                    "live": live.get(run["run_id"], {"active": False, "age_ms": None}),
+                }
+                for run in page
+            ]
             reply.pop("continuation", None)
             if continuation is not None:
                 reply["continuation"] = continuation
@@ -589,7 +601,7 @@ class _Handler(BaseHTTPRequestHandler):
         if parts == ["api", "live", "snapshot"]:
             run_id = _one(params, "run_id")
             if run_id is None or not valid_run_id(run_id):
-                raise CatalogError("the run id is not 32 lower-case hex digits")
+                raise CatalogError("the run selector is not a single directory name")
             signal_ids = _signal_ids(params)
             begin_us = _int_param(params, "begin_us", 0, 0, 2**64 - 1)
             end_us = _int_param(params, "end_us", 2**64 - 1, 1, 2**64 - 1)
@@ -660,7 +672,7 @@ class _Handler(BaseHTTPRequestHandler):
                 _error(
                     self,
                     HTTPStatus.BAD_REQUEST,
-                    "the run id is not 32 lower-case hex digits",
+                    "the run selector is not a single directory name",
                 )
                 return
             self._run_query(run_id, operation, params)
@@ -671,13 +683,38 @@ class _Handler(BaseHTTPRequestHandler):
         self, run_id: str, operation: str, params: dict[str, list[str]]
     ) -> None:
         request: dict = {"run_id": run_id}
+        if operation == "applications":
+            snapshot = self.app.catalog.snapshot()
+            if snapshot.get("transport_error"):
+                _error(
+                    self,
+                    HTTPStatus.BAD_GATEWAY,
+                    str(snapshot.get("error", "bridge failure")),
+                    str(snapshot.get("request_id", "")),
+                )
+                return
+            if not snapshot.get("ok"):
+                _json_response(self, HTTPStatus.OK, snapshot)
+                return
+            candidates = [
+                run["run_id"]
+                for run in snapshot.get("runs", [])
+                if run.get("kind") == "application" and run.get("readable") is True
+            ]
+            reply = self._bridge(
+                {"op": "applications", "run_id": run_id, "candidates": candidates}
+            )
+            if reply is None:
+                return
+            _json_response(self, HTTPStatus.OK, reply)
+            return
         app_run_id = _one(params, "app_run_id")
         if app_run_id is not None:
             if not valid_run_id(app_run_id):
                 _error(
                     self,
                     HTTPStatus.BAD_REQUEST,
-                    "the application run id is not 32 lower-case hex digits",
+                    "the application selector is not a single directory name",
                 )
                 return
             request["app_run_id"] = app_run_id

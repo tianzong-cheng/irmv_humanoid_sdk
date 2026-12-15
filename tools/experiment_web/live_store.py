@@ -45,7 +45,9 @@ class LiveError(ValueError):
 
 def run_id_for_directory(root: Path, directory: Path) -> str:
     relative = directory.resolve().relative_to(root)
-    return hashlib.sha256(relative.as_posix().encode("utf-8")).hexdigest()[:32]
+    if len(relative.parts) != 1 or relative.parts[0] in {".", ".."}:
+        raise LiveError("the live run path is not a direct child of the records root")
+    return relative.parts[0]
 
 
 def _number(value: object) -> float | str:

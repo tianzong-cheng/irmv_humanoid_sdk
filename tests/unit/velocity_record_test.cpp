@@ -44,6 +44,7 @@ using irmv::telemetry::kVelocityFile;
 using irmv::telemetry::kVelocityIndexFile;
 using irmv::telemetry::kVelocityMetadataFile;
 using irmv::telemetry::ReadVelocityRange;
+using irmv::telemetry::ReadVelocitySummary;
 using irmv::telemetry::SampleSchedule;
 using irmv::telemetry::SetVelocityLineWriteHookForTest;
 using irmv::telemetry::VelocityLossReason;
@@ -166,6 +167,8 @@ int DirectoryMetadataAndEmptyStream() {
   CHECK(std::filesystem::is_regular_file(run / std::string(kVelocityFile)));
   CHECK(std::filesystem::file_size(run / std::string(kVelocityFile)) == 0);
   CHECK(ReadIndex(run)["complete"] == false);
+  CHECK(ReadIndex(run)["identities_complete"] == true);
+  CHECK(ReadIndex(run)["identities"].empty());
 
   CHECK(recorder.Stop());
   const nlohmann::json index = ReadIndex(run);
@@ -173,6 +176,8 @@ int DirectoryMetadataAndEmptyStream() {
   CHECK(index["rows_written"] == 0);
   CHECK(index["samples_dropped"] == 0);
   CHECK(index["write_failures"] == 0);
+  CHECK(index["identities_complete"] == true);
+  CHECK(index["identities"].empty());
 
   VelocityRecordRange range;
   CHECK(ReadVelocityRange(run, 0, kNever, &range));
@@ -180,6 +185,8 @@ int DirectoryMetadataAndEmptyStream() {
   CHECK(range.rows.empty());
   CHECK(!range.truncated);
   CHECK(range.complete);
+  CHECK(range.identities_complete);
+  CHECK(range.identities.empty());
 
   // A second recorder in the same parent is a second run, never the same one.
   VelocityRecorder other;
@@ -287,6 +294,41 @@ int IdentityTransitionDoesNotReuse() {
     CHECK(range.rows[2].session_id == MakeId(0x04));
     CHECK(range.rows[2].latest_state_seq == 12);
   }
+  CHECK(range.identities_complete);
+  CHECK(range.identities.size() == 2);
+  if (range.identities.size() == 2) {
+    CHECK(range.identities[0].runtime_id == MakeId(0x01));
+    CHECK(range.identities[0].session_id == MakeId(0x02));
+    CHECK(range.identities[1].runtime_id == MakeId(0x03));
+    CHECK(range.identities[1].session_id == MakeId(0x04));
+  }
+
+  VelocityRecordRange summary;
+  CHECK(ReadVelocitySummary(recorder.run_directory(), &summary));
+  CHECK(summary.ok);
+  CHECK(summary.complete);
+  CHECK(summary.rows.empty());
+  CHECK(summary.identities_complete);
+  CHECK(summary.identities.size() == 2);
+
+  // An older index without the summary remains readable; callers can fall back
+  // to the rows. The summary reader does not need velocity.jsonl.
+  const std::filesystem::path index_path =
+      recorder.run_directory() / std::string(kVelocityIndexFile);
+  nlohmann::json legacy = nlohmann::json::parse(ReadText(index_path));
+  legacy.erase("identities");
+  legacy.erase("identities_complete");
+  {
+    std::ofstream file(index_path, std::ios::binary | std::ios::trunc);
+    file << legacy.dump(2);
+  }
+  std::filesystem::remove(recorder.run_directory() /
+                          std::string(kVelocityFile));
+  VelocityRecordRange legacy_summary;
+  CHECK(ReadVelocitySummary(recorder.run_directory(), &legacy_summary));
+  CHECK(legacy_summary.ok);
+  CHECK(!legacy_summary.identities_complete);
+  CHECK(legacy_summary.identities.empty());
 
   std::filesystem::remove_all(parent);
   return 0;

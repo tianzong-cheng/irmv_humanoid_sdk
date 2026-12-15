@@ -22,6 +22,7 @@ from tools.experiment_web.catalog import (  # noqa: E402
     canonical_records_root,
     paginate,
     resolve_run_directory,
+    valid_run_id,
 )
 from tools.experiment_web.layout_store import (  # noqa: E402
     LayoutError,
@@ -178,6 +179,12 @@ class CatalogPathTest(unittest.TestCase):
             for selector in ("..", "../etc", "/etc", "a/b", ""):
                 with self.assertRaises(CatalogError):
                     resolve_run_directory(resolved, selector)
+
+    def test_run_selector_is_a_single_name(self) -> None:
+        self.assertTrue(valid_run_id("run_1700000000000000"))
+        self.assertTrue(valid_run_id("app_run_20261215T101112_1234-0"))
+        for selector in ("", ".", "..", "../run", "a/b", "a\\b", "/etc", "a\x00b"):
+            self.assertFalse(valid_run_id(selector))
 
     def test_symlink_outside_the_root_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

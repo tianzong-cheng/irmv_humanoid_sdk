@@ -487,6 +487,8 @@ def write_application(
                 "version": 1,
                 "complete": True,
                 "losses": [],
+                "identities_complete": True,
+                "identities": [{"runtime_id": RUNTIME_ID, "session_id": SESSION_ID}],
             }
         ),
         encoding="utf-8",

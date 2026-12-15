@@ -30,9 +30,44 @@ SOURCE_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(SOURCE_ROOT))
 
 from tools.experiment_web.bridge import BridgePool  # noqa: E402
+from tools.experiment_web.catalog import CatalogCache  # noqa: E402
 from tools.experiment_web.live_store import LiveReceiver, LiveStore  # noqa: E402
 
 READER: Path | None = None
+
+
+class CatalogCacheTest(unittest.TestCase):
+    def test_reuses_until_a_run_directory_or_file_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            run = root / "run_a"
+            run.mkdir()
+            (run / "meta.json").write_text("{}", encoding="utf-8")
+            queries = []
+
+            def query(request: dict) -> dict:
+                queries.append(request)
+                return {"ok": True, "runs": [{"run_id": "run_a", "name": "run_a"}]}
+
+            cache = CatalogCache(root, query)
+            self.assertEqual(cache.snapshot()["runs"][0]["run_id"], "run_a")
+            cache.snapshot()
+            self.assertEqual(len(queries), 1)
+            (run / "index.json").write_text("{}", encoding="utf-8")
+            cache.snapshot()
+            self.assertEqual(len(queries), 2)
+            (run / "meta.json").write_text('{"changed":true}', encoding="utf-8")
+            cache.snapshot()
+            self.assertEqual(len(queries), 3)
+            added = root / "run_b"
+            added.mkdir()
+            (added / "meta.json").write_text("{}", encoding="utf-8")
+            cache.snapshot()
+            self.assertEqual(len(queries), 4)
+            (added / "meta.json").unlink()
+            added.rmdir()
+            cache.snapshot()
+            self.assertEqual(len(queries), 5)
 
 
 class LiveSocketPermissionsTest(unittest.TestCase):
@@ -356,6 +391,7 @@ class ServerTest(unittest.TestCase):
         names = {run["name"] for run in catalog["runs"]}
         self.assertIn("run_0001", names)
         self.assertIn("app_run_0001", names)
+        self.assertIn("run_0001", {run["run_id"] for run in catalog["runs"]})
         status, first = call(self.http, "GET", f"{self.url}api/runs?limit=1")
         self.assertEqual(status, 200)
         self.assertEqual(len(first["runs"]), 1)
@@ -411,6 +447,18 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(cursor["series"][0]["value"], 0.2)
 
+    def test_applications_endpoint_matches_once(self) -> None:
+        status, body = call(
+            self.http, "GET", f"{self.url}api/runs/run_0001/applications"
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ok"])
+        self.assertEqual(
+            [match["run_id"] for match in body["matches"]], ["app_run_0001"]
+        )
+        self.assertTrue(body["matches"][0]["association"]["ok"])
+        self.assertTrue(body["unavailable"])
+
     def test_missing_application_stream_is_an_error(self) -> None:
         catalog = self.catalog()
         missing = next(run for run in catalog["runs"] if run["name"] == "app_run_0002")
@@ -448,9 +496,15 @@ class ServerTest(unittest.TestCase):
         self.assertIn("begin_us", body["error"])
 
     def test_refuses_path_shaped_ids(self) -> None:
-        status, body = call(self.http, "GET", f"{self.url}api/runs/2e2e/describe")
+        status, body = call(
+            self.http, "GET", f"{self.url}api/runs/..%2Foutside/describe"
+        )
         self.assertEqual(status, 400)
         self.assertFalse(body["ok"])
+        status, body = call(self.http, "GET", f"{self.url}api/runs/2e2e/describe")
+        self.assertEqual(status, 200)
+        self.assertFalse(body["ok"])
+        self.assertIn("unknown run_id", body["error"])
 
     def test_layout_round_trip_and_validation(self) -> None:
         origin = {"Origin": self.url.rstrip("/")}

@@ -38,6 +38,8 @@ constexpr TimeUs kNeverUs = std::numeric_limits<TimeUs>::max();
 enum class RunKind { Runtime, Application, Unknown };
 
 struct RunEntry {
+  // The browser-facing selector is the validated directory name. `name` is
+  // kept as the display name returned by the catalog.
   std::string id;
   std::string name;
   std::filesystem::path directory;
@@ -122,6 +124,18 @@ bool ReadJsonFile(const std::filesystem::path &path, Json *out) {
   }
   *out = Json::parse(file, nullptr, false);
   return !out->is_discarded();
+}
+
+bool ValidRunSelector(std::string_view selector) {
+  if (selector.empty() || selector == "." || selector == "..") {
+    return false;
+  }
+  if (selector.find('/') != std::string_view::npos ||
+      selector.find('\\') != std::string_view::npos ||
+      selector.find('\0') != std::string_view::npos) {
+    return false;
+  }
+  return !std::filesystem::path(selector).is_absolute();
 }
 
 bool IsWithin(const std::filesystem::path &root,
@@ -682,43 +696,78 @@ Json ApplicationContext(const RunEntry &run, const AppRead &read,
   return context;
 }
 
-Json Association(const Json &runtime_context, const RunEntry &application,
-                 const AppRead &app_read) {
-  Json association;
-  const std::string runtime_boot = BootIdOf(runtime_context["metadata"]);
-  const std::string app_boot = BootIdOf(application.metadata);
-  const bool boot_match =
-      !runtime_boot.empty() && !app_boot.empty() && runtime_boot == app_boot;
-  telemetry::RecordClockIdentity runtime_clock, app_clock;
-  const bool clock_match =
+struct ClockCheck {
+  bool boot_match{false};
+  bool clock_match{false};
+  telemetry::RecordClockIdentity runtime_clock;
+  telemetry::RecordClockIdentity app_clock;
+  std::string runtime_boot;
+  std::string app_boot;
+};
+
+ClockCheck CheckClock(const Json &runtime_context,
+                      const RunEntry &application) {
+  ClockCheck check;
+  check.runtime_boot = BootIdOf(runtime_context["metadata"]);
+  check.app_boot = BootIdOf(application.metadata);
+  check.boot_match = !check.runtime_boot.empty() && !check.app_boot.empty() &&
+                     check.runtime_boot == check.app_boot;
+  check.clock_match =
       telemetry::DecodeRecordClock(ClockOf(runtime_context["metadata"]).dump(),
-                                   &runtime_clock) &&
+                                   &check.runtime_clock) &&
       telemetry::DecodeRecordClock(ClockOf(application.metadata).dump(),
-                                   &app_clock) &&
-      telemetry::SameRecordClock(runtime_clock, app_clock);
-  std::set<std::pair<std::string, std::string>> runtime_identities;
+                                   &check.app_clock) &&
+      telemetry::SameRecordClock(check.runtime_clock, check.app_clock);
+  return check;
+}
+
+std::set<std::pair<std::string, std::string>> RuntimeIdentities(
+    const Json &runtime_context) {
+  std::set<std::pair<std::string, std::string>> identities;
   for (const Json &entry : runtime_context["runtime_identities"]) {
-    runtime_identities.insert({entry.value("runtime_id", std::string()),
-                               entry.value("session_id", std::string())});
+    identities.insert({entry.value("runtime_id", std::string()),
+                       entry.value("session_id", std::string())});
   }
-  bool identity_match = false;
-  for (const telemetry::VelocitySample &row : app_read.range.rows) {
+  return identities;
+}
+
+bool IdentitiesMatch(
+    const std::set<std::pair<std::string, std::string>> &runtime_identities,
+    const telemetry::VelocityRecordRange &range) {
+  // A live run's index can lag the row it just appended. Only a finalized
+  // complete index is authoritative enough to skip the rows.
+  if (range.complete && range.identities_complete) {
+    for (const telemetry::VelocityRecordIdentity &identity : range.identities) {
+      if (runtime_identities.count(
+              {HexId(identity.runtime_id), HexId(identity.session_id)}) > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+  for (const telemetry::VelocitySample &row : range.rows) {
     if (!row.identity_known) {
       continue;
     }
     if (runtime_identities.count(
             {HexId(row.runtime_id), HexId(row.session_id)}) > 0) {
-      identity_match = true;
-      break;
+      return true;
     }
   }
-  association["boot_id_match"] = boot_match;
+  return false;
+}
+
+Json AssociationFrom(const Json &runtime_context, const RunEntry &application,
+                     bool identity_match) {
+  const ClockCheck check = CheckClock(runtime_context, application);
+  Json association;
+  association["boot_id_match"] = check.boot_match;
   association["identity_match"] = identity_match;
-  association["clock_identity_match"] = clock_match;
-  association["ok"] = clock_match && identity_match;
-  if (!clock_match) {
-    association["reason"] = runtime_clock.clock_domain == "simulation" ||
-                                    app_clock.clock_domain == "simulation"
+  association["clock_identity_match"] = check.clock_match;
+  association["ok"] = check.clock_match && identity_match;
+  if (!check.clock_match) {
+    association["reason"] = check.runtime_clock.clock_domain == "simulation" ||
+                                    check.app_clock.clock_domain == "simulation"
                                 ? "simulation clock identity mismatch"
                                 : "boot_id mismatch";
   } else if (!identity_match) {
@@ -726,9 +775,16 @@ Json Association(const Json &runtime_context, const RunEntry &application,
   } else {
     association["reason"] = std::string();
   }
-  association["runtime_boot_id"] = runtime_boot;
-  association["application_boot_id"] = app_boot;
+  association["runtime_boot_id"] = check.runtime_boot;
+  association["application_boot_id"] = check.app_boot;
   return association;
+}
+
+Json Association(const Json &runtime_context, const RunEntry &application,
+                 const AppRead &app_read) {
+  const auto runtime_identities = RuntimeIdentities(runtime_context);
+  return AssociationFrom(runtime_context, application,
+                         IdentitiesMatch(runtime_identities, app_read.range));
 }
 
 bool ParseDecimal(const Json &object, const char *key, std::uint64_t *out) {
@@ -1734,6 +1790,101 @@ struct RecordQuery::Impl {
     root_ok = true;
   }
 
+  bool BuildRun(const std::filesystem::path &directory, RunEntry *out) const {
+    Json metadata;
+    if (!ReadJsonFile(directory / std::string(telemetry::kRecordMetadataFile),
+                      &metadata) ||
+        !metadata.is_object()) {
+      return false;
+    }
+    RunEntry run;
+    run.directory = directory;
+    run.name = directory.filename().string();
+    run.metadata = std::move(metadata);
+    run.id = run.name;
+
+    const std::string schema = StringMember(run.metadata, "schema");
+    if (!schema.empty()) {
+      if (schema != std::string(telemetry::kVelocitySchema)) {
+        run.error = "the run declares unsupported schema " + schema;
+      } else if (run.metadata.value("version", 0U) !=
+                 telemetry::kVelocitySchemaVersion) {
+        run.error = "the run declares application velocity version " +
+                    run.metadata["version"].dump() +
+                    "; this build implements " +
+                    std::to_string(telemetry::kVelocitySchemaVersion);
+      } else {
+        run.kind = RunKind::Application;
+        run.readable = true;
+      }
+    } else if (run.metadata.contains("schema_version") &&
+               run.metadata["schema_version"].is_number_integer()) {
+      if (!SupportedRecordVersion(
+              run.metadata["schema_version"].get<std::uint64_t>())) {
+        run.error = "the run declares schema version " +
+                    run.metadata["schema_version"].dump() +
+                    "; this build reads " + SupportedRecordVersions();
+      } else {
+        run.kind = RunKind::Runtime;
+        const std::filesystem::path index_path =
+            directory / std::string(telemetry::kRecordIndexFile);
+        std::error_code index_code;
+        const auto index_time =
+            std::filesystem::last_write_time(index_path, index_code);
+        const std::uintmax_t index_size =
+            std::filesystem::file_size(index_path, index_code);
+        const std::string key = directory.string();
+        const auto cached = readers.find(key);
+        if (!index_code && cached != readers.end() &&
+            cached->second.index_time == index_time &&
+            cached->second.index_size == index_size) {
+          run.reader = cached->second.reader;
+          run.readable = run.reader != nullptr;
+          if (!run.readable) {
+            run.error = "the run index could not be opened";
+          }
+        } else {
+          auto reader = std::make_shared<telemetry::RecordReader>();
+          std::string open_error;
+          if (telemetry::RecordReader::Open(directory, reader.get(),
+                                            &open_error)) {
+            run.readable = true;
+            run.reader = reader;
+            readers[key] = CachedReader{reader, index_time, index_size};
+          } else {
+            run.error = open_error;
+            readers.erase(key);
+          }
+        }
+      }
+    } else if (run.metadata.contains("schema_version")) {
+      run.error = "the run declares a non-integer schema version";
+    } else {
+      run.error = "the run has no schema identity";
+    }
+    *out = std::move(run);
+    return true;
+  }
+
+  bool LoadRun(const std::string &selector, RunEntry *out) const {
+    if (!root_ok || out == nullptr || !ValidRunSelector(selector)) {
+      return false;
+    }
+    std::error_code code;
+    const std::filesystem::path directory =
+        std::filesystem::canonical(root / selector, code);
+    if (code || !std::filesystem::is_directory(directory, code) || code) {
+      return false;
+    }
+    // Only actual direct children are runs. A symlinked alias inside the root
+    // is not listed and cannot be opened through another name.
+    if (directory.parent_path() != root ||
+        directory.filename() != std::filesystem::path(selector)) {
+      return false;
+    }
+    return BuildRun(directory, out);
+  }
+
   std::vector<RunEntry> Scan() const {
     std::vector<RunEntry> runs;
     if (!root_ok) {
@@ -1750,83 +1901,16 @@ struct RecordQuery::Impl {
       std::error_code canonical_code;
       const std::filesystem::path directory =
           std::filesystem::canonical(iterator->path(), canonical_code);
-      if (canonical_code || !IsWithin(root, directory)) {
-        // A symlink that leaves the configured root is not a run of this
-        // workbench, whatever its name says.
-        continue;
-      }
-      Json metadata;
-      if (!ReadJsonFile(directory / std::string(telemetry::kRecordMetadataFile),
-                        &metadata) ||
-          !metadata.is_object()) {
+      if (canonical_code || !IsWithin(root, directory) ||
+          directory.parent_path() != root ||
+          directory.filename() != iterator->path().filename()) {
+        // A symlink that leaves the configured root, or an alias to another
+        // directory, is not a run of this workbench.
         continue;
       }
       RunEntry run;
-      run.directory = directory;
-      run.name = directory.filename().string();
-      run.metadata = std::move(metadata);
-      run.id = configuration::Sha256(
-                   directory.lexically_relative(root).generic_string())
-                   .substr(0, 32);
-
-      const std::string schema = StringMember(run.metadata, "schema");
-      if (!schema.empty()) {
-        if (schema != std::string(telemetry::kVelocitySchema)) {
-          run.error = "the run declares unsupported schema " + schema;
-        } else if (run.metadata.value("version", 0U) !=
-                   telemetry::kVelocitySchemaVersion) {
-          run.error = "the run declares application velocity version " +
-                      run.metadata["version"].dump() +
-                      "; this build implements " +
-                      std::to_string(telemetry::kVelocitySchemaVersion);
-        } else {
-          run.kind = RunKind::Application;
-          run.readable = true;
-        }
-      } else if (run.metadata.contains("schema_version") &&
-                 run.metadata["schema_version"].is_number_integer()) {
-        if (!SupportedRecordVersion(
-                run.metadata["schema_version"].get<std::uint64_t>())) {
-          run.error = "the run declares schema version " +
-                      run.metadata["schema_version"].dump() +
-                      "; this build reads " + SupportedRecordVersions();
-        } else {
-          run.kind = RunKind::Runtime;
-          const std::filesystem::path index_path =
-              directory / std::string(telemetry::kRecordIndexFile);
-          std::error_code index_code;
-          const auto index_time =
-              std::filesystem::last_write_time(index_path, index_code);
-          const std::uintmax_t index_size =
-              std::filesystem::file_size(index_path, index_code);
-          const std::string key = directory.string();
-          const auto cached = readers.find(key);
-          if (!index_code && cached != readers.end() &&
-              cached->second.index_time == index_time &&
-              cached->second.index_size == index_size) {
-            run.reader = cached->second.reader;
-            run.readable = run.reader != nullptr;
-            if (!run.readable) {
-              run.error = "the run index could not be opened";
-            }
-          } else {
-            auto reader = std::make_shared<telemetry::RecordReader>();
-            std::string open_error;
-            if (telemetry::RecordReader::Open(directory, reader.get(),
-                                              &open_error)) {
-              run.readable = true;
-              run.reader = reader;
-              readers[key] = CachedReader{reader, index_time, index_size};
-            } else {
-              run.error = open_error;
-              readers.erase(key);
-            }
-          }
-        }
-      } else if (run.metadata.contains("schema_version")) {
-        run.error = "the run declares a non-integer schema version";
-      } else {
-        run.error = "the run has no schema identity";
+      if (!BuildRun(directory, &run)) {
+        continue;
       }
       runs.push_back(std::move(run));
     }
@@ -1837,14 +1921,86 @@ struct RecordQuery::Impl {
     return runs;
   }
 
-  static const RunEntry *Find(const std::vector<RunEntry> &runs,
-                              const std::string &id) {
-    for (const RunEntry &run : runs) {
-      if (run.id == id) {
-        return &run;
-      }
+  std::string MatchApplications(const std::string &request_id,
+                                const RunEntry &runtime,
+                                const Json &request) const {
+    if (runtime.kind != RunKind::Runtime) {
+      return ErrorReply(request_id, "application matching needs a runtime run");
     }
-    return nullptr;
+    if (!request.contains("candidates") || !request["candidates"].is_array()) {
+      return ErrorReply(request_id, "candidates must be an array of run names");
+    }
+    const Json runtime_context = RuntimeContext(runtime, false);
+    const auto runtime_identities = RuntimeIdentities(runtime_context);
+    Json matches = Json::array();
+    bool unavailable = false;
+    std::set<std::string> seen;
+    for (const Json &entry : request["candidates"]) {
+      if (!entry.is_string()) {
+        unavailable = true;
+        continue;
+      }
+      const std::string name = entry.get<std::string>();
+      if (!seen.insert(name).second) {
+        continue;
+      }
+      RunEntry candidate;
+      if (!LoadRun(name, &candidate) ||
+          candidate.kind != RunKind::Application || !candidate.readable) {
+        unavailable = true;
+        continue;
+      }
+      // Clock/boot metadata rejects another boot before any identity data is
+      // read. The index summary is enough for current runs; older runs fall
+      // back to streaming rows until the first match.
+      if (!CheckClock(runtime_context, candidate).clock_match) {
+        continue;
+      }
+      telemetry::VelocityRecordRange summary;
+      if (!telemetry::ReadVelocitySummary(candidate.directory, &summary)) {
+        unavailable = true;
+        continue;
+      }
+      bool identity_match = false;
+      if (summary.complete && summary.identities_complete) {
+        identity_match = IdentitiesMatch(runtime_identities, summary);
+      } else {
+        telemetry::VelocityRecordRange stream_summary;
+        const bool ok = telemetry::VisitVelocityRange(
+            candidate.directory, 0, kNeverUs,
+            [&runtime_identities,
+             &identity_match](const telemetry::VelocitySample &sample) {
+              if (!sample.identity_known) {
+                return true;
+              }
+              if (runtime_identities.count({HexId(sample.runtime_id),
+                                            HexId(sample.session_id)}) > 0) {
+                identity_match = true;
+                return false;
+              }
+              return true;
+            },
+            &stream_summary);
+        if (!ok) {
+          unavailable = true;
+          continue;
+        }
+      }
+      if (!identity_match) {
+        continue;
+      }
+      Json match;
+      match["run_id"] = candidate.id;
+      match["name"] = candidate.name;
+      match["association"] = AssociationFrom(runtime_context, candidate, true);
+      matches.push_back(std::move(match));
+    }
+    Json reply;
+    reply["request_id"] = request_id;
+    reply["ok"] = true;
+    reply["matches"] = std::move(matches);
+    reply["unavailable"] = unavailable;
+    return reply.dump(-1, ' ', false, Json::error_handler_t::replace);
   }
 };
 
@@ -1872,14 +2028,12 @@ std::string RecordQuery::Execute(std::string_view request_json) {
   const std::string run_id = StringMember(request, "run_id");
   const std::string app_run_id = StringMember(request, "app_run_id");
 
-  const std::vector<RunEntry> runs = impl_->Scan();
-  const std::string revision = CatalogRevision(runs);
-
   if (op == "describe" && run_id.empty()) {
+    const std::vector<RunEntry> runs = impl_->Scan();
     Json reply;
     reply["request_id"] = request_id;
     reply["ok"] = true;
-    reply["catalog_revision"] = revision;
+    reply["catalog_revision"] = CatalogRevision(runs);
     Json catalog = Json::array();
     for (const RunEntry &run : runs) {
       Json entry;
@@ -1911,22 +2065,27 @@ std::string RecordQuery::Execute(std::string_view request_json) {
   }
 
   if (op != "describe" && op != "context" && op != "range" && op != "cursor" &&
-      op != "events") {
+      op != "events" && op != "applications") {
     return ErrorReply(request_id,
                       "op '" + op + "' is not implemented by this build");
   }
   if (run_id.empty()) {
     return ErrorReply(request_id, "the request has no run_id");
   }
-  const RunEntry *run = Impl::Find(runs, run_id);
-  if (run == nullptr) {
+  RunEntry run_storage;
+  if (!impl_->LoadRun(run_id, &run_storage)) {
     return ErrorReply(request_id, "unknown run_id");
   }
+  const RunEntry *run = &run_storage;
   if (!run->readable) {
     return ErrorReply(request_id, run->error.empty() ? "the run is not readable"
                                                      : run->error);
   }
+  if (op == "applications") {
+    return impl_->MatchApplications(request_id, *run, request);
+  }
 
+  RunEntry app_storage;
   const RunEntry *app = nullptr;
   if (run->kind == RunKind::Application) {
     if (!app_run_id.empty() && app_run_id != run_id) {
@@ -1936,10 +2095,11 @@ std::string RecordQuery::Execute(std::string_view request_json) {
     }
     app = run;
   } else if (!app_run_id.empty()) {
-    app = Impl::Find(runs, app_run_id);
-    if (app == nullptr || app->kind != RunKind::Application) {
+    if (!impl_->LoadRun(app_run_id, &app_storage) ||
+        app_storage.kind != RunKind::Application) {
       return ErrorReply(request_id, "unknown application run_id");
     }
+    app = &app_storage;
     if (!app->readable) {
       return ErrorReply(request_id, app->error.empty()
                                         ? "the application run is not readable"
@@ -1978,7 +2138,6 @@ std::string RecordQuery::Execute(std::string_view request_json) {
     Json reply;
     reply["request_id"] = request_id;
     reply["ok"] = true;
-    reply["catalog_revision"] = revision;
     reply["series"] = Json::array();
     reply["events"] = Json::array();
     reply["integrity"] = context["integrity"];
@@ -2048,7 +2207,6 @@ std::string RecordQuery::Execute(std::string_view request_json) {
     Json reply;
     reply["request_id"] = request_id;
     reply["ok"] = true;
-    reply["catalog_revision"] = revision;
     reply["series"] = Json::array();
     reply["events"] = std::move(events);
     reply["integrity"] = {
@@ -2110,7 +2268,6 @@ std::string RecordQuery::Execute(std::string_view request_json) {
     Json reply;
     reply["request_id"] = request_id;
     reply["ok"] = true;
-    reply["catalog_revision"] = revision;
     reply["series"] = std::move(series);
     reply["events"] = Json::array();
     reply["integrity"] =
@@ -2174,7 +2331,6 @@ std::string RecordQuery::Execute(std::string_view request_json) {
   Json reply;
   reply["request_id"] = request_id;
   reply["ok"] = true;
-  reply["catalog_revision"] = revision;
   reply["series"] = std::move(series);
   reply["events"] = Json::array();
   reply["integrity"] = std::move(integrity);

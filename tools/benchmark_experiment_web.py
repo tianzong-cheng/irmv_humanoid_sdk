@@ -17,7 +17,6 @@ and the live refresh; this script reports the service-side latency only.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
 import os
@@ -227,8 +226,10 @@ def rss_kb(pid: int) -> int:
 
 
 def run_id(root: Path, run: Path) -> str:
-    relative = run.resolve().relative_to(root.resolve()).as_posix()
-    return hashlib.sha256(relative.encode()).hexdigest()[:32]
+    relative = run.resolve().relative_to(root.resolve())
+    if len(relative.parts) != 1:
+        raise ValueError("benchmark run is not a direct child of the records root")
+    return relative.parts[0]
 
 
 def percentile(values: list[float], fraction: float) -> float:
