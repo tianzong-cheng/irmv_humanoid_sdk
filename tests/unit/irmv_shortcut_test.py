@@ -83,8 +83,10 @@ class ShortcutTest(unittest.TestCase):
     def test_authorization_and_namespace(self):
         for args in (
             ("sdk",),
+            ("studio",),
+            ("sim",),
             ("start",),
-            ("sdk", "--arm-real", "extra"),
+            ("start", "--arm-real", "extra"),
             ("stop", "extra"),
         ):
             self.invoke(*args, success=False)
@@ -95,15 +97,11 @@ class ShortcutTest(unittest.TestCase):
     def test_socketcan_unavailable(self):
         self.mock("python3", "exit 1")
         self.invoke("start", "--arm-real", success=False)
-        self.invoke("sdk", "--arm-real", success=False)
         self.assertEqual(self.log.read_text(), "")
-        self.invoke("studio")
 
     def test_start_reuse_and_stop(self):
         self.invoke("start", "--arm-real")
         self.assertIn("socket.CAN_RAW", (self.root / "probe").read_text())
-        self.invoke("studio")
-        self.invoke("sdk", "--arm-real", success=False)
         self.invoke("stop")
         self.invoke("stop")
         studio, sdk, stop_sdk, stop_studio = self.log.read_text().splitlines()
@@ -128,9 +126,7 @@ class ShortcutTest(unittest.TestCase):
         custom = self.root / "custom.json"
         custom.touch()
         self.env["IRMV_CONFIG"] = str(custom)
-        self.invoke("studio")
         self.invoke("start", "--arm-real")
-        self.invoke("sdk", "--arm-real", success=False)
         studio, restore, sdk = self.log.read_text().splitlines()
         self.assertIn("--unit=irmv-studio", studio)
         self.assertEqual(
@@ -143,14 +139,17 @@ class ShortcutTest(unittest.TestCase):
     def test_restore_failure_blocks_sdk(self):
         file = self.pin_adapters()
         self.env["CAN_STATUS"] = "1"
-        self.invoke("sdk", "--arm-real", success=False)
-        self.assertIn("irmv-can-netns apply", self.log.read_text())
-        self.assertNotIn("systemd-run", self.log.read_text())
+        self.invoke("start", "--arm-real", success=False)
+        log = self.log.read_text()
+        self.assertIn("irmv-can-netns apply", log)
+        self.assertNotIn("--arm-real", log)
+        self.assertNotIn("irmv-sdk-real", log)
         self.log.write_text("")
         for contents in ("", "not-an-id", "ABCDEF01\n--config"):
             file.write_text(contents)
-            self.invoke("sdk", "--arm-real", success=False)
-        self.assertEqual(self.log.read_text(), "")
+            self.invoke("start", "--arm-real", success=False)
+        self.assertNotIn("--arm-real", self.log.read_text())
+        self.assertNotIn("irmv-sdk-real", self.log.read_text())
 
     def test_optional_studio_files(self):
         light = self.root / "light"
@@ -160,10 +159,10 @@ class ShortcutTest(unittest.TestCase):
             (folder / "irmv_v3_fixed_neck.urdf").write_text("same robot")
         (description / "meshes/torso.stl").write_bytes(b"original")
         self.env["IRMV_STUDIO_LIGHT_DIR"] = str(light)
-        self.invoke("studio", success=False)
+        self.invoke("start", "--arm-real", success=False)
         self.assertEqual(self.log.read_text(), "")
         (light / "meshes/torso.stl").write_bytes(b"light")
-        self.invoke("studio")
+        self.invoke("start", "--arm-real")
         self.assertIn(
             f"BindReadOnlyPaths={light}/meshes:{description}/meshes",
             self.log.read_text(),

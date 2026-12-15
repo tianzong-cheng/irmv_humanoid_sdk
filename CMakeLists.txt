@@ -697,6 +697,12 @@ add_test(
 )
 set_tests_properties(irmv_shortcut_test PROPERTIES LABELS core TIMEOUT 30)
 
+add_test(
+  NAME irmv_sim_shortcut_test
+  COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/unit/irmv_sim_shortcut_test.py"
+)
+set_tests_properties(irmv_sim_shortcut_test PROPERTIES LABELS core TIMEOUT 30)
+
 # The policy math is pure: it reads a frozen contract, one snapshot and one
 # model action. The fixtures it is exercised against are the very documents the
 # contract test parses.
@@ -1959,6 +1965,14 @@ if(TARGET application)
     install(TARGETS simulation_normalize RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
     install(PROGRAMS tools/sim_launch.py tools/prepare_simulation_asset.py
       DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    if(NOT IRMV_INSTALL_PACKAGING)
+      set(IRMV_INSTALL_MODE "sim")
+      configure_file(
+        "${PROJECT_SOURCE_DIR}/tools/irmv"
+        "${CMAKE_CURRENT_BINARY_DIR}/irmv-sim" @ONLY)
+      install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/irmv-sim"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}" RENAME irmv)
+    endif()
     install(DIRECTORY tools/simulation DESTINATION "${CMAKE_INSTALL_BINDIR}"
       FILES_MATCHING PATTERN "*.py")
     install(FILES

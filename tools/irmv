@@ -8,7 +8,9 @@ sdk_user='@IRMV_SERVICE_USER@'
 sdk_group='@IRMV_SERVICE_GROUP@'
 device_group='@IRMV_DEVICE_GROUP@'
 config='@IRMV_LAUNCH_CONFIG@'
-if [[ $sdk_user == @* ]]; then
+install_mode='@IRMV_INSTALL_MODE@'
+if [[ $install_mode == @* ]]; then
+    install_mode=source
     sdk_user=irmv-sdk
     sdk_group=irmv-sdk
     device_group=irmv-devices
@@ -26,14 +28,22 @@ ns=/run/netns/irmv-dds
 usage() {
     cat <<'EOF'
 Usage:
-  irmv start --arm-real   Start Studio if needed, then the interactive Real SDK
-  irmv studio             Start Studio if needed and print its URL
-  irmv sdk --arm-real     Start only the interactive Real SDK with live telemetry
-  irmv stop               Stop the Real SDK, then Studio
-  irmv status             Show both service states
+  irmv start --arm-real      Start Studio if needed, then the interactive Real SDK
+  irmv start --sim [options] Start the installed Sim SDK in the foreground
+  irmv stop                  Stop the Real SDK, then Studio
+  irmv status                Show both service states
+
+Sim options:
+  --config PATH       Override the installed run configuration
+  --simulation PATH   Override the installed simulation profile
+  --domain N          Override the configured DDS domain
+  --stop-all          Close the runtime-only session after application exit
+  --headless          Do not open the native viewer
+  --camera-follow     Start with the camera following the robot base
+  --no-shadow         Disable ground shadows
 
 --arm-real authorizes motor activation when startup checks pass.
-Studio stays running after SDK exit.
+Studio stays running after Real SDK exit.
 EOF
 }
 fail() { echo "irmv: $*" >&2; exit 1; }
@@ -129,6 +139,87 @@ start_sdk() {
         "$bin/irmv-sdk" --config "$config" \
         --require-network-namespace "$ns" --arm-real --web --stop-all --locomotion-source none
 }
+sim_prefix() {
+    if [[ $install_mode == source ]]; then
+        if [[ -n ${IRMV_SIM_PREFIX:-} ]]; then
+            realpath -m "$IRMV_SIM_PREFIX"
+        else
+            printf '%s\n' "$HOME/.local/irmv-sim"
+        fi
+        return
+    fi
+    if [[ -n ${IRMV_SIM_PREFIX:-} ]]; then
+        realpath -m "$IRMV_SIM_PREFIX"
+    else
+        dirname "$bin"
+    fi
+}
+sim_start() {
+    if [[ $install_mode == real ]]; then
+        fail 'This is a Real installation; use irmv start --arm-real'
+    fi
+    local prefix config simulation= domain= stop_all=0 headless=0
+    local camera_follow=0 no_shadow=0
+    prefix=$(sim_prefix)
+    prefix=$(realpath -m "$prefix")
+    config="$prefix/etc/irmv/run.json"
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --config)
+                [[ $# -ge 2 ]] || fail 'irmv start --sim: --config requires a path'
+                config=$(realpath -m "$2")
+                shift 2 ;;
+            --simulation)
+                [[ $# -ge 2 ]] || fail 'irmv start --sim: --simulation requires a path'
+                simulation=$(realpath -m "$2")
+                [[ -f $simulation ]] || fail "Simulation profile not found: $simulation"
+                shift 2 ;;
+            --domain)
+                [[ $# -ge 2 && $2 =~ ^[0-9]+$ ]] || fail 'irmv start --sim: --domain requires a number'
+                domain=$2
+                shift 2 ;;
+            --stop-all)
+                stop_all=1
+                shift ;;
+            --headless)
+                headless=1
+                shift ;;
+            --camera-follow)
+                camera_follow=1
+                shift ;;
+            --no-shadow)
+                no_shadow=1
+                shift ;;
+            -h|--help)
+                usage
+                return 0 ;;
+            *)
+                fail "Usage: irmv start --sim [options]" ;;
+        esac
+    done
+    if (( headless && (camera_follow || no_shadow) )); then
+        fail '--camera-follow and --no-shadow require the viewer; drop --headless'
+    fi
+    [[ -x "$prefix/bin/irmv-sdk" ]] ||
+        fail "Missing installed program: $prefix/bin/irmv-sdk"
+    [[ -f "$config" ]] || fail "Missing run configuration: $config"
+    if [[ -z $simulation ]]; then
+        if [[ -f "$prefix/etc/irmv/simulation.json" ]]; then
+            simulation="$prefix/etc/irmv/simulation.json"
+        elif [[ -f "$prefix/etc/irmv/simulation/simulation.json" ]]; then
+            simulation="$prefix/etc/irmv/simulation/simulation.json"
+        else
+            fail "No simulation profile in $prefix/etc/irmv; pass --simulation PATH"
+        fi
+    fi
+    local -a sdk_args=(--config "$config" --simulation "$simulation" --web)
+    (( headless )) || sdk_args+=(--viewer)
+    [[ -z $domain ]] || sdk_args+=(--domain "$domain")
+    (( stop_all )) && sdk_args+=(--stop-all)
+    (( camera_follow )) && sdk_args+=(--camera-follow)
+    (( no_shadow )) && sdk_args+=(--no-shadow)
+    exec "$prefix/bin/irmv-sdk" "${sdk_args[@]}"
+}
 stop_service() {
     local unit="$1.service" state
     state=$(systemctl show -p ActiveState --value "$unit") || fail "Cannot check $unit"
@@ -144,20 +235,32 @@ stop_service() {
     echo "$unit stopped"
 }
 case "${1:-}" in
-    start|sdk)
-        [[ $# == 2 && $2 == --arm-real ]] || fail "Usage: irmv $1 --arm-real"
-        check_sdk
-        if [[ $1 == start ]]; then start_studio; fi
-        start_sdk ;;
-    studio)
-        [[ $# == 1 ]] || fail 'Usage: irmv studio'
-        start_studio ;;
+    start)
+        if [[ $# == 2 && $2 == --arm-real ]]; then
+            if [[ $install_mode == sim ]]; then
+                fail 'This is a Sim installation; use irmv start --sim'
+            fi
+            check_sdk
+            start_studio
+            start_sdk
+        elif [[ ${2:-} == --sim ]]; then
+            shift 2
+            sim_start "$@"
+        else
+            fail 'Usage: irmv start --arm-real | irmv start --sim [options]'
+        fi ;;
     stop)
         [[ $# == 1 ]] || fail 'Usage: irmv stop'
+        if [[ $install_mode == sim ]]; then
+            fail 'This is a Sim installation; only irmv start --sim is available'
+        fi
         stop_service irmv-sdk-real
         stop_service irmv-studio ;;
     status)
         [[ $# == 1 ]] || fail 'Usage: irmv status'
+        if [[ $install_mode == sim ]]; then
+            fail 'This is a Sim installation; only irmv start --sim is available'
+        fi
         for unit in irmv-studio irmv-sdk-real; do
             printf '%s: ' "$unit"
             systemctl is-active "$unit.service" || true

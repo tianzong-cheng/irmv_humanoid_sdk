@@ -69,6 +69,15 @@ python3 tools/install_sdk.py real --check-only --dry-run
 python3 tools/install_sdk.py real --rollback
 ```
 
+Real and Sim installs, updates and rollbacks all use this one script; `irmv`
+only launches the installed SDK. Link the installed Sim entry once to use the
+same `irmv` command from any directory:
+
+```bash
+ln -s ~/.local/irmv-sim/bin/irmv ~/.local/bin/irmv
+irmv start --sim
+```
+
 A first install needs `--config-dir` with `run.json`, `instance.json` and
 `model.json` (plus `simulation.json` for Sim). An update reuses the existing
 `etc/irmv`, keeps operator assets under `share/irmv` that the new package does
@@ -98,6 +107,18 @@ sdk=/path/to/sim-sdk
 "$sdk/bin/irmv-sdk" --config "$sdk/etc/irmv/run.json" \
   --simulation "$sdk/etc/irmv/simulation.json" --web --viewer
 ```
+
+The installed `bin/irmv start --sim` fills in the installed
+`etc/irmv/run.json` and the simulation profile (`etc/irmv/simulation.json`,
+falling back to the installed preparation profile
+`etc/irmv/simulation/simulation.json`), always starts Studio (`--web`), and
+opens the viewer by default. Pass `--headless` to skip the viewer, or
+`--config`, `--simulation`, `--domain`, `--stop-all`, `--camera-follow` and
+`--no-shadow` to override the defaults. Local policy selection stays in
+`run.json`. Each installed `irmv` is bound to its installation mode: a Sim
+install rejects `start --arm-real`, and a Real install rejects `start --sim`;
+only the source checkout copy can target either prefix via `IRMV_PREFIX` or
+`IRMV_SIM_PREFIX`.
 
 Both packages include Studio. Sim `--web` starts a local Studio. Real `--web`
 only sends telemetry to the [separate host Studio service](packaging/README.md#live-studio).

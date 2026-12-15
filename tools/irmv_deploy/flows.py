@@ -456,6 +456,9 @@ def _verify(
         runner.run([str(launcher), "--help"], user=identity.service_user, capture=True)
     else:
         runner.run([str(launcher), "--help"], capture=True)
+        sim_entry = prefix / "bin/irmv"
+        if sim_entry.is_file():
+            runner.run([str(sim_entry), "--help"], capture=True)
 
 
 def _rollback(
@@ -735,6 +738,8 @@ def run_sim(args: argparse.Namespace) -> int:
         layout.prune_versions(runner, versions_dir, args.keep, version_dir, sudo=False)
         print(f"installed {version_dir.name} at {prefix}")
         print(f"configured run file: {prefix}/etc/irmv/run.json")
+        print(f"start: {prefix}/bin/irmv start --sim")
+        print(f"update: python3 {source}/tools/install_sdk.py sim")
         return 0
     finally:
         shutil.rmtree(staging, ignore_errors=True)

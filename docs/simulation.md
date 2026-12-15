@@ -71,10 +71,14 @@ assumption differs, so mixed pairs never match. Build `robot_runtime`,
 manifest is refused by configure rather than silently accepted.
 
 
-For daily use, install the `sim` preset as described in the
+For daily use, install or update the `sim` preset with
+`python3 tools/install_sdk.py sim` as described in the
 [README](../README.md#launch-an-installed-sdk), provision `run.json` as
-`etc/irmv/run.json` with its instance and model links intact. Pass a separate
-`simulation.json` on each launch. Only the instance's `robot_model` link is
+`etc/irmv/run.json` with its instance and model links intact. The installed
+`bin/irmv start --sim` command is the daily launch entry point: it uses the
+installed config, simulation profile and Studio, and opens the viewer unless
+`--headless` is given. Pass a separate `simulation.json` on each launch when
+not using the installed default. Only the instance's `robot_model` link is
 used, so the same run can also describe a physical robot.
 Declare the robot description once in
 `model.json` as `urdf_path` (resolved against that file) with `imu_link`. The
