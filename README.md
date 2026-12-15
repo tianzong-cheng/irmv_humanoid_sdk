@@ -57,9 +57,11 @@ another preset. These commands use the standard `bin`, `etc`, `lib` and
 
 ### One-key install or update
 
-The installer pulls the pinned Real submodules, verifies their commits and
-vendor digests, builds, stages a version directory, preserves operator
-configuration and switches the stable prefix symlink. Real host provisioning is
+The installer pulls the pinned submodules (Real: hardware and robot
+description; Sim: robot description only), verifies their commits and vendor
+digests, builds, stages a version directory, preserves operator configuration
+and switches the stable prefix symlink. `--skip-submodules` skips the update
+for either mode and verifies the existing checkout. Real host provisioning is
 idempotent and never arms motion.
 
 ```bash
@@ -70,11 +72,14 @@ python3 tools/install_sdk.py real --rollback
 ```
 
 Real and Sim installs, updates and rollbacks all use this one script; `irmv`
-only launches the installed SDK. Link the installed Sim entry once to use the
-same `irmv` command from any directory:
+only launches the installed SDK. The installer creates or updates
+`~/.local/bin/irmv` to point at `<prefix>/bin/irmv` by default and prints a
+note when that directory is not on `PATH`. Pass `--link PATH` to choose a
+different symlink path, or `--no-link` to skip it. Installing both prefixes on
+one machine makes the symlink point at the most recent install.
 
 ```bash
-ln -s ~/.local/irmv-sim/bin/irmv ~/.local/bin/irmv
+python3 tools/install_sdk.py sim
 irmv start --sim
 ```
 

@@ -236,6 +236,68 @@ class ConfigAssetTest(unittest.TestCase):
             flows._migrate_config(self.args, self.source, self.version, None)
 
 
+class SubmoduleOptionTest(unittest.TestCase):
+    def test_skip_submodules_is_shared_by_both_modes(self):
+        from install_sdk import build_parser
+
+        parser = build_parser()
+        for mode in ("real", "sim"):
+            args = parser.parse_args([mode, "--skip-submodules"])
+            self.assertTrue(args.skip_submodules)
+
+    def test_sim_submodule_url_is_parsed_from_gitmodules(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            (source / ".gitmodules").write_text(
+                '[submodule "deps/irmv_control"]\n'
+                "\tpath = deps/irmv_control\n"
+                "\turl = git@example:control.git\n"
+                '[submodule "deps/irmv-humanoid-v3-description"]\n'
+                "\tpath = deps/irmv-humanoid-v3-description\n"
+                "\turl = git@example:description.git\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                flows._submodule_url(source, flows.DESCRIPTION_SUBMODULE),
+                "git@example:description.git",
+            )
+            self.assertIsNone(flows._submodule_url(source, "deps/missing"))
+
+
+class LinkTest(unittest.TestCase):
+    def test_default_link_can_be_disabled_or_overridden(self):
+        self.assertEqual(flows._link_path(Namespace()), Path.home() / ".local/bin/irmv")
+        self.assertIsNone(flows._link_path(Namespace(no_link=True)))
+        self.assertEqual(
+            flows._link_path(Namespace(link="~/bin/irmv")),
+            Path("~/bin/irmv").expanduser().absolute(),
+        )
+
+    def test_existing_regular_file_is_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as directory:
+            link = Path(directory) / "irmv"
+            flows._check_link_path(link)
+            link.write_text("user file", encoding="utf-8")
+            with self.assertRaisesRegex(layout.LayoutError, "not a symlink"):
+                flows._check_link_path(link)
+            link.unlink()
+            link.symlink_to("/opt/irmv/bin/irmv")
+            flows._check_link_path(link)
+
+    def test_link_launcher_creates_symlink(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prefix = root / "prefix"
+            (prefix / "bin").mkdir(parents=True)
+            (prefix / "bin/irmv").write_text("#!/bin/sh\n", encoding="utf-8")
+            link = root / "dotlocal/bin/irmv"
+            flows._link_launcher(
+                Runner(verbose=False), Namespace(link=str(link)), prefix
+            )
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(link.resolve(), (prefix / "bin/irmv").resolve())
+
+
 class ManifestTest(unittest.TestCase):
     def test_manifest_round_trip(self):
         with tempfile.TemporaryDirectory() as directory:

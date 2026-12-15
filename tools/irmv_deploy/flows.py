@@ -28,6 +28,48 @@ def _prefix(args: argparse.Namespace) -> Path:
     return Path(args.prefix).expanduser().absolute()
 
 
+def _link_path(args: argparse.Namespace) -> Path | None:
+    if getattr(args, "no_link", False):
+        return None
+    value = getattr(args, "link", None)
+    if value:
+        return Path(value).expanduser().absolute()
+    return Path.home() / ".local" / "bin" / "irmv"
+
+
+def _check_link_path(link: Path | None) -> None:
+    if link is None or link.is_symlink():
+        return
+    if link.exists():
+        raise LayoutError(
+            f"{link} exists and is not a symlink; pass --link PATH or --no-link"
+        )
+
+
+def _link_launcher(runner: Runner, args: argparse.Namespace, prefix: Path) -> None:
+    link = _link_path(args)
+    if link is None:
+        return
+    target = prefix / "bin" / "irmv"
+    if not target.is_file():
+        raise LayoutError(f"installed launcher is missing: {target}")
+    _check_link_path(link)
+    if not link.parent.exists():
+        runner.run(["mkdir", "-p", str(link.parent)], sudo=False)
+    runner.run(["ln", "-sfn", str(target), str(link)], sudo=False)
+    if not link.is_symlink() or link.resolve() != target.resolve():
+        raise LayoutError(f"cannot create launcher symlink: {link} -> {target}")
+    print(f"linked: {link} -> {target}")
+    directory = os.path.abspath(link.parent)
+    entries = {
+        os.path.abspath(os.path.expanduser(entry))
+        for entry in os.environ.get("PATH", "").split(os.pathsep)
+        if entry
+    }
+    if directory not in entries:
+        print(f"note: add {directory} to PATH to run `{link.name}`")
+
+
 def _versions_dir(args: argparse.Namespace, prefix: Path) -> Path:
     if getattr(args, "versions_dir", None):
         return Path(args.versions_dir).expanduser().absolute()
@@ -81,6 +123,9 @@ def _revision(runner: Runner, source: Path) -> tuple[str, bool]:
     return revision, bool(status.strip())
 
 
+DESCRIPTION_SUBMODULE = "deps/irmv-humanoid-v3-description"
+
+
 def _submodule_urls(source: Path) -> list[str]:
     path = source / ".gitmodules"
     if not path.is_file():
@@ -91,6 +136,30 @@ def _submodule_urls(source: Path) -> list[str]:
         if stripped.startswith("url ="):
             urls.append(stripped.split("=", 1)[1].strip())
     return urls
+
+
+def _submodule_url(source: Path, module_path: str) -> str | None:
+    path = source / ".gitmodules"
+    if not path.is_file():
+        return None
+    current: dict[str, str] = {}
+    entries: list[dict[str, str]] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[submodule"):
+            if current:
+                entries.append(current)
+            current = {}
+        elif stripped.startswith("path =") and current is not None:
+            current["path"] = stripped.split("=", 1)[1].strip()
+        elif stripped.startswith("url =") and current is not None:
+            current["url"] = stripped.split("=", 1)[1].strip()
+    if current:
+        entries.append(current)
+    for entry in entries:
+        if entry.get("path") == module_path:
+            return entry.get("url")
+    return None
 
 
 def _preflight_common(args: argparse.Namespace, runner: Runner, source: Path) -> None:
@@ -112,6 +181,7 @@ def _preflight_common(args: argparse.Namespace, runner: Runner, source: Path) ->
         layout.check_config_dir(config_dir)
     if not _prefix(args).is_absolute():
         raise LayoutError("the install prefix must be absolute")
+    _check_link_path(_link_path(args))
 
 
 def _check_submodule_access(runner: Runner, source: Path) -> None:
@@ -151,6 +221,73 @@ def _update_submodules(runner: Runner, source: Path, skip: bool) -> None:
         ],
         cwd=source,
     )
+
+
+def _verify_description_submodule(runner: Runner, source: Path, required: bool) -> None:
+    checkout = source / DESCRIPTION_SUBMODULE
+    listing = runner.capture(
+        ["git", "-C", str(source), "ls-tree", "HEAD", DESCRIPTION_SUBMODULE]
+    ).strip()
+    if not listing:
+        if required:
+            raise LayoutError(
+                f"{DESCRIPTION_SUBMODULE} is not recorded as a gitlink in {source}"
+            )
+        return
+    expected = listing.split()[2]
+    if not (checkout / ".git").exists():
+        if required:
+            raise LayoutError(
+                f"submodule update did not initialize {DESCRIPTION_SUBMODULE}"
+            )
+        _log(f"robot-description submodule is not initialized at {checkout}")
+        return
+    actual = runner.capture(["git", "-C", str(checkout), "rev-parse", "HEAD"]).strip()
+    if actual != expected:
+        raise LayoutError(
+            f"{DESCRIPTION_SUBMODULE} checkout {actual} does not match pinned "
+            f"{expected}; run git submodule update --init --recursive"
+        )
+
+
+def _update_sim_submodules(runner: Runner, source: Path, skip: bool) -> None:
+    if skip:
+        _log("skipping submodule update; verifying the existing checkout")
+    else:
+        url = _submodule_url(source, DESCRIPTION_SUBMODULE)
+        if url is None:
+            raise LayoutError(
+                f"{DESCRIPTION_SUBMODULE} has no URL in {source / '.gitmodules'}"
+            )
+        _log(f"checking robot-description access: {url}")
+        result = runner.run(
+            ["git", "-C", str(source), "ls-remote", "--", url],
+            check=False,
+            capture=True,
+            timeout=30,
+        )
+        if result.returncode != 0:
+            detail = result.stderr.strip() or result.stdout.strip()
+            raise LayoutError(
+                f"cannot access {url}; load the SSH key or use --skip-submodules "
+                f"with an existing checkout. {detail}"
+            )
+        _log("updating the pinned robot-description submodule")
+        runner.run(
+            [
+                "git",
+                "-C",
+                str(source),
+                "submodule",
+                "update",
+                "--init",
+                "--recursive",
+                "--",
+                DESCRIPTION_SUBMODULE,
+            ],
+            capture=False,
+        )
+    _verify_description_submodule(runner, source, required=not skip)
 
 
 def _preset(mode: str) -> str:
@@ -497,6 +634,9 @@ def _print_plan(args: argparse.Namespace, prefix: Path, versions_dir: Path) -> N
     print(f"versions: {versions_dir}")
     if getattr(args, "config_dir", None):
         print(f"config: {Path(args.config_dir).expanduser().resolve()}")
+    link = _link_path(args)
+    if link is not None:
+        print(f"link: {link} -> {prefix}/bin/irmv")
     if args.mode == "real":
         print("host changes: service account, udev, tmpfiles, unit, DDS namespace")
         print("Real motion is never armed by this installer")
@@ -649,6 +789,7 @@ def run_real(args: argparse.Namespace) -> int:
                 layout.atomic_switch(runner, prefix, previous, sudo=True)
             raise
         layout.prune_versions(runner, versions_dir, args.keep, version_dir, sudo=True)
+        _link_launcher(runner, args, prefix)
         print(f"installed {version_dir.name} at {prefix}")
         print(f"configured run file: {prefix}/etc/irmv/run.json")
         return 0
@@ -682,6 +823,7 @@ def run_sim(args: argparse.Namespace) -> int:
         print("dry run: create venv, build, stage, preserve config, switch")
         return 0
 
+    _update_sim_submodules(runner, source, args.skip_submodules)
     interpreter = _run_venv(runner, args, source)
     build_dir = (
         Path(args.build_dir).expanduser().absolute()
@@ -736,6 +878,7 @@ def run_sim(args: argparse.Namespace) -> int:
                 layout.atomic_switch(runner, prefix, previous, sudo=False)
             raise
         layout.prune_versions(runner, versions_dir, args.keep, version_dir, sudo=False)
+        _link_launcher(runner, args, prefix)
         print(f"installed {version_dir.name} at {prefix}")
         print(f"configured run file: {prefix}/etc/irmv/run.json")
         print(f"start: {prefix}/bin/irmv start --sim")

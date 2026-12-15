@@ -140,9 +140,13 @@ step refuses to render such a prefix; choose a prefix without those characters.
 ### One-key installer
 
 `tools/install_sdk.py` automates the steps above for a Real or Sim deployment.
-It pulls the pinned submodules, verifies them, builds, stages a version
-directory, preserves operator configuration, provisions the host and switches
-the stable `<prefix>` symlink. It never arms Real motion.
+It pulls the pinned submodules (Real: hardware and robot description; Sim:
+robot description only), verifies them, builds, stages a version directory,
+preserves operator configuration, provisions the host and switches the stable
+`<prefix>` symlink. `--skip-submodules` skips the update for either mode. It
+also creates or updates the user shortcut
+`~/.local/bin/irmv -> <prefix>/bin/irmv` unless `--link PATH` or `--no-link` is
+given. It never arms Real motion.
 
 ```bash
 python3 tools/install_sdk.py real --config-dir /path/to/real-config

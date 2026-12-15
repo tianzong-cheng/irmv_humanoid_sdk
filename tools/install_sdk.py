@@ -39,6 +39,16 @@ def _common(parser: argparse.ArgumentParser) -> None:
         help="discard the CMake cache and configure from scratch",
     )
     parser.add_argument("--config-dir", help="deployment files to copy")
+    parser.add_argument(
+        "--link",
+        metavar="PATH",
+        help="create the irmv command symlink at PATH (default: ~/.local/bin/irmv)",
+    )
+    parser.add_argument(
+        "--no-link",
+        action="store_true",
+        help="do not create the irmv command symlink",
+    )
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     parser.add_argument("--keep", type=int, default=2)
     parser.add_argument(
@@ -50,6 +60,11 @@ def _common(parser: argparse.ArgumentParser) -> None:
         "--adopt",
         action="store_true",
         help="move a legacy directory prefix into the version directory",
+    )
+    parser.add_argument(
+        "--skip-submodules",
+        action="store_true",
+        help="use the existing submodule checkouts and only verify their pins",
     )
     parser.add_argument(
         "--force",
@@ -91,11 +106,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-boot-namespace",
         action="store_true",
         help="do not install the oneshot unit that recreates /run/netns/irmv-dds",
-    )
-    real.add_argument(
-        "--skip-submodules",
-        action="store_true",
-        help="use the existing submodule checkouts and only verify their pins",
     )
 
     sim = subparsers.add_parser("sim", help="Simulation deployment")
