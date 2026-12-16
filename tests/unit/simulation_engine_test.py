@@ -657,6 +657,24 @@ class ValidationTest(unittest.TestCase):
                 model,
                 dict(left_knee_joint=0.6, test_right=0.5),
             )
+            profile_text = json.loads(profile.read_text())
+            profile_text["initial_pose"] = dict(left_knee_joint=0.4, test_right=-0.2)
+            profile.write_text(json.dumps(profile_text))
+            from_profile = prepare(
+                urdf,
+                p / "from-profile",
+                run_template,
+                profile,
+                model,
+            )
+            profile_overridden = prepare(
+                urdf,
+                p / "profile-overridden",
+                run_template,
+                profile,
+                model,
+                dict(left_knee_joint=0.6, test_right=0.5),
+            )
             for index, case in enumerate(
                 [
                     dict(left_knee_joint=True, test_right=0),
@@ -793,6 +811,47 @@ class ValidationTest(unittest.TestCase):
             self.assertEqual(
                 posed_manifest["initial_geometry"]["initial_joint_position"], [0.6, 0.5]
             )
+            for config_path, expected in (
+                (from_profile, dict(left_knee_joint=0.4, test_right=-0.2)),
+                (profile_overridden, pose),
+            ):
+                declared = resolve_layers(
+                    config_path, config_path.parent / "simulation.json"
+                )
+                self.assertEqual(
+                    declared.simulation["initial_joint_position"], expected
+                )
+            # A model-declared preparation profile applies initial_pose at launch.
+            declared_root = p / "declared"
+            declared_root.mkdir()
+            declared_model = json.loads((p / "model.json").read_text())
+            declared_model["urdf_path"] = "../robot.urdf"
+            declared_model["imu_link"] = "pelvis"
+            (declared_root / "model.json").write_text(json.dumps(declared_model))
+            (declared_root / "instance.json").write_text(
+                json.dumps(
+                    dict(
+                        schema_version=1,
+                        robot_model="model.json",
+                        backend="sim",
+                        simulation="simulation.json",
+                    )
+                )
+            )
+            declared_run = json.loads(run_template.read_text())
+            declared_run.pop("backend", None)
+            (declared_root / "run.json").write_text(json.dumps(declared_run))
+            (declared_root / "simulation.json").write_text(profile.read_text())
+            snapshot = prepare_snapshot(declared_root / "run.json")
+            import shutil
+
+            self.addCleanup(shutil.rmtree, snapshot.directory)
+            staged = json.loads((snapshot.directory / "simulation.json").read_text())
+            self.assertEqual(
+                staged["initial_joint_position"],
+                dict(left_knee_joint=0.4, test_right=-0.2),
+            )
+            self.assertNotIn("initial_pose", staged)
             self.assertEqual(
                 posed_manifest["initial_geometry"]["initial_base_position"],
                 posed_simulation["initial_base_position"],

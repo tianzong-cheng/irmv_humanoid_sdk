@@ -294,6 +294,11 @@ def main() -> int:
     for key, count in (("initial_base_position", 3), ("initial_base_quaternion", 4)):
         assert simulation["properties"][key]["minItems"] == count
         assert simulation["properties"][key]["maxItems"] == count
+    assert simulation["properties"]["initial_pose"] == {"$ref": "#/$defs/initialPose"}
+    initial_pose = simulation["$defs"]["initialPose"]
+    assert initial_pose["type"] == "object"
+    assert initial_pose["propertyNames"] == {"$ref": "#/$defs/jointName"}
+    assert initial_pose["additionalProperties"] == {"type": "number"}
     preparation = [
         rule
         for rule in simulation["allOf"]
@@ -307,6 +312,7 @@ def main() -> int:
         "engine",
         "physics_dt_us",
         "physics",
+        "initial_pose",
     }
     runnable = [
         rule
@@ -314,6 +320,7 @@ def main() -> int:
         if rule["if"].get("required") == ["model_path"]
     ]
     assert len(runnable) == 1
+    assert runnable[0]["then"]["not"] == {"required": ["initial_pose"]}
     assert set(runnable[0]["then"]["required"]) == {
         "socket_directory",
         "engine_sha256",

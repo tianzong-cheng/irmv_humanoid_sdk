@@ -173,6 +173,11 @@ def prepare_snapshot(config, converter=prepare_asset, *, simulation_path=None):
         # Validate an explicit prepared declaration before creating any staged
         # run. It must never be silently replaced by inferred channels.
         require_socket_parallel_channels(layers.simulation)
+        if "initial_pose" in layers.simulation:
+            raise ValueError(
+                "initial_pose is a preparation profile input; an already "
+                "prepared simulation carries its bound initial_joint_position"
+            )
     converted = not prepared
     directory = Path(tempfile.mkdtemp(prefix="irmv-sim-", dir="/tmp"))
     urdf, imu_link = description

@@ -760,7 +760,8 @@ SIM_PY tools/prepare_simulation_asset.py \
   --urdf USER_ROBOT.urdf --policy USER_POLICY.onnx --output build/my-robot \
   --run USER_RUN.json \
   --simulation config/simulation/simulation.json --metadata-python ONNX_PY
-# Optional non-default stance: add --initial-pose USER_INITIAL_POSE.json
+# Optional non-default stance in simulation.json: "initial_pose": {"<joint>": 0.1, ...}
+# Or override it: add --initial-pose USER_INITIAL_POSE.json
 python3 tools/sim_launch.py --config build/my-robot/run.json \
   --simulation build/my-robot/simulation.json \
   --runtime build/robot_runtime --application build/application --python SIM_PY
@@ -788,8 +789,10 @@ collision support (oriented primitives or mesh vertices) at the configured joint
 pose plus explicit ground clearance. `--initial-pose` optionally selects that
 joint pose as a JSON object (inline or a file path) naming exactly the controlled
 joints with finite angles inside their URDF limits; it also becomes the
-application initialization target. The policy `default_q` is unchanged and
-remains its default stance. A primitive's absent mesh id is never a mesh index.
+application initialization target. The preparation-only `simulation.json` may
+carry the equivalent optional `initial_pose` object, which model-declared Sim
+launches apply on every conversion; explicit `--initial-pose` takes precedence.
+The policy `default_q` is unchanged and remains its default stance. A primitive's absent mesh id is never a mesh index.
 Live asset admission requires `collision_support_version=1`;
 re-prepare older declarations explicitly. This changes neither the physics
 profile nor the initialization/continuity acceptance criteria.

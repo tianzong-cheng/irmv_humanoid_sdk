@@ -14,8 +14,10 @@ the physical profile in physics).
 --policy is optional provenance: when given, its sha256 is recorded in the
 manifest and its action joint set is verified against the model. Conversion
 never reads a policy graph and needs no ONNX reader otherwise.
---initial-pose optionally overrides the spawn stance. By default every
-controlled joint starts at 0.0 rad (the URDF zero).
+--initial-pose optionally overrides the spawn stance. The preparation profile
+may also declare an initial_pose object mapping every controlled joint name
+to a finite radian angle; an explicit argument overrides that profile entry.
+By default every controlled joint starts at 0.0 rad (the URDF zero).
 """
 
 import argparse
@@ -278,6 +280,8 @@ def _preparation_source(simulation):
         raise ValueError(
             "this profile converter only supports explicit disabled self collision"
         )
+    if "initial_pose" in source and not isinstance(source["initial_pose"], dict):
+        raise ValueError("simulation initial_pose must be a joint-name to angle object")
     return source, engine, physics, physics_dt, physical
 
 
@@ -638,6 +642,8 @@ def prepare_asset(
         policy = Path(policy).resolve()
         _policy_contract(policy, document, metadata_python)
     source, _, _, _, _ = _preparation_source(simulation)
+    if initial_pose is None:
+        initial_pose = source.get("initial_pose")
     return _prepare_asset(
         urdf,
         output,
@@ -675,6 +681,8 @@ def prepare(
         policy = Path(policy).resolve()
         _policy_contract(policy, document, metadata_python)
     source, engine, physics, physics_dt, _ = _preparation_source(simulation)
+    if initial_pose is None:
+        initial_pose = source.get("initial_pose")
     cfg = json.loads(Path(run).read_text())
     if cfg.get("schema_version") != 1:
         raise ValueError("run template requires schema_version 1")
@@ -875,7 +883,8 @@ def main():
     )
     p.add_argument(
         "--initial-pose",
-        help="JSON object (inline or file) overriding spawn joint angles only",
+        help="JSON object (inline or file) overriding spawn joint angles only; "
+        "takes precedence over simulation.json initial_pose",
     )
     p.add_argument("--model-id", help="model identity; defaults to the model document")
     p.add_argument("--revision", help="model revision; defaults to the model document")

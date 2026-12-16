@@ -354,6 +354,10 @@ class ModelLaunchTest(unittest.TestCase):
             staged = json.loads((snapshot.directory / "simulation.json").read_text())
             self.assertEqual(staged["model_path"], str(model))
             self.assertEqual(Path(staged["model_path"]).read_text(), "<mujoco/>")
+            declaration["initial_pose"] = {"joint": 0.1}
+            sim.write_text(json.dumps(declaration))
+            with self.assertRaisesRegex(ValueError, "preparation profile input"):
+                prepare_snapshot(config)
 
     def test_legacy_prepared_simulation_is_untouched(self):
         import json

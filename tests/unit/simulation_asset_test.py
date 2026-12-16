@@ -95,6 +95,74 @@ class AssetTest(unittest.TestCase):
                 dict(geometry, initial_joint_position=default), manifest
             )
 
+    def test_preparation_profile_initial_pose_and_cli_override(self):
+        import json
+        from unittest.mock import patch
+
+        from prepare_simulation_asset import prepare_asset
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            urdf = root / "robot.urdf"
+            urdf.write_text('<robot name="profile-pose"/>')
+            model = root / "model.json"
+            model.write_text(
+                json.dumps(
+                    dict(
+                        schema_version=1,
+                        model_id="profile-pose",
+                        joints=[
+                            dict(
+                                name=name,
+                                position_min=-1,
+                                position_max=1,
+                                velocity_limit=10,
+                                torque_limit=10,
+                            )
+                            for name in ("test_left", "test_right")
+                        ],
+                    )
+                )
+            )
+            profile = root / "simulation.json"
+            profile.write_text(
+                json.dumps(
+                    dict(
+                        schema_version=1,
+                        engine="mujoco_warp",
+                        physics_dt_us=1000,
+                        physics=dict(
+                            self_collision=False,
+                            foot_armature=0.01,
+                            leg_armature=0.01,
+                            joint_damping=0,
+                            joint_frictionloss=0,
+                            contact_friction=[1, 0.005, 0.0001],
+                            ground_clearance_m=0.002,
+                        ),
+                        initial_pose=dict(test_left=0.4, test_right=-0.2),
+                    )
+                )
+            )
+            seen = []
+
+            def fake_asset(*args, **kwargs):
+                seen.append(args[4])
+                return dict(seen=args[4])
+
+            with patch(
+                "prepare_simulation_asset._prepare_asset", side_effect=fake_asset
+            ):
+                prepare_asset(urdf, root / "out", profile, model)
+                override = dict(test_left=0.1, test_right=0.2)
+                prepare_asset(urdf, root / "out2", profile, model, override)
+            self.assertEqual(seen, [dict(test_left=0.4, test_right=-0.2), override])
+            invalid = json.loads(profile.read_text())
+            invalid["initial_pose"] = []
+            profile.write_text(json.dumps(invalid))
+            with self.assertRaisesRegex(ValueError, "initial_pose"):
+                prepare_asset(urdf, root / "out3", profile, model)
+
     def test_live_binding_requires_corrected_collision_support_attestation(self):
         import json
         from unittest.mock import patch

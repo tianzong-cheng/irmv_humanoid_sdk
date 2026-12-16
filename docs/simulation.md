@@ -20,11 +20,14 @@ an arbitrary finite base-pose override is not admission. By default, the hip,
 knee and ankle angles start at zero; other joints use the policy `default_q`.
 `--initial-pose` overrides only the spawn pose: pass a JSON object (inline or
 as a file) mapping every controlled joint name to a finite angle within its
-URDF limits. Preparation computes the base height from that pose. The
-application initialization target stays as configured, falling back to policy
-`default_q` if omitted. Re-prepare existing assets to use the new default
-spawn pose. No automatic pose lift, blend, reset, warmup support or
-post-release refixing is provided.
+URDF limits. A preparation profile (`simulation.json` without `model_path`) may
+declare the same object as its optional `initial_pose` field; an explicit
+`--initial-pose` argument takes precedence. Preparation computes the base
+height from that pose. The application initialization target stays as
+configured, falling back to policy `default_q` if omitted. Re-prepare existing
+assets to use the new default spawn pose; a bound `simulation.json` carrying
+its asset binding rejects `initial_pose`. No automatic pose lift, blend, reset,
+warmup support or post-release refixing is provided.
 Live launch requires asset-manifest `collision_support_version=1`; older
 declarations must be regenerated with `prepare_simulation_asset.py`, not patched
 or grandfathered. Historical records remain available for offline analysis.

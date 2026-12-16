@@ -4,7 +4,7 @@
   "title": "IRMV simulation configuration",
   "type": "object",
   "additionalProperties": false,
-  "$comment": "Independent simulation profile selected at launch with --simulation PATH. One prepared file owns the asset identity, the MuJoCo XML path (relative to this file), the body/site/weld names, the engine joint and actuator mapping, simulator identity and timing, the initial scene pose, and optional preparation physics. Runtime ignores the preparation physics for control; the Python launch verifies it against the prepared manifest so drift is refused instead of silently accepted. The same schema also admits the preparation-only preset shipped in config/simulation/simulation.json: that form carries only schema_version, engine, physics_dt_us and physics, is not itself a runnable SDK configuration, and is the input an explicit preparation or a model-declared Sim launch converts before the SDK loader sees a complete private simulation document. LoadConfig additionally requires finite poses, a unit wxyz quaternion (squared norm tolerance 1e-6), initial joints within limits, an integral control period, and physics_dt_us dividing the control period. LoadApplicationConfig requires periodic supervision to be integral control periods; ValidateSimulationPolicy validates the selected local source and ONNX-owned policy period after model loading.",
+  "$comment": "Independent simulation profile selected at launch with --simulation PATH. One prepared file owns the asset identity, the MuJoCo XML path (relative to this file), the body/site/weld names, the engine joint and actuator mapping, simulator identity and timing, the initial scene pose, and optional preparation physics. Runtime ignores the preparation physics for control; the Python launch verifies it against the prepared manifest so drift is refused instead of silently accepted. The same schema also admits the preparation-only preset shipped in config/simulation/simulation.json: that form carries schema_version, engine, physics_dt_us and physics plus optional initial_pose, is not itself a runnable SDK configuration, and is the input an explicit preparation or a model-declared Sim launch converts before the SDK loader sees a complete private simulation document. LoadConfig additionally requires finite poses, a unit wxyz quaternion (squared norm tolerance 1e-6), initial joints within limits, an integral control period, and physics_dt_us dividing the control period. LoadApplicationConfig requires periodic supervision to be integral control periods; ValidateSimulationPolicy validates the selected local source and ONNX-owned policy period after model loading.",
   "required": [
     "schema_version",
     "engine",
@@ -68,6 +68,9 @@
       "type": "string",
       "minLength": 1,
       "pattern": "^[^\\u0000]+$"
+    },
+    "initial_pose": {
+      "$ref": "#/$defs/initialPose"
     },
     "initial_base_position": {
       "type": "array",
@@ -181,7 +184,10 @@
           "schema_version": true,
           "engine": true,
           "physics_dt_us": true,
-          "physics": true
+          "physics": true,
+          "initial_pose": {
+            "$ref": "#/$defs/initialPose"
+          }
         },
         "additionalProperties": false,
         "$comment": "Preparation-only preset: not a runnable simulation layer. prepare_simulation_asset.py reads it to write a complete prepared simulation document, and a model-declared Sim launch reads it to build one private document per invocation."
@@ -194,6 +200,11 @@
         ]
       },
       "then": {
+        "not": {
+          "required": [
+            "initial_pose"
+          ]
+        },
         "required": [
           "socket_directory",
           "engine_sha256",
@@ -211,6 +222,17 @@
     }
   ],
   "$defs": {
+    "initialPose": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "$ref": "#/$defs/jointName"
+      },
+      "additionalProperties": {
+        "type": "number"
+      },
+      "$comment": "Preparation-only spawn joint angles keyed by model joint name. The converter requires exactly the controlled joint set, finite values within URDF limits, and computes the supported base height."
+    },
     "jointName": {
       "type": "string",
       "format": "irmv-joint-name",
