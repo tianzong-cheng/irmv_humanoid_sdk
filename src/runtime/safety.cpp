@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <string_view>
 
-#include "irmv/configuration/joint_target_limits.hpp"
 #include "irmv/protocol/validation.hpp"
 
 namespace irmv::runtime {
@@ -485,9 +484,6 @@ protocol::ValidationResult ValidateTrackingCommand(
   if (command.layout_id.View() != config.layout_id) {
     return {false, protocol::RejectReason::Malformed};
   }
-  if (!configuration::WithinJointTargetLimits(config, command.joints)) {
-    return {false, protocol::RejectReason::InvalidCommand};
-  }
   return {true, protocol::RejectReason::None};
 }
 
@@ -507,7 +503,8 @@ ControlOutput ComputeTracking(const configuration::RuntimeConfig &config,
   candidate.count = static_cast<std::uint32_t>(joint_count);
   for (std::size_t index = 0; index < joint_count; ++index) {
     const double target_position = command.joints.q[index];
-    const double target_velocity = command.joints.dq[index];
+    const double target_velocity = ClampToLimit(
+        command.joints.dq[index], config.target_velocity_limits[index]);
     const double position_term =
         command.joints.kp[index] * (target_position - feedback.joints[index].q);
     const double velocity_term = command.joints.kd[index] *

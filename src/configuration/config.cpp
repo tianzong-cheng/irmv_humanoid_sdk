@@ -389,8 +389,6 @@ Json CanonicalConfig(const RuntimeConfig &config) {
         {"torque_limits", JointMap(config.joint_names, config.torque_limits)},
         {"target_velocity_limits",
          JointMap(config.joint_names, config.target_velocity_limits)},
-        {"command_limits",
-         {{"tau_ff", JointMap(config.joint_names, config.max_tau_ff)}}},
         {"timeouts",
          {{"command_us", config.timeouts.command_us},
           {"source_state_us", config.timeouts.source_state_us},
@@ -721,7 +719,7 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
   // is closed over exactly the keys this loader (and the run schema) accepts.
   RejectUnknown(safety, "runtime.safety",
                 {"joint_velocity_limits", "torque_limits",
-                 "target_velocity_limits", "command_limits", "timeouts"});
+                 "target_velocity_limits", "timeouts"});
   ReadJointMap(Member(safety, "joint_velocity_limits", "runtime.safety"),
                "runtime.safety.joint_velocity_limits", config.joint_names,
                JointValueRule::Positive, config.joint_velocity_limits);
@@ -742,20 +740,6 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
   ReadJointMap(Member(safety, "target_velocity_limits", "runtime.safety"),
                "runtime.safety.target_velocity_limits", config.joint_names,
                JointValueRule::Positive, config.target_velocity_limits);
-  const Json &command_limits =
-      ObjectMember(safety, "command_limits", "runtime.safety");
-  RejectUnknown(command_limits, "runtime.safety.command_limits", {"tau_ff"});
-  ReadJointMap(
-      Member(command_limits, "tau_ff", "runtime.safety.command_limits"),
-      "runtime.safety.command_limits.tau_ff", config.joint_names,
-      JointValueRule::Positive, config.max_tau_ff);
-  for (std::size_t i = 0; i < config.joint_count(); ++i) {
-    if (config.max_tau_ff[i] > config.torque_limits[i]) {
-      Fail("runtime.safety.command_limits.tau_ff." + config.joint_names[i],
-           "exceeds the joint torque limit");
-    }
-  }
-
   const Json &timeouts = ObjectMember(safety, "timeouts", "runtime.safety");
   config.timeouts.command_us =
       PositiveIntegerMember(timeouts, "command_us", "runtime.safety.timeouts");

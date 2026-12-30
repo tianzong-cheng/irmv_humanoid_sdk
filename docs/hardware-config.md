@@ -225,11 +225,10 @@ The deployment may narrow, never widen them:
 - `runtime.safety.joint_velocity_limits` and `runtime.safety.torque_limits`
   must cover the active logical joints exactly and may not exceed the model's
   per-joint requirements.
-- `runtime.safety.command_limits` contains only `tau_ff`, the per-joint
-  feed-forward torque maximum. It may not exceed `torque_limits`.
-  `kp` and `kd` must be finite and non-negative but have no configured maximum.
-  A command exceeding `target_velocity_limits` or the feed-forward bound is
-  rejected as `InvalidCommand`, not clamped. The final torque is still capped.
+- `runtime.safety.target_velocity_limits` caps each signed target velocity
+  before the controller computes velocity error. `kp` and `kd` must be finite
+  and non-negative. Feed-forward torque is added without a separate cap;
+  `torque_limits` caps the sum. Measured overspeed still triggers a fault.
   `runtime.safety` is a closed object: an unknown or misspelled key is a
   configuration error, never a silently ignored bound.
 - For a `logical_joint` binding, the logical joint bounds define the allowed

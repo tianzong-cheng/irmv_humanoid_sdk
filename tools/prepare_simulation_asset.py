@@ -745,10 +745,6 @@ def prepare(
             names,
             "runtime.safety." + field,
         )
-    command_limits = cfg["runtime"]["safety"]["command_limits"]
-    command_limits["tau_ff"] = _named(
-        command_limits["tau_ff"], names, "runtime.safety.command_limits.tau_ff"
-    )
     if "joint_position_limits" in cfg:
         limits = cfg["joint_position_limits"]
         # Optional narrowing is preserved by exact name; it is never broadcast

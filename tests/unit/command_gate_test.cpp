@@ -98,7 +98,7 @@ int CheckRejectedOwnerFrame(const RuntimeConfig &config, const Id &runtime,
   return 0;
 }
 
-// Position targets are not bounded. Velocity and feed-forward bounds remain.
+// Position targets are not bounded.
 int CheckTargetPositionNotBounded() {
   const RuntimeConfig config = LoadConfig("config/fake/run.json");
   const auto outside = [](const RuntimeConfig &limits) {
@@ -121,9 +121,7 @@ int CheckTargetPositionNotBounded() {
     gate.Authorize(RuntimeId(), SessionId(), ProducerId(), 1);
     JointCommand fast = outside(config);
     fast.joints.dq[0] = config.target_velocity_limits[0] + 0.5;
-    const GateResult result = gate.Accept({fast, 1000}, 1000);
-    CHECK(!result.accepted());
-    CHECK(result.reason == RejectReason::InvalidCommand);
+    CHECK(gate.Accept({fast, 1000}, 1000).accepted());
   }
   return 0;
 }
@@ -564,8 +562,7 @@ int main() {
     CHECK(gate.last_valid_command_rx_us() == 60'000);
   }
 
-  // Large finite gains are allowed. Velocity and feed-forward bounds are
-  // inclusive.
+  // Finite commands remain admissible across the output saturation thresholds.
   {
     CommandGate gate(config);
     gate.RecordState(10, 55'000);
@@ -580,30 +577,17 @@ int main() {
     boundary.joints.dq[1] = -config.target_velocity_limits[1];
     boundary.joints.kp[0] = 10000.0;
     boundary.joints.kd[1] = 1000.0;
-    boundary.joints.tau_ff[1] = config.max_tau_ff[1];
+    boundary.joints.tau_ff[1] = 100.0;
     CHECK(gate.Accept({boundary, 60'000}, 60'000).accepted());
-
-    const auto rejected = [&](const JointCommand &command) {
-      const GateResult result = gate.Accept({command, 60'000}, 60'000);
-      return !result.accepted() &&
-             result.reason == RejectReason::InvalidCommand;
-    };
 
     JointCommand outside = boundary;
     outside.command_seq = 2;
     outside.joints.dq[0] = config.target_velocity_limits[0] + 1.0;
-    CHECK(rejected(outside));
-
-    outside = boundary;
-    outside.command_seq = 2;
     outside.joints.dq[1] = -config.target_velocity_limits[1] - 1.0;
-    CHECK(rejected(outside));
-
-    outside = boundary;
-    outside.command_seq = 2;
-    outside.joints.tau_ff[1] = config.max_tau_ff[1] + 1.0;
-    CHECK(rejected(outside));
-    CHECK(gate.current_target().command_seq == 1);
+    outside.joints.tau_ff[1] = -100.0;
+    CHECK(gate.Accept({outside, 61'000}, 61'000).accepted());
+    CHECK(gate.current_target().command_seq == 2);
+    CHECK(gate.last_valid_command_rx_us() == 61'000);
     CHECK(gate.current_target().source_state_seq == 10);
   }
 

@@ -28,12 +28,6 @@
         "feedback_us": 20000,
         "imu_us": 20000,
         "supervisor_us": 300000
-      },
-      "command_limits": {
-        "tau_ff": {
-          "test_left": 20.0,
-          "test_right": 20.0
-        }
       }
     },
     "boot": {

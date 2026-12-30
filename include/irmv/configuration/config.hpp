@@ -236,9 +236,6 @@ struct RuntimeConfig {
   JointArray joint_velocity_limits{};
   JointArray torque_limits{};
   JointArray target_velocity_limits{};
-  // Per-joint feed-forward bound for admission. The final PD plus feed-forward
-  // output is independently clamped to torque_limits.
-  JointArray max_tau_ff{};
   TimeoutConfig timeouts;
   BootConfig boot;
   RecoveryConfig recovery;

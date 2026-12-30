@@ -150,7 +150,6 @@ RuntimeConfig ManyJointConfig(std::size_t joint_count) {
   config.joint_velocity_limits.fill(10.0);
   config.torque_limits.fill(20.0);
   config.target_velocity_limits.fill(10.0);
-  config.max_tau_ff.fill(20.0);
   config.timeouts.command_us = 100'000;
   config.timeouts.source_state_us = 150'000;
   config.timeouts.feedback_us = 20'000;
@@ -1204,20 +1203,19 @@ int main() {
   CHECK(output.valid);
   CHECK(output.output.torque[0] == 5.0);
 
-  // A feed-forward term above command_limits.tau_ff is an invalid command,
-  // not a request to clamp it to the torque limit.
-  command.joints.tau_ff[0] = 100.0;
-  output = ComputeTracking(config, command, HealthyFeedback(config));
-  CHECK(!output.valid);
-
-  command.joints.tau_ff[0] = -100.0;
-  output = ComputeTracking(config, command, HealthyFeedback(config));
-  CHECK(!output.valid);
-
-  command.joints.tau_ff[0] = -5.0;
-  output = ComputeTracking(config, command, HealthyFeedback(config));
-  CHECK(output.valid);
-  CHECK(output.output.torque[0] == -5.0);
+  // Only the sum saturates. A large bias can cancel an opposing PD term.
+  for (double sign : {-1.0, 1.0}) {
+    command = CommandFor(config);
+    command.joints.tau_ff[0] = sign * 100.0;
+    output = ComputeTracking(config, command, HealthyFeedback(config));
+    CHECK(output.valid);
+    CHECK(output.output.torque[0] == sign * config.torque_limits[0]);
+    command.joints.q[0] = -sign;
+    command.joints.kp[0] = 95.0;
+    output = ComputeTracking(config, command, HealthyFeedback(config));
+    CHECK(output.valid);
+    CHECK(output.output.torque[0] == sign * 5.0);
+  }
 
   // Command shape rejections: no partial output on rejection.
   command = CommandFor(config);
@@ -1310,17 +1308,17 @@ int main() {
   CHECK(output.valid);
   CHECK(output.output.count == 2);
 
-  // Finite targets outside the other command bounds are invalid, never clamped
-  // or run as a plausible target.
-  command = CommandFor(config);
-  command.joints.dq[0] = config.target_velocity_limits[0] + 0.01;
-  output = ComputeTracking(config, command, HealthyFeedback(config));
-  CHECK(!output.valid);
-
-  command = CommandFor(config);
-  command.joints.dq[0] = -config.target_velocity_limits[0] - 0.01;
-  output = ComputeTracking(config, command, HealthyFeedback(config));
-  CHECK(!output.valid);
+  // Saturate the target, not the velocity error or the derivative term.
+  for (double sign : {-1.0, 1.0}) {
+    command = CommandFor(config);
+    command.joints.dq[0] = sign * 100.0;
+    command.joints.kd[0] = 2.0;
+    feedback = HealthyFeedback(config);
+    feedback.joints[0].dq = sign * 3.0;
+    output = ComputeTracking(config, command, feedback);
+    CHECK(output.valid);
+    CHECK(output.output.torque[0] == sign * 14.0);
+  }
 
   // A finite but huge gain that overflows a product must not produce a
   // clamped or NaN torque.

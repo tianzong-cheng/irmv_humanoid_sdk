@@ -8,7 +8,6 @@
 #include <limits>
 #include <random>
 
-#include "irmv/configuration/joint_target_limits.hpp"
 #include "irmv/protocol/validation.hpp"
 
 namespace irmv::runtime {
@@ -970,37 +969,19 @@ void ExecutionFsm::ProcessExternalContinuation(TickScope &scope) {
   // Only the pinned owner can produce an invalid owner command; a foreign or
   // stale packet is dropped by the gate without a fault.
   if (gate_result.invalid_owner_command()) {
-    configuration::JointTargetViolation violation;
-    const char *field = "shape";
     const bool wrong_count = command.joints.count != config_.joint_count();
-    if (wrong_count) {
-      field = "count";
-    } else if (gate_result.reason == protocol::RejectReason::InvalidCommand &&
-               !configuration::WithinJointTargetLimits(config_, command.joints,
-                                                       &violation)) {
-      field = violation.field;
-    }
-    const auto count = static_cast<double>(config_.joint_count());
-    const double value = wrong_count ? command.joints.count : violation.value;
-    const double lower = wrong_count ? count : violation.lower;
-    const double upper = wrong_count ? count : violation.upper;
     char message[256];
     std::snprintf(message, sizeof(message),
                   "external target rejected seq=%llu source_seq=%llu "
-                  "field=%s value=%.9g lower=%.9g upper=%.9g",
+                  "field=%s count=%u expected=%zu",
                   static_cast<unsigned long long>(command.command_seq),
                   static_cast<unsigned long long>(command.source_state_seq),
-                  field, value, lower, upper);
+                  wrong_count ? "count" : "shape", command.joints.count,
+                  config_.joint_count());
     auto report = MakeFaultReport(
         protocol::FaultReason::CommandInvalid,
         protocol::FaultCondition::CommandInvalid, scope.now_us,
         static_cast<std::uint32_t>(gate_result.reason), message);
-    if (violation.field != nullptr) {
-      auto &detail = report.details[0];
-      detail.joint_index = static_cast<std::uint32_t>(violation.joint);
-      detail.observed_value = value;
-      detail.limit = value < lower ? lower : upper;
-    }
     ObserveFault(scope, report.details[0]);
     LatchFault(scope, protocol::FaultReason::CommandInvalid,
                EventCode::FaultLatched, report);

@@ -80,8 +80,6 @@ Json Deployment() {
          {{"joint_velocity_limits", {{"test_left", 10}, {"test_right", 10}}},
           {"torque_limits", {{"test_left", 20}, {"test_right", 20}}},
           {"target_velocity_limits", {{"test_left", 10}, {"test_right", 10}}},
-          {"command_limits",
-           {{"tau_ff", {{"test_left", 20}, {"test_right", 20}}}}},
           {"timeouts",
            {{"command_us", 100000},
             {"source_state_us", 150000},

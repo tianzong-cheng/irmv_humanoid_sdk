@@ -107,15 +107,10 @@ def main() -> int:
         "joint_velocity_limits",
         "torque_limits",
         "target_velocity_limits",
-        "command_limits",
         "timeouts",
     }
     assert set(safety["properties"]) == set(safety["required"])
-    command = safety["properties"]["command_limits"]
-    assert command["additionalProperties"] is False
-    assert command["required"] == ["tau_ff"]
-    assert set(command["properties"]) == {"tau_ff"}
-    assert set(fixture_run["runtime"]["safety"]["command_limits"]) == {"tau_ff"}
+    assert set(fixture_run["runtime"]["safety"]) == set(safety["required"])
 
     limits = run["properties"]["joint_position_limits"]
     assert limits["propertyNames"] == {"$ref": "#/$defs/jointName"}

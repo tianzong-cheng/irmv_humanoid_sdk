@@ -28,7 +28,6 @@
 #include "irmv/build_identity.hpp"
 #include "irmv/configuration/application_config.hpp"
 #include "irmv/configuration/fault_location.hpp"
-#include "irmv/configuration/joint_target_limits.hpp"
 #include "irmv/policy/action.hpp"
 #include "irmv/policy/inference.hpp"
 #include "irmv/policy/observation.hpp"
@@ -234,8 +233,7 @@ bool ExternalSourceEligible(const configuration::ApplicationConfig &config,
     return false;
   }
   if (target.layout_id.View() != config.layout_id() ||
-      target.joints.count != config.joint_count() ||
-      !configuration::WithinJointTargetLimits(config.runtime, target.joints)) {
+      target.joints.count != config.joint_count()) {
     return false;
   }
   if (target.source_state_seq == 0 ||

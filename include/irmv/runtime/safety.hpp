@@ -55,13 +55,8 @@ struct ControlOutput {
   hardware::TorqueOutput output;
 };
 
-// Validates the protocol shape, joint layout, and command values. Every value
-// must be finite. A command is rejected when a target velocity exceeds
-// target_velocity_limits, a gain is negative, or the feed-forward torque
-// exceeds runtime.safety.command_limits.tau_ff. Position targets are not
-// bounded; measured feedback positions are protected by CheckFeedback. A
-// rejected command is not clamped or partially applied; the owning session
-// treats it as invalid.
+// Validate shape, layout, finite values and non-negative gains. ComputeTracking
+// clamps the target velocity before PD and the total torque after feed-forward.
 protocol::ValidationResult ValidateTrackingCommand(
     const configuration::RuntimeConfig &config,
     const protocol::JointCommand &command);

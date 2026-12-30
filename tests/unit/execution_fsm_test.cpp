@@ -3394,15 +3394,6 @@ int CheckExternalEntryRejectionsKeepTheOldContext() {
   CHECK(stale.rejected());
   CHECK(stale.reason == RejectReason::StaleSource);
 
-  // A frame outside the configured non-position command limits is invalid.
-  const Id unbounded_producer = irmv::test::MakeId(0x67);
-  ExternalTarget unbounded = f.MakeExternalTarget(unbounded_producer, 1);
-  unbounded.joints.tau_ff[0] = f.config.max_tau_ff[0] + 1.0;
-  CHECK(f.OfferExternalTarget(unbounded) == ExternalOfferResult::Accepted);
-  const FixtureResult invalid = f.StartExternal(unbounded_producer);
-  CHECK(invalid.rejected());
-  CHECK(invalid.reason == RejectReason::InvalidCommand);
-
   // The epoch pair is still the authorization gate.
   const Id epoch_producer = irmv::test::MakeId(0x68);
   CHECK(f.OfferExternalTarget(f.MakeExternalTarget(epoch_producer, 1)) ==
@@ -3690,6 +3681,7 @@ int CheckExternalContinuationStaleSourceBeforeShape() {
   RuntimeFixture limited;
   CHECK(ReachLocalTracking(limited) == 0);
   auto target = limited.MakeExternalTarget(FixtureSecondProducerId(), 1);
+  target.joints.tau_ff[0] = 100.0;
   CHECK(limited.OfferExternalTarget(target) == ExternalOfferResult::Accepted);
   CHECK(limited.StartExternal().applied());
   target = limited.MakeExternalTarget(FixtureSecondProducerId(), 2);
@@ -3703,13 +3695,10 @@ int CheckExternalContinuationStaleSourceBeforeShape() {
   target = limited.MakeExternalTarget(FixtureSecondProducerId(), 3);
   target.joints.dq[0] = limited.config.target_velocity_limits[0] + 0.25;
   CHECK(limited.OfferExternalTarget(target) == ExternalOfferResult::Replaced);
-  const auto invalid = limited.Step();
-  const auto *limit = FindNewFault(invalid, FaultCondition::CommandInvalid, 0);
-  CHECK(limit != nullptr);
-  CHECK(limit->observed_value == target.joints.dq[0]);
-  CHECK(limit->limit == limited.config.target_velocity_limits[0]);
-  CHECK(limit->message.View().find("seq=3") != std::string_view::npos);
-  CHECK(limit->message.View().find("field=dq") != std::string_view::npos);
+  const auto saturated = limited.Step();
+  CHECK(saturated.new_faults == nullptr || saturated.new_faults->count == 0);
+  CHECK(limited.state().execution_state == kTracking);
+  CHECK(limited.fsm().current_target().command_seq == 3);
   return 0;
 }
 

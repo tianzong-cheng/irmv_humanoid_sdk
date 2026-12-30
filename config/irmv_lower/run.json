@@ -76,22 +76,6 @@
         "feedback_us": 20000,
         "imu_us": 20000,
         "supervisor_us": 300000
-      },
-      "command_limits": {
-        "tau_ff": {
-          "left_hip_pitch_joint": 50.0,
-          "left_hip_roll_joint": 50.0,
-          "left_hip_yaw_joint": 50.0,
-          "left_knee_joint": 50.0,
-          "left_ankle_pitch_joint": 25.0,
-          "left_ankle_roll_joint": 25.0,
-          "right_hip_pitch_joint": 50.0,
-          "right_hip_roll_joint": 50.0,
-          "right_hip_yaw_joint": 50.0,
-          "right_knee_joint": 50.0,
-          "right_ankle_pitch_joint": 25.0,
-          "right_ankle_roll_joint": 25.0
-        }
       }
     },
     "boot": {

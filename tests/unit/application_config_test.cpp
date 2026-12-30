@@ -50,9 +50,6 @@ constexpr std::string_view kConfigTemplate = R"({
       "joint_velocity_limits": {"test_right": 10, "test_left": 10},
       "torque_limits": {"test_left": 20, "test_right": 20},
       "target_velocity_limits": {"test_left": 10, "test_right": 10},
-      "command_limits": {
-        "tau_ff": {"test_left": 20, "test_right": 20}
-      },
       "timeouts": {"command_us": 100000, "source_state_us": 150000,
         "feedback_us": 20000, "imu_us": 20000, "supervisor_us": 300000}
     },
@@ -293,7 +290,6 @@ nlohmann::json RuntimeBody(const std::vector<std::string>& names, double gain) {
            {{"joint_velocity_limits", JointMap(names, 10.0)},
             {"torque_limits", JointMap(names, 20.0)},
             {"target_velocity_limits", JointMap(names, 10.0)},
-            {"command_limits", {{"tau_ff", JointMap(names, 5.0)}}},
             {"timeouts",
              {{"command_us", 100000},
               {"source_state_us", 150000},
@@ -1107,7 +1103,6 @@ int main() {
               {{"joint_velocity_limits", JointMap(mixed, 10.0)},
                {"torque_limits", JointMap(mixed, 20.0)},
                {"target_velocity_limits", JointMap(mixed, 10.0)},
-               {"command_limits", {{"tau_ff", JointMap(mixed, 5.0)}}},
                {"timeouts",
                 {{"command_us", 100000},
                  {"source_state_us", 150000},
