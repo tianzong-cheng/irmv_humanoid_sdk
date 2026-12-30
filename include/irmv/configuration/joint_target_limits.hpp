@@ -16,7 +16,7 @@ struct JointTargetViolation {
 };
 
 // The caller has validated shape, count and finite values. Admission and the
-// runtime gate share the configured target velocity, gain and feed-forward
+// runtime gate share the configured target velocity and feed-forward
 // bounds. Position targets are deliberately not bounded here; measured feedback
 // positions are protected by the runtime safety check.
 inline bool WithinJointTargetLimits(const RuntimeConfig &config,
@@ -31,8 +31,6 @@ inline bool WithinJointTargetLimits(const RuntimeConfig &config,
     };
     if (!within("dq", joints.dq[i], -config.target_velocity_limits[i],
                 config.target_velocity_limits[i]) ||
-        !within("kp", joints.kp[i], 0.0, config.max_kp[i]) ||
-        !within("kd", joints.kd[i], 0.0, config.max_kd[i]) ||
         !within("tau_ff", joints.tau_ff[i], -config.max_tau_ff[i],
                 config.max_tau_ff[i])) {
       return false;

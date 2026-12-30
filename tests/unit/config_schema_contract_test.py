@@ -111,6 +111,11 @@ def main() -> int:
         "timeouts",
     }
     assert set(safety["properties"]) == set(safety["required"])
+    command = safety["properties"]["command_limits"]
+    assert command["additionalProperties"] is False
+    assert command["required"] == ["tau_ff"]
+    assert set(command["properties"]) == {"tau_ff"}
+    assert set(fixture_run["runtime"]["safety"]["command_limits"]) == {"tau_ff"}
 
     limits = run["properties"]["joint_position_limits"]
     assert limits["propertyNames"] == {"$ref": "#/$defs/jointName"}

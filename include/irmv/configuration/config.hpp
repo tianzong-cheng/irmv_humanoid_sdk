@@ -236,15 +236,8 @@ struct RuntimeConfig {
   JointArray joint_velocity_limits{};
   JointArray torque_limits{};
   JointArray target_velocity_limits{};
-  // Upper bounds of one accepted tracking command. The runtime rejects a
-  // command whose target velocity exceeds target_velocity_limits, whose kp/kd
-  // exceeds these per-joint maxima, or whose feed-forward torque exceeds
-  // tau_ff_limits. Position targets are not bounded; measured feedback
-  // positions are protected by the safety check. The final torque is still
-  // clamped to torque_limits; these bounds decide whether the request is a
-  // plausible command at all.
-  JointArray max_kp{};
-  JointArray max_kd{};
+  // Per-joint feed-forward bound for admission. The final PD plus feed-forward
+  // output is independently clamped to torque_limits.
   JointArray max_tau_ff{};
   TimeoutConfig timeouts;
   BootConfig boot;

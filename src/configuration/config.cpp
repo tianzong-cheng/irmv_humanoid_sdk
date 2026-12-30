@@ -390,9 +390,7 @@ Json CanonicalConfig(const RuntimeConfig &config) {
         {"target_velocity_limits",
          JointMap(config.joint_names, config.target_velocity_limits)},
         {"command_limits",
-         {{"kp", JointMap(config.joint_names, config.max_kp)},
-          {"kd", JointMap(config.joint_names, config.max_kd)},
-          {"tau_ff", JointMap(config.joint_names, config.max_tau_ff)}}},
+         {{"tau_ff", JointMap(config.joint_names, config.max_tau_ff)}}},
         {"timeouts",
          {{"command_us", config.timeouts.command_us},
           {"source_state_us", config.timeouts.source_state_us},
@@ -746,12 +744,7 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
                JointValueRule::Positive, config.target_velocity_limits);
   const Json &command_limits =
       ObjectMember(safety, "command_limits", "runtime.safety");
-  ReadJointMap(Member(command_limits, "kp", "runtime.safety.command_limits"),
-               "runtime.safety.command_limits.kp", config.joint_names,
-               JointValueRule::NonNegative, config.max_kp);
-  ReadJointMap(Member(command_limits, "kd", "runtime.safety.command_limits"),
-               "runtime.safety.command_limits.kd", config.joint_names,
-               JointValueRule::NonNegative, config.max_kd);
+  RejectUnknown(command_limits, "runtime.safety.command_limits", {"tau_ff"});
   ReadJointMap(
       Member(command_limits, "tau_ff", "runtime.safety.command_limits"),
       "runtime.safety.command_limits.tau_ff", config.joint_names,

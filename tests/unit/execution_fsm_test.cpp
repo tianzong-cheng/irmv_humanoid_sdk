@@ -3397,7 +3397,7 @@ int CheckExternalEntryRejectionsKeepTheOldContext() {
   // A frame outside the configured non-position command limits is invalid.
   const Id unbounded_producer = irmv::test::MakeId(0x67);
   ExternalTarget unbounded = f.MakeExternalTarget(unbounded_producer, 1);
-  unbounded.joints.kp[0] = f.config.max_kp[0] + 1.0;
+  unbounded.joints.tau_ff[0] = f.config.max_tau_ff[0] + 1.0;
   CHECK(f.OfferExternalTarget(unbounded) == ExternalOfferResult::Accepted);
   const FixtureResult invalid = f.StartExternal(unbounded_producer);
   CHECK(invalid.rejected());

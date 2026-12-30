@@ -348,10 +348,8 @@ def write_fake_deployment(directory: Path, config_path: Path, domain: int) -> No
     config["runtime"]["damping"]["kd"] = spread(config["runtime"]["damping"]["kd"])
     for key in ("joint_velocity_limits", "torque_limits", "target_velocity_limits"):
         config["runtime"]["safety"][key] = spread(config["runtime"]["safety"][key])
-    for key in ("kp", "kd", "tau_ff"):
-        config["runtime"]["safety"]["command_limits"][key] = spread(
-            config["runtime"]["safety"]["command_limits"][key]
-        )
+    limits = config["runtime"]["safety"]["command_limits"]
+    limits["tau_ff"] = spread(limits["tau_ff"])
     config["application"]["initialization"]["target_position"] = {
         name: 0.0 for name in joints
     }

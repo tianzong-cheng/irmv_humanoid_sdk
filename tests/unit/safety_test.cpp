@@ -150,8 +150,6 @@ RuntimeConfig ManyJointConfig(std::size_t joint_count) {
   config.joint_velocity_limits.fill(10.0);
   config.torque_limits.fill(20.0);
   config.target_velocity_limits.fill(10.0);
-  config.max_kp.fill(100.0);
-  config.max_kd.fill(10.0);
   config.max_tau_ff.fill(20.0);
   config.timeouts.command_us = 100'000;
   config.timeouts.source_state_us = 150'000;
@@ -1172,12 +1170,12 @@ int main() {
   CHECK(output.output.torque[0] == 0.0);
   CHECK(output.output.torque[1] == 0.0);
 
-  // Plan example: raw 33 is clamped to the configured torque limit.
+  // Large finite gains are accepted; the final torque is still capped.
   command = CommandFor(config);
   command.joints.q[0] = 1.0;
   command.joints.dq[0] = 0.0;
-  command.joints.kp[0] = 30.0;
-  command.joints.kd[0] = 2.0;
+  command.joints.kp[0] = 3000.0;
+  command.joints.kd[0] = 200.0;
   command.joints.tau_ff[0] = 5.0;
   command.joints.tau_ff[1] = 5.0;
   feedback = HealthyFeedback(config);

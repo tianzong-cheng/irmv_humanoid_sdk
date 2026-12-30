@@ -45,8 +45,6 @@ std::string ValidConfig() {
         "torque_limits": {"test_left": 20, "test_right": 20},
         "target_velocity_limits": {"test_left": 10, "test_right": 10},
         "command_limits": {
-          "kp": {"test_left": 100, "test_right": 100},
-          "kd": {"test_left": 10, "test_right": 10},
           "tau_ff": {"test_left": 20, "test_right": 20}
         },
         "timeouts": {"command_us": 100000, "source_state_us": 150000,
@@ -182,8 +180,7 @@ std::string TwelveJointDeployment() {
          << mapping << R"(}},"safety":{"joint_velocity_limits":{)" << mapping
          << R"(},"torque_limits":{)" << mapping
          << R"(},"target_velocity_limits":{)" << mapping
-         << R"(},"command_limits":{"kp":{)" << mapping << R"(},"kd":{)"
-         << mapping << R"(},"tau_ff":{)" << mapping
+         << R"(},"command_limits":{"tau_ff":{)" << mapping
          << R"(}},"timeouts":{"command_us":100000,"source_state_us":150000,
          "feedback_us":20000,"imu_us":20000,"supervisor_us":300000}},
          "boot":{"frequency_grace_us":1000000,"healthy_window_us":100000,
@@ -268,11 +265,7 @@ int main() {
   CHECK(config.joint_velocity_limits[1] == 10.0);
   CHECK(config.torque_limits[0] == 20.0);
   CHECK(config.target_velocity_limits[1] == 10.0);
-  CHECK(config.max_kp[0] == 100.0);
-  CHECK(config.max_kd[1] == 10.0);
   CHECK(config.max_tau_ff[1] == 20.0);
-  CHECK(fixture.max_kp[0] == 100.0);
-  CHECK(fixture.max_kd[1] == 10.0);
   CHECK(fixture.max_tau_ff[0] == 20.0);
   CHECK(config.timeouts.command_us == 100000);
   CHECK(config.timeouts.source_state_us == 150000);
@@ -391,9 +384,7 @@ int main() {
       "safety":{"timeouts":{"supervisor_us":300000,"imu_us":20000,
           "feedback_us":20000,"source_state_us":150000,"command_us":100000},
         "target_velocity_limits":{"test_right":10,"test_left":10},
-        "command_limits":{"tau_ff":{"test_left":20,"test_right":20},
-          "kd":{"test_right":10,"test_left":10},
-          "kp":{"test_left":100,"test_right":100}},
+        "command_limits":{"tau_ff":{"test_left":20,"test_right":20}},
         "torque_limits":{"test_right":20,"test_left":20},
         "joint_velocity_limits":{"test_left":10,"test_right":10}},
       "damping":{"kd":{"test_left":2,"test_right":2}},"control_hz":500}})";
@@ -402,14 +393,18 @@ int main() {
   CHECK(reordered_config.config_id == config.config_id);
   CHECK(reordered_config.layout_id == config.layout_id);
 
-  const TemporaryConfig positive_zero_file(
-      ReplaceOnce(ValidConfig(), "\"test_left\": 100", "\"test_left\": 0.0"));
-  const TemporaryConfig negative_zero_file(
-      ReplaceOnce(ValidConfig(), "\"test_left\": 100", "\"test_left\": -0.0"));
+  const auto zero_min = [](const char *zero) {
+    return ReplaceOnce(
+        ValidConfig(), R"("runtime":)",
+        std::string(R"("joint_position_limits":{"test_left":{"min":)") + zero +
+            R"(,"max":1}},"runtime":)");
+  };
+  const TemporaryConfig positive_zero_file(zero_min("0.0"));
+  const TemporaryConfig negative_zero_file(zero_min("-0.0"));
   const auto positive_zero = LoadConfig(positive_zero_file.path());
   const auto negative_zero = LoadConfig(negative_zero_file.path());
   CHECK(positive_zero.config_id == negative_zero.config_id);
-  CHECK(!std::signbit(negative_zero.max_kp[0]));
+  CHECK(!std::signbit(negative_zero.position_min[0]));
 
   std::string mathematical_integers = ValidConfig();
   mathematical_integers =
@@ -499,21 +494,16 @@ int main() {
                  "runtime.safety.target_velocity_limits"));
   CHECK(ThrowsAt(ReplaceOnce(ValidConfig(),
                              "\"command_limits\": {\n"
-                             "          \"kp\": {\"test_left\": 100, "
-                             "\"test_right\": 100},\n"
-                             "          \"kd\": {\"test_left\": 10, "
-                             "\"test_right\": 10},\n"
                              "          \"tau_ff\": {\"test_left\": 20, "
                              "\"test_right\": 20}\n"
                              "        },\n",
                              ""),
                  "runtime.safety.command_limits"));
-  CHECK(ThrowsAt(ReplaceOnce(ValidConfig(),
-                             "\"kp\": {\"test_left\": 100, "
-                             "\"test_right\": 100}",
-                             "\"kp\": {\"test_left\": -1, "
-                             "\"test_right\": 100}"),
-                 "runtime.safety.command_limits.kp.test_left"));
+  for (const std::string gain : {"kp", "kd"}) {
+    CHECK(ThrowsAt(ReplaceOnce(ValidConfig(), "\"tau_ff\":",
+                               "\"" + gain + "\": {}, \"tau_ff\":"),
+                   "runtime.safety.command_limits." + gain));
+  }
   CHECK(ThrowsAt(ReplaceOnce(ValidConfig(),
                              "\"tau_ff\": {\"test_left\": 20, "
                              "\"test_right\": 20}",

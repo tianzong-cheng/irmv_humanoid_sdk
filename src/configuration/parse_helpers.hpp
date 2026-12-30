@@ -319,11 +319,9 @@ inline void RejectUnknownJointKeys(
   }
 }
 
-// Runtime limits can be positive or non-negative; application target
-// positions can also be signed.
+// Runtime limits are positive; application target positions can be signed.
 enum class JointValueRule {
   Finite,
-  NonNegative,
   Positive,
 };
 
@@ -342,9 +340,6 @@ inline void ReadJointMap(const Json &mapping, const std::string &path,
     destination[index] = FiniteNumber(*value, path + "." + name);
     if (rule == JointValueRule::Positive && destination[index] <= 0.0) {
       Fail(path + "." + name, "must be positive");
-    }
-    if (rule == JointValueRule::NonNegative && destination[index] < 0.0) {
-      Fail(path + "." + name, "must be non-negative");
     }
   }
   RejectUnknownJointKeys(mapping, path, joint_names);

@@ -98,8 +98,7 @@ int CheckRejectedOwnerFrame(const RuntimeConfig &config, const Id &runtime,
   return 0;
 }
 
-// Position targets are not bounded by the configured position range. Velocity,
-// gain and feed-forward bounds remain enforced.
+// Position targets are not bounded. Velocity and feed-forward bounds remain.
 int CheckTargetPositionNotBounded() {
   const RuntimeConfig config = LoadConfig("config/fake/run.json");
   const auto outside = [](const RuntimeConfig &limits) {
@@ -565,11 +564,8 @@ int main() {
     CHECK(gate.last_valid_command_rx_us() == 60'000);
   }
 
-  // The accepted command is bounded per joint: target velocity inside
-  // target_velocity_limits, gains inside command_limits.kp/kd and the
-  // feed-forward term inside command_limits.tau_ff. Position targets are not
-  // bounded. Equality is accepted; a larger finite magnitude is an invalid
-  // owner command, never a clamped or truncated request.
+  // Large finite gains are allowed. Velocity and feed-forward bounds are
+  // inclusive.
   {
     CommandGate gate(config);
     gate.RecordState(10, 55'000);
@@ -582,8 +578,8 @@ int main() {
     boundary.joints.q[1] = config.position_min[1];
     boundary.joints.dq[0] = config.target_velocity_limits[0];
     boundary.joints.dq[1] = -config.target_velocity_limits[1];
-    boundary.joints.kp[0] = config.max_kp[0];
-    boundary.joints.kd[1] = config.max_kd[1];
+    boundary.joints.kp[0] = 10000.0;
+    boundary.joints.kd[1] = 1000.0;
     boundary.joints.tau_ff[1] = config.max_tau_ff[1];
     CHECK(gate.Accept({boundary, 60'000}, 60'000).accepted());
 
@@ -601,16 +597,6 @@ int main() {
     outside = boundary;
     outside.command_seq = 2;
     outside.joints.dq[1] = -config.target_velocity_limits[1] - 1.0;
-    CHECK(rejected(outside));
-
-    outside = boundary;
-    outside.command_seq = 2;
-    outside.joints.kp[0] = config.max_kp[0] + 1.0;
-    CHECK(rejected(outside));
-
-    outside = boundary;
-    outside.command_seq = 2;
-    outside.joints.kd[1] = config.max_kd[1] + 1.0;
     CHECK(rejected(outside));
 
     outside = boundary;

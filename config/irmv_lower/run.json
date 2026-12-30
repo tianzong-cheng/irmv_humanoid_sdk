@@ -78,34 +78,6 @@
         "supervisor_us": 300000
       },
       "command_limits": {
-        "kp": {
-          "left_hip_pitch_joint": 100.0,
-          "left_hip_roll_joint": 100.0,
-          "left_hip_yaw_joint": 100.0,
-          "left_knee_joint": 100.0,
-          "left_ankle_pitch_joint": 100.0,
-          "left_ankle_roll_joint": 100.0,
-          "right_hip_pitch_joint": 100.0,
-          "right_hip_roll_joint": 100.0,
-          "right_hip_yaw_joint": 100.0,
-          "right_knee_joint": 100.0,
-          "right_ankle_pitch_joint": 100.0,
-          "right_ankle_roll_joint": 100.0
-        },
-        "kd": {
-          "left_hip_pitch_joint": 5.0,
-          "left_hip_roll_joint": 5.0,
-          "left_hip_yaw_joint": 5.0,
-          "left_knee_joint": 5.0,
-          "left_ankle_pitch_joint": 5.0,
-          "left_ankle_roll_joint": 5.0,
-          "right_hip_pitch_joint": 5.0,
-          "right_hip_roll_joint": 5.0,
-          "right_hip_yaw_joint": 5.0,
-          "right_knee_joint": 5.0,
-          "right_ankle_pitch_joint": 5.0,
-          "right_ankle_roll_joint": 5.0
-        },
         "tau_ff": {
           "left_hip_pitch_joint": 50.0,
           "left_hip_roll_joint": 50.0,

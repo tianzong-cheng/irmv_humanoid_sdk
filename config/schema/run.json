@@ -194,26 +194,14 @@
             },
             "command_limits": {
               "type": "object",
-              "required": [
-                "kp",
-                "kd",
-                "tau_ff"
-              ],
+              "additionalProperties": false,
+              "required": ["tau_ff"],
               "properties": {
-                "kp": {
-                  "$ref": "#/$defs/nonNegativeJointMap",
-                  "$comment": "N*m/rad; a command with a larger per-joint kp is rejected, not clamped."
-                },
-                "kd": {
-                  "$ref": "#/$defs/nonNegativeJointMap",
-                  "$comment": "N*m*s/rad; a command with a larger per-joint kd is rejected, not clamped."
-                },
                 "tau_ff": {
                   "$ref": "#/$defs/positiveJointMap",
                   "$comment": "Nm; a command with a larger per-joint feed-forward torque is rejected. LoadConfig requires each value not to exceed runtime.safety.torque_limits for the same joint."
                 }
-              },
-              "$comment": "Per-joint maxima of one accepted tracking command. Target velocities are bounded by target_velocity_limits; these three bound the gains and feed-forward term. Position targets are not bounded here; measured feedback positions are protected by the runtime safety check. A rejected command faults CommandInvalid in the owning session instead of being run with a clamped or truncated request."
+              }
             },
             "timeouts": {
               "type": "object",
@@ -604,15 +592,6 @@
       "maxProperties": 64,
       "additionalProperties": {
         "$ref": "#/$defs/positiveNumber"
-      }
-    },
-    "nonNegativeJointMap": {
-      "type": "object",
-      "minProperties": 1,
-      "maxProperties": 64,
-      "additionalProperties": {
-        "type": "number",
-        "minimum": 0
       }
     },
     "positionJointMap": {

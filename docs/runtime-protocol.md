@@ -191,7 +191,7 @@ Reject reasons (frozen set, `REJECT_NONE` for an applied request):
 | `REQUEST_CONFLICT` | the same `request_id` of the same supervisor with a different payload |
 | `EPOCH_MISMATCH` | `expected_epoch` does not equal the watermark, or `proposed_epoch` does not exceed it |
 | `INVALID_TRANSITION` | the operation is not allowed in the current state |
-| `INVALID_COMMAND` | the target payload is invalid for the configured layout or command bounds (unknown or repeated joints, non-finite values, count mismatch, position, velocity, gain or feed-forward bound) |
+| `INVALID_COMMAND` | invalid layout or payload (unknown or repeated joints, non-finite values, count mismatch, negative gains, excessive target velocity or feed-forward torque) |
 | `STALE_SOURCE` | the source state the target was computed from is older than the source-state deadline |
 | `RECOVERY_NOT_READY` | the request needs the recovery/healthy window that has not elapsed yet |
 | `FAULT_MISMATCH` | a `RESET` that does not match the latched fault (instance, session, `fault_id`) |
@@ -307,9 +307,9 @@ feedback (`JointPositionExceeded` and `JointVelocityExceeded`). Position targets
 are not bounded by the configured position range, so a tracking or external
 target may command outside it while actual feedback positions remain protected.
 Every accepted tracking frame is still bounded per joint: its target velocity
-may not exceed `target_velocity_limits`, its `kp`/`kd` may not be negative or
-exceed `runtime.safety.command_limits`, and its feed-forward torque may not
-exceed the configured `tau_ff` bound and `torque_limits`. A frame outside any
+may not exceed `target_velocity_limits`, its `kp` and `kd` must be finite and
+non-negative, and its feed-forward torque magnitude may not exceed
+`runtime.safety.command_limits.tau_ff`. A frame outside any
 bound is rejected as `InvalidCommand`; it is never clamped or partially applied.
 The torque the runtime computes for an accepted frame is still limited to
 `torque_limits` before it is sent.
