@@ -415,7 +415,7 @@
   "right_shoulder_pitch_motor": {
    "bus": "can2",
    "motor_id": 23,
-   "direction": 1,
+   "direction": -1,
    "reduction_ratio": 1,
    "motor_profile": "6020"
   },
