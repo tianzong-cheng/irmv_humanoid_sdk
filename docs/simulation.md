@@ -4,10 +4,36 @@ Simulation is an opt-in two-process SDK deployment with an independent engine
 owner. Default `config/fake/run.json` remains Fake. `robot_runtime` commands torque;
 `application` owns behavior and policy and never starts, stops or signals the
 runtime. Neither runtime nor its hardware backend imports Python, MuJoCo, Warp
-or ONNX. The engine extension is the worker-owned `EngineAdapter` interface in
-`tools/simulation/engine.py`; a future Isaac Sim adapter must implement the same
-coherent feedback, completed-step, torque, release and close contracts. No
-alternate engine has been validated.
+or ONNX. Choose the engine in the **preparation profile**, before generating
+assets. `mujoco_warp` retains the Python coordinator and CUDA physics.
+`mujoco_cpu` runs the local bridge, phase checks, evidence writer and MuJoCo
+physics in `simulation_cpu`. Python still prepares the model, supervises the
+processes and optionally displays poses, but does not issue CPU tick permits.
+
+### Native CPU launch
+
+The `sim` preset builds the native runner from the MuJoCo 3.9.0 Linux wheel
+in the configured interpreter.
+CPU physics needs neither a CUDA device nor Warp. Use the full dependency
+file below if comparing the two engines. To try CPU from a source tree:
+
+```sh
+PY=/absolute/path/to/simulation-venv/bin/python
+cmake --preset sim -DIRMV_SIMULATION_PYTHON="$PY"
+cmake --build build/sim -j2 --target simulation_cpu simulation_normalize robot_runtime application
+profile=$(mktemp --suffix=.json)
+jq '.engine = "mujoco_cpu"' config/irmv_fixed_neck/simulation.json > "$profile"
+"$PY" tools/sim_launch.py --config config/irmv_fixed_neck/run.json \\
+  --simulation "$profile" --python "$PY" --runtime build/sim/robot_runtime \\
+  --application build/sim/application --locomotion-source none --viewer --no-shadow
+```
+
+Omit both viewer flags for headless operation. An installed SDK uses
+`irmv start --sim --simulation "$profile" --no-shadow` with a matching
+provisioned model. Never change `engine` on an already bound MJCF: regenerate
+from the original preparation inputs. Engine identities are distinct, and
+neither backend falls back to the other. CPU and Warp may produce different
+trajectories; compare release, contacts and policy behavior independently.
 
 Use the pinned isolated environment described in
 [simulation dependencies](../tools/simulation/requirements.txt) and explicit
@@ -386,7 +412,7 @@ Python, MuJoCo and Warp.
 
 ## Native real-time viewer
 
-Native visualization is explicit and optional:
+Native visualization is explicit and optional in the source launcher:
 
 ```sh
 python3 tools/sim_launch.py --config /path/to/fresh/prepared/sdk.json \
@@ -401,7 +427,7 @@ ground shadow. Both require `--viewer` and can be combined. Lighting, sky
 gradient and the checker ground stay. The shadow pass
 costs about 0.24 ms per control interval on the same GPU the physics engine
 uses, which is the difference between roughly 0.9x and 1.0x real time on the
-laptop GPU measured here, so it is an explicit opt-in rather than the default.
+laptop GPU measured here. Shadows are enabled unless `--no-shadow` is passed.
 The GLFW window has no MuJoCo sidebar. Left-drag rotates, right-drag pans,
 and the mouse wheel zooms. Press Escape to leave camera-follow mode.
 Both the focused window and the launching terminal accept SDK keys. Closing
@@ -458,12 +484,13 @@ application exit and active-experiment Ctrl-C shutdown. It is not GPU policy
 acceptance evidence.
 
 The viewer process owns a separate CPU model/data, uses CPU forward kinematics
-only, and displays immutable completed GPU qpos snapshots. Keyboard events
+only, and displays immutable completed engine qpos snapshots. Keyboard events
 go to the application's `InputRouter` over a separate local channel; the viewer
 cannot command torque or perturb authoritative physics. Logical time and
-BASE HELD/RELEASED are displayed; the initial view waits for a coherent GPU
-pose. Display publication is capped near 30 Hz of host time, nonblocking and
-bounded. A slow display drops visual samples without adding a control barrier.
+BASE HELD/RELEASED are displayed; the initial view waits for a coherent engine
+pose. Publication and rendering are both capped at 30 Hz of host time.
+Input polling continues between draws. A slow display drops visual samples
+without adding a control barrier.
 Display time is not authoritative evidence.
 
 Explicit native startup failure is reported before SDK peers start. Later

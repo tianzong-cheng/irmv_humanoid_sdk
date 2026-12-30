@@ -23,6 +23,7 @@ from simulation.model_launch import (
     prepare_snapshot,
     require_socket_parallel_channels,
 )
+from simulation.native_runner import NativeRunner
 
 
 def identities():
@@ -259,17 +260,33 @@ class Experiment:
     def _start_simulator(self, n, bootstrap, asset_digest, viewer_input):
         ready = threading.Event()
 
-        class ReadyRunner(self.runner_type):
-            def _advance(inner, event):
-                super()._advance(event)
-                if event.kind == "feedback" and inner.coordinator.feedback is not None:
-                    ready.set()
+        bridge = self.directory / "bridge.sock"
+        if (
+            n.get("engine") == "mujoco_cpu"
+            and self.runner_type is Runner
+            and self.engine_factory is warp_engine
+        ):
+            self.runner = NativeRunner(
+                self.normalizer.with_name("simulation_cpu"),
+                bootstrap,
+                bridge,
+                ready,
+                final_timeout=n["phase_timeout_us"] / 1e6 + 1,
+            )
+        else:
 
-        self.runner = ReadyRunner(
-            load_bootstrap(bootstrap),
-            self.directory / "bridge.sock",
-            self.engine_factory,
-        )
+            class ReadyRunner(self.runner_type):
+                def _advance(inner, event):
+                    super()._advance(event)
+                    if (
+                        event.kind == "feedback"
+                        and inner.coordinator.feedback is not None
+                    ):
+                        ready.set()
+
+            self.runner = ReadyRunner(
+                load_bootstrap(bootstrap), bridge, self.engine_factory
+            )
         if self.viewer_enabled:
             factory = self.viewer_factory
             if factory is None:
@@ -301,12 +318,15 @@ class Experiment:
         while True:
             if self._cancel_startup():
                 return False
-            if ready.wait(0.01):
-                return True
-            if self.result is not None or time.monotonic() > deadline:
+            started = ready.wait(0.01)
+            if self.result is not None or not self.thread.is_alive():
                 raise RuntimeError(
                     "engine startup failed: " + self.runner.coordinator.failure
                 )
+            if started:
+                return True
+            if time.monotonic() > deadline:
+                raise RuntimeError("engine startup failed: readiness deadline")
 
     def start(self, *, capture_startup_log=False):
         if self._cancel_startup():
@@ -445,10 +465,15 @@ class Experiment:
                     notice("Viewer", status["state"] + error, level="warning")
         codes = [p.wait(timeout=5) for p in self.children]
         self._mirror_application_output()
+        self.evidence["child_codes"] = codes
+        self._record_result()
+        proven = self.runner.coordinator.stop_proven
+        return 0 if self.result == 0 and codes == [0, 0] and proven else 1
+
+    def _record_result(self):
         c = self.runner.coordinator
         self.evidence.update(
             coordinator_result=self.result,
-            child_codes=codes,
             state=c.state,
             failure=c.failure,
             stop_proven=c.stop_proven,
@@ -457,8 +482,8 @@ class Experiment:
             release_event_drops=c.release_event_drops,
             release_events=list(c.release_events),
             logical_steps=c.step,
+            physics_in_flight=c.physics_in_flight,
         )
-        return 0 if self.result == 0 and codes == [0, 0] and c.stop_proven else 1
 
     def close(self):
         if self.runner and self.thread and self.thread.is_alive():
@@ -486,18 +511,7 @@ class Experiment:
             self.evidence["viewer"] = self.viewer.status()
         if self.directory_owned and self.directory.exists():
             if self.runner:
-                c = self.runner.coordinator
-                self.evidence.update(
-                    coordinator_result=self.result,
-                    state=c.state,
-                    failure=c.failure,
-                    stop_proven=c.stop_proven,
-                    runtime_only=c.runtime_only,
-                    release_state=c.release_state,
-                    release_event_drops=c.release_event_drops,
-                    release_events=list(c.release_events),
-                    logical_steps=c.step,
-                )
+                self._record_result()
             self.evidence["final_child_codes"] = [p.returncode for p in self.children]
             (self.directory / "evidence.json").write_text(
                 json.dumps(

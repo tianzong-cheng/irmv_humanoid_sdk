@@ -193,6 +193,11 @@ struct SimulationBindingLayout {
   std::array<std::size_t, 2> torque_slots{};
 };
 
+// SHA-256 of the sorted JSON engine binding from simulation.assets:
+// simulation_cpu/v1, mujoco_cpu, native MuJoCo 3.9.0.
+inline constexpr char kMujocoCpuEngineSha256[] =
+    "ccde990ac2826f8dbb6ab1f02f9583983053736aabd7c5a5b7e121f0cb6c0c67";
+
 struct SimulationConfig {
   std::filesystem::path socket_directory;
   std::string engine;

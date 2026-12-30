@@ -15,7 +15,10 @@
       "const": 1
     },
     "engine": {
-      "const": "mujoco_warp"
+      "enum": [
+        "mujoco_warp",
+        "mujoco_cpu"
+      ]
     },
     "physics_dt_us": {
       "$ref": "#/$defs/positiveTimeUs"
@@ -168,6 +171,31 @@
     }
   },
   "allOf": [
+    {
+      "if": {
+        "properties": {
+          "engine": {
+            "const": "mujoco_cpu"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "engine_sha256": {
+            "const": "ccde990ac2826f8dbb6ab1f02f9583983053736aabd7c5a5b7e121f0cb6c0c67"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "engine_sha256": {
+            "not": {
+              "const": "ccde990ac2826f8dbb6ab1f02f9583983053736aabd7c5a5b7e121f0cb6c0c67"
+            }
+          }
+        }
+      }
+    },
     {
       "if": {
         "not": {

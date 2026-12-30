@@ -644,7 +644,8 @@ def _print_plan(args: argparse.Namespace, prefix: Path, versions_dir: Path) -> N
 
 def _run_venv(runner: Runner, args: argparse.Namespace, source: Path) -> Path:
     if getattr(args, "sim_python", None):
-        interpreter = Path(args.sim_python).expanduser().resolve()
+        # Resolving a venv's python symlink would select the system packages.
+        interpreter = Path(args.sim_python).expanduser().absolute()
         if not interpreter.is_file():
             raise LayoutError(f"simulation interpreter does not exist: {interpreter}")
         return interpreter

@@ -10,6 +10,52 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 
 class AssetTest(unittest.TestCase):
+    def test_native_engine_pin_and_prepared_source(self):
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from prepare_simulation_asset import _preparation_source
+        from simulation.assets import closure, engine_identity, verify_binding
+
+        profile = json.loads((ROOT / "config/simulation/simulation.json").read_text())
+        profile["engine"] = "mujoco_cpu"
+        native = SimpleNamespace(mj_versionString=lambda: "3.9.0")
+        with (
+            tempfile.TemporaryDirectory() as d,
+            patch.dict(sys.modules, mujoco=native),
+            patch("importlib.metadata.version", side_effect=AssertionError),
+        ):
+            path = Path(d) / "profile.json"
+            path.write_text(json.dumps(profile))
+            source, engine, *_ = _preparation_source(path)
+            digest, binding = engine_identity(engine)
+            self.assertEqual(binding["versions"], {"mujoco": "3.9.0"})
+            self.assertEqual(
+                digest,
+                "ccde990ac2826f8dbb6ab1f02f9583983053736aabd7c5a5b7e121f0cb6c0c67",
+            )
+            model = Path(d) / "robot.xml"
+            model.write_text("<mujoco/>")
+            manifest = dict(prepared_closure=closure(model), simulation_source=source)
+            normalized = dict(
+                engine=engine,
+                engine_digest=digest,
+                asset_digest=manifest["prepared_closure"]["digest"],
+                policy_path="",
+                engine_config=dict(model_path=str(model)),
+            )
+            path = model.with_suffix(".manifest.json")
+            path.write_text(json.dumps(manifest))
+            self.assertEqual(verify_binding(normalized)["engine"], binding)
+            source["engine"] = "mujoco_warp"
+            path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "prepared engine"):
+                verify_binding(normalized)
+            native.mj_versionString = lambda: "3.8.0"
+            with self.assertRaisesRegex(ValueError, "versions"):
+                engine_identity(engine)
+
     def test_dependency_bytes_and_paths(self):
         from simulation.assets import closure
 
@@ -188,6 +234,7 @@ class AssetTest(unittest.TestCase):
             path = model.with_suffix(".manifest.json")
             path.write_text(json.dumps(manifest))
             normalized = dict(
+                engine="mujoco_warp",
                 engine_digest="e" * 64,
                 asset_digest=manifest["prepared_closure"]["digest"],
                 policy_path=str(policy),
@@ -379,6 +426,7 @@ class AssetTest(unittest.TestCase):
             )
             model.with_suffix(".manifest.json").write_text(json.dumps(manifest))
             n = dict(
+                engine="mujoco_warp",
                 engine_digest="e" * 64,
                 engine_config=dict(model_path=str(model)),
                 asset_digest=manifest["prepared_closure"]["digest"],
@@ -414,6 +462,7 @@ class AssetTest(unittest.TestCase):
                 json.dumps(dict(prepared_closure=prepared, policy_sha256="a" * 64))
             )
             normalized = dict(
+                engine="mujoco_warp",
                 engine_digest="e" * 64,
                 engine_config=dict(model_path=str(model)),
                 asset_digest=prepared["digest"],
@@ -448,6 +497,7 @@ class AssetTest(unittest.TestCase):
                 json.dumps(dict(prepared_closure=prepared))
             )
             normalized = dict(
+                engine="mujoco_warp",
                 engine_digest="e" * 64,
                 engine_config=dict(model_path=str(model)),
                 asset_digest=prepared["digest"],
@@ -505,6 +555,7 @@ class AssetTest(unittest.TestCase):
                 )
             )
             n = dict(
+                engine="mujoco_warp",
                 engine_digest="e" * 64,
                 engine_config=dict(model_path=str(model)),
                 asset_digest=digest,
@@ -957,6 +1008,7 @@ class AssetTest(unittest.TestCase):
             )
             model.with_suffix(".manifest.json").write_text(json.dumps(manifest))
             normalized = dict(
+                engine="mujoco_warp",
                 engine_digest="e" * 64,
                 engine_config=dict(
                     model_path=str(model),

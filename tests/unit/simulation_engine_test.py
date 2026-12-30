@@ -537,6 +537,7 @@ class ValidationTest(unittest.TestCase):
             )
             engine_digest, _ = engine_identity()
             normalized = dict(
+                engine=layers.simulation["engine"],
                 engine_digest=engine_digest,
                 asset_digest=layers.simulation["asset_sha256"],
                 policy_path="",

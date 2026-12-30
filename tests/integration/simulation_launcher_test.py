@@ -454,6 +454,81 @@ class ModelLaunchTest(unittest.TestCase):
             self.assertEqual(owner.evidence["asset"]["imu_body"], "torso")
 
 
+class NativeRunnerTest(unittest.TestCase):
+    def test_closing_without_final_cannot_claim_success(self):
+        import socket
+        import threading
+
+        from simulation.native_runner import NativeRunner
+
+        runner = NativeRunner("cpu", "b", "s", threading.Event(), final_timeout=0.01)
+        channel, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        with channel, peer:
+            channel.settimeout(0.02)
+            peer.send(b'{"kind":"closing"}')
+            with self.assertRaisesRegex(TimeoutError, "final status deadline"):
+                runner._receive(channel)
+            self.assertFalse(runner.coordinator.stop_proven)
+
+    def test_status_channel_and_lost_proof(self):
+        import threading
+
+        from simulation.native_runner import NativeRunner
+
+        class Viewer:
+            def publish(self, *args):
+                self.pose = args
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            binary = root / "simulation_cpu"
+            binary.write_text(
+                """#!/usr/bin/env python3
+import json, socket, sys
+fd = int(sys.argv[sys.argv.index("--status-fd") + 1])
+with socket.socket(fileno=fd) as channel:
+    channel.settimeout(3)
+    def send(kind, **fields):
+        channel.send(json.dumps(dict(kind=kind, **fields)).encode())
+    send("ready")
+    if "--viewer" in sys.argv:
+        send("pose", qpos=[1.0], physics_step=6, released=True, completed_host_us=42)
+    send("runtime_only")
+    if channel.recv(32) == b"shutdown":
+        send("final", state="Closed", step=3, stop_proven=True,
+             release_state="Released", release_events=[{"detail": "x" * 70000}],
+             release_event_drops=0, runtime_only=True, failure="", physics_in_flight=False)
+"""
+            )
+            binary.chmod(0o700)
+            for orderly in (True, False):
+                ready = threading.Event()
+                runner = NativeRunner(binary, root / "b", root / "s", ready)
+                if orderly:
+                    runner.viewer = Viewer()
+                results = []
+                thread = threading.Thread(target=lambda: results.append(runner.run()))
+                thread.start()
+                self.assertTrue(ready.wait(3))
+                if orderly:
+                    runner.request_shutdown()
+                else:
+                    runner.request_stop()
+                thread.join(5)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(results, [0 if orderly else 1])
+                c = runner.coordinator
+                self.assertTrue(c.runtime_only)
+                self.assertEqual(c.stop_proven, orderly)
+                if orderly:
+                    self.assertEqual(runner.viewer.pose, ([1.0], 6, True, 42))
+                    self.assertEqual(c.step, 3)
+                    self.assertEqual(c.release_events, [{"detail": "x" * 70000}])
+                else:
+                    self.assertEqual(c.state, "Failed")
+                    self.assertIn("final", c.failure)
+
+
 class OwnershipTest(unittest.TestCase):
     def fixture(self, directory, engine_factory=None, domain=None):
         import json
@@ -762,6 +837,7 @@ class OwnershipTest(unittest.TestCase):
             )
             normalized = dict(
                 socket_directory=str(root / "run"),
+                engine="mujoco_warp",
                 engine_digest="c" * 64,
                 engine_config=dict(model_path=str(model)),
                 asset_digest=asset["digest"],

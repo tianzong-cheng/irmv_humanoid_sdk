@@ -101,6 +101,8 @@ def warp_engine():
 
 class Runner:
     def __init__(self, bootstrap, socket_path, engine_factory=warp_engine):
+        if engine_factory is warp_engine and bootstrap.engine != "mujoco_warp":
+            raise ValueError("the Python Warp runner requires engine=mujoco_warp")
         self.coordinator = SimulationCoordinator(bootstrap)
         self.path = Path(socket_path).absolute()
         self.engine_factory = engine_factory

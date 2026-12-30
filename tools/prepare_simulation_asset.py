@@ -38,6 +38,7 @@ from simulation.assets import (
 )
 
 PREPARED_BINDING_FIELDS = {
+    "engine_sha256",
     "model_path",
     "asset_sha256",
     "base_body",
@@ -254,8 +255,10 @@ def _preparation_source(simulation):
             + ", ".join(sorted(prepared_fields))
         )
     engine = source.get("engine")
-    if engine != "mujoco_warp":
-        raise ValueError("simulation preparation input must select engine mujoco_warp")
+    if engine not in ("mujoco_warp", "mujoco_cpu"):
+        raise ValueError(
+            "simulation preparation input must select engine mujoco_warp or mujoco_cpu"
+        )
     if "physics" not in source:
         raise ValueError("simulation preparation input must contain a physics object")
     physics = source["physics"]
@@ -396,6 +399,7 @@ def _prepare_asset(
     # authoritative source of physical velocity/torque requirements.
     physical_limits = _model_limits(engine_names, document)
     base_body = _root_link(root)
+    engine_digest, _ = engine_identity(source["engine"])
     output.mkdir(parents=True, exist_ok=False)
     (output / "meshes").mkdir()
     sources = {urdf.name: sha256(urdf)}
@@ -614,7 +618,7 @@ def _prepare_asset(
         initial_joint_position=dict(zip(engine_names, q)),
         joint_mapping={name: dict(joint=name, actuator=name) for name in engine_names},
         asset_sha256=manifest["prepared_closure"]["digest"],
-        engine_sha256=engine_identity()[0],
+        engine_sha256=engine_digest,
         manifest=manifest,
         source=source,
     )

@@ -13,9 +13,10 @@ option(IRMV_BUILD_APPLICATION
        "Build the supervised upper process and the ONNX policy layer" ON)
 # Installation boundary of the simulation tooling, separate from building and
 # testing it: a robot bundle leaves the launcher, normalizer, engine package and
-# prepared simulation configs out of the prefix while every simulation target
-# and test stays registered in the build tree. The default preserves the
-# development install set.
+# prepared simulation configs out of the prefix. The native engine is built
+# separately because it needs headers and a library from the simulation venv.
+option(IRMV_BUILD_SIMULATION_CPU
+       "Build the native CPU engine using IRMV_SIMULATION_PYTHON" OFF)
 option(IRMV_INSTALL_SIMULATION
        "Install the simulation launcher, normalizer and engine package" ON)
 option(IRMV_INSTALL_PACKAGING
@@ -1765,6 +1766,8 @@ add_custom_target(
   VERBATIM
 )
 
+set(IRMV_SIMULATION_PYTHON "${Python3_EXECUTABLE}" CACHE FILEPATH
+    "Python interpreter with isolated simulation dependencies")
 include(cmake/InstallSdk.cmake)
 
 # The RealBackend contract helper: the real loop and DDS with a scripted port.
@@ -1846,8 +1849,6 @@ endif()
 # isolated Python via IRMV_SIMULATION_PYTHON when opting into either check.
 option(IRMV_TEST_SIMULATION_GPU "Run real CUDA MuJoCo Warp capability acceptance" OFF)
 option(IRMV_TEST_SIMULATION_API "Run MuJoCo model validation without GPU" OFF)
-set(IRMV_SIMULATION_PYTHON "${Python3_EXECUTABLE}" CACHE FILEPATH
-    "Python interpreter with isolated simulation dependencies")
 if(IRMV_TEST_SIMULATION_API)
   add_test(NAME simulation_engine_test
     COMMAND "${IRMV_SIMULATION_PYTHON}" "${PROJECT_SOURCE_DIR}/tests/unit/simulation_engine_test.py")
@@ -1897,6 +1898,14 @@ target_link_libraries(simulation_barrier_test PRIVATE irmv_simulation_barrier)
 add_test(NAME simulation_barrier_test COMMAND simulation_barrier_test)
 set_tests_properties(simulation_barrier_test PROPERTIES LABELS core)
 target_link_libraries(irmv_transport PUBLIC irmv_simulation_barrier)
+
+if(IRMV_BUILD_SIMULATION_CPU)
+  if(IRMV_SIMULATION_PYTHON)
+    include(cmake/SimulationCpu.cmake)
+  else()
+    message(STATUS "Skipping simulation_cpu: set IRMV_SIMULATION_PYTHON to a Python with mujoco==3.9.0")
+  endif()
+endif()
 
 add_executable(simulation_barrier_peer tests/integration/simulation_barrier_peer.cpp)
 target_include_directories(simulation_barrier_peer PRIVATE "${PROJECT_SOURCE_DIR}/tests")

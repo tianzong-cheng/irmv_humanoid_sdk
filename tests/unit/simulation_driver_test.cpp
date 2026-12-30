@@ -33,6 +33,7 @@ int main(int argc, char** argv) {
   config.control_period_us = 2000;
   config.simulation.emplace();
   config.simulation->socket_directory = directory;
+  config.simulation->engine = "mujoco_warp";
   config.simulation->engine_sha256 = std::string(64, 'e');
   config.simulation->physics_dt_us = 1000;
   config.joint_names = {"a", "b"};
@@ -69,6 +70,10 @@ int main(int argc, char** argv) {
   };
   write();
   CHECK(!refuses());
+  artifact["engine"] = "mujoco_cpu";
+  write();
+  CHECK(refuses());
+  artifact["engine"] = "mujoco_warp";
   artifact["engine_config"]["joint_names"] = {"jb", "ja"};
   write();
   CHECK(refuses());

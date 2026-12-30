@@ -37,6 +37,7 @@ class Bootstrap:
     startup_timeout_us: int = 120000000
     phase_timeout_us: int = 30000000
     max_duration_us: int = 3600000000
+    engine: str = "mujoco_warp"
 
 
 @dataclass(frozen=True)
@@ -75,6 +76,8 @@ class Action:
 class SimulationCoordinator:
     def __init__(self, bootstrap: Bootstrap):
         self.b = bootstrap
+        if bootstrap.engine not in ("mujoco_warp", "mujoco_cpu"):
+            raise ValueError("invalid bootstrap engine")
         if (
             type(bootstrap.physics_dt_us) is not int
             or type(bootstrap.control_dt_us) is not int

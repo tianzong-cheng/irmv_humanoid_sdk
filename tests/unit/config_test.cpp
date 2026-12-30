@@ -570,6 +570,17 @@ int main() {
     CHECK(simulation.simulation->joint_mapping[0].joint == "left_hinge");
     CHECK(simulation.simulation->initial_joint_position[0] == 0);
     CHECK(simulation.config_id != config.config_id);
+    auto cpu = simulation_layer;
+    cpu["engine"] = "mujoco_cpu";
+    CHECK(rejects_simulation(cpu));
+    cpu["engine_sha256"] = irmv::configuration::kMujocoCpuEngineSha256;
+    const TemporaryConfig cpu_file(simulation_run, simulation_instance,
+                                   simulation_model, cpu);
+    const auto native = LoadConfig(cpu_file.path());
+    CHECK(native.simulation->engine == "mujoco_cpu");
+    CHECK(native.config_id != simulation.config_id);
+    cpu["engine"] = "mujoco_warp";
+    CHECK(rejects_simulation(cpu));
 
     // Walk every scalar leaf of the simulation document. A leaf that reaches
     // the effective run must change its identity, except the prepared asset
@@ -578,7 +589,7 @@ int main() {
     const auto leaves = simulation_layer.flatten();
     for (auto leaf = leaves.begin(); leaf != leaves.end(); ++leaf) {
       if (leaf.key() == "/schema_version") continue;
-      if (leaf.key() == "/engine") continue;  // only supported engine
+      if (leaf.key() == "/engine") continue;  // paired digest checked above
       Json changed = simulation_layer;
       auto &value = changed[nlohmann::json::json_pointer(leaf.key())];
       if (leaf.key().find("sha256") != std::string::npos)

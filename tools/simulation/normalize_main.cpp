@@ -61,6 +61,7 @@ int main(int argc, char** argv) {
     nlohmann::json out = {
         {"config_digest", c.config_id},
         {"application_digest", a.application_config_id},
+        {"engine", s.engine},
         {"engine_digest", s.engine_sha256},
         {"physics_dt_us", s.physics_dt_us},
         {"control_dt_us", c.control_period_us},

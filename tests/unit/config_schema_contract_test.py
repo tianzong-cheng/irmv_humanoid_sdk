@@ -251,7 +251,10 @@ def main() -> int:
     # The simulation document is one flat layer: engine identity, timing,
     # socket, asset binding/mapping and optional preparation physics. It has no
     # second copy of physics_dt_us and no run/instance fields.
-    assert simulation["properties"]["engine"] == {"const": "mujoco_warp"}
+    assert set(simulation["properties"]["engine"]["enum"]) == {
+        "mujoco_cpu",
+        "mujoco_warp",
+    }
     assert simulation["properties"]["physics_dt_us"] == {
         "$ref": "#/$defs/positiveTimeUs"
     }

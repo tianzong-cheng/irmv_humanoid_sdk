@@ -87,18 +87,27 @@ def closure(model):
     return dict(digest=digest, files=files)
 
 
-def engine_identity():
-    versions = {
-        name: importlib.metadata.version(name)
-        for name in ("mujoco", "mujoco-warp", "warp-lang")
-    }
-    expected = {"mujoco": "3.9.0", "mujoco-warp": "3.9.0", "warp-lang": "1.15.0"}
+def engine_identity(engine="mujoco_warp"):
+    if engine == "mujoco_cpu":
+        import mujoco
+
+        # Bind the loaded native library, not just the wheel metadata. The
+        # native executable checks its own linked library independently.
+        versions = {"mujoco": mujoco.mj_versionString()}
+        expected = {"mujoco": "3.9.0"}
+        binding = dict(engine=engine, versions=versions, adapter="simulation_cpu/v1")
+    elif engine == "mujoco_warp":
+        expected = {"mujoco": "3.9.0", "mujoco-warp": "3.9.0", "warp-lang": "1.15.0"}
+        versions = {name: importlib.metadata.version(name) for name in expected}
+        # Keep the existing Warp binding byte-for-byte stable.
+        binding = dict(
+            versions=versions,
+            adapter_sha256=sha256(Path(__file__).with_name("mujoco_warp_engine.py")),
+        )
+    else:
+        raise ValueError("unsupported simulation engine: " + str(engine))
     if versions != expected:
         raise ValueError("unvalidated simulator versions: " + str(versions))
-    binding = dict(
-        versions=versions,
-        adapter_sha256=sha256(Path(__file__).with_name("mujoco_warp_engine.py")),
-    )
     return hashlib.sha256(
         json.dumps(binding, sort_keys=True).encode()
     ).hexdigest(), binding
@@ -155,11 +164,16 @@ def admit_engine_mapping(manifest, engine_config):
 
 
 def verify_binding(normalized):
-    engine_digest, engine = engine_identity()
+    selected = normalized["engine"]
+    engine_digest, engine = engine_identity(selected)
     if normalized["engine_digest"] != engine_digest:
         raise ValueError("engine digest mismatch")
     model = Path(normalized["engine_config"]["model_path"])
     manifest = json.loads(model.with_suffix(".manifest.json").read_text())
+    source = manifest.get("simulation_source")
+    if source is not None or selected == "mujoco_cpu":
+        if not isinstance(source, dict) or source.get("engine") != selected:
+            raise ValueError("prepared engine differs from selected simulation engine")
     actual = closure(model)
     if "initial_base_position" in normalized["engine_config"]:
         if manifest.get("collision_support_version") != 1:

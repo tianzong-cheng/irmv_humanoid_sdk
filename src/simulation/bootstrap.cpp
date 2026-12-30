@@ -86,7 +86,9 @@ EndpointConfig LoadBootstrap(const configuration::RuntimeConfig& c, Role role,
   };
   h.physics_dt_us = integer("physics_dt_us");
   h.control_dt_us = integer("control_dt_us");
-  if (h.config_digest != Hex<32>(c.config_id) ||
+  // Legacy Warp bootstrap files predate the explicit engine selector.
+  if (j.value("engine", "mujoco_warp") != s.engine ||
+      h.config_digest != Hex<32>(c.config_id) ||
       h.engine_digest != Hex<32>(s.engine_sha256) ||
       h.physics_dt_us != s.physics_dt_us ||
       h.control_dt_us != c.control_period_us ||

@@ -109,8 +109,8 @@ SimulationConfig ReadSimulation(const Json &object,
     Fail(path + ".socket_directory",
          "must be absolute and at most 80 UTF-8 bytes (socket path budget)");
   sim.engine = text("engine");
-  if (sim.engine != "mujoco_warp")
-    Fail(path + ".engine", "must equal mujoco_warp");
+  if (sim.engine != "mujoco_warp" && sim.engine != "mujoco_cpu")
+    Fail(path + ".engine", "must equal mujoco_warp or mujoco_cpu");
   const auto digest = [&](const char *key) {
     const auto value = text(key);
     if (value.size() != 64 ||
@@ -119,6 +119,9 @@ SimulationConfig ReadSimulation(const Json &object,
     return value;
   };
   sim.engine_sha256 = digest("engine_sha256");
+  if ((sim.engine == "mujoco_cpu") !=
+      (sim.engine_sha256 == kMujocoCpuEngineSha256))
+    Fail(path + ".engine_sha256", "does not match selected simulation engine");
   sim.asset_sha256 = digest("asset_sha256");
   sim.model_path = text("model_path");
   sim.physics_dt_us = PositiveIntegerMember(object, "physics_dt_us", path);
