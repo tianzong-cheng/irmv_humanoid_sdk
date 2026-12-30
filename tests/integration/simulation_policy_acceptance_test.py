@@ -126,7 +126,7 @@ def run_scenario(build, spec, scenario, directory):
                         and c.release_state != "Released"
                         and any(
                             v in output[attempt_offset:]
-                            for v in ("reject=Discontinuity", "stop=CommandTimeout")
+                            for v in ("reject=InvalidCommand", "stop=CommandTimeout")
                         )
                     ):
                         failure = (
@@ -173,23 +173,13 @@ def run_scenario(build, spec, scenario, directory):
                                 init = cfg["application"]["initialization"]
                                 admissible = all(
                                     j["position_min"] <= q <= j["position_max"]
-                                    and abs(dq)
-                                    <= cfg["runtime"]["continuity"]["velocity_delta"][n]
-                                    and abs(
-                                        (
-                                            init["gains"][n]["kd"]
-                                            - cfg["runtime"]["damping"]["kd"][n]
-                                        )
-                                        * dq
-                                    )
-                                    <= cfg["runtime"]["continuity"]["torque_delta"][n]
                                     and abs(init["target_position"][n] - q)
                                     * 3.141592653589793
                                     / (2 * init["trajectory"]["duration_us"] / 1e6)
                                     <= cfg["runtime"]["safety"][
                                         "target_velocity_limits"
                                     ][n]
-                                    for n, j, q, dq in zip(names, joints, f.q, f.dq)
+                                    for n, j, q in zip(names, joints, f.q)
                                 )
                                 if not admissible:
                                     continue

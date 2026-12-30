@@ -186,10 +186,10 @@ inline std::filesystem::path ResolvePath(
     const std::filesystem::path &declaring_file, const std::string &value) {
   const std::filesystem::path reference(value);
   std::error_code error;
-  const auto base = reference.is_absolute()
-                        ? std::filesystem::path{}
-                        : std::filesystem::weakly_canonical(declaring_file, error)
-                              .parent_path();
+  const auto base = reference.is_absolute() ? std::filesystem::path{}
+                                            : std::filesystem::weakly_canonical(
+                                                  declaring_file, error)
+                                                  .parent_path();
   if (error) Fail(declaring_file.string(), error.message());
   auto result = std::filesystem::weakly_canonical(base / reference, error);
   if (error) Fail((base / reference).string(), error.message());
@@ -319,10 +319,8 @@ inline void RejectUnknownJointKeys(
   }
 }
 
-// Which range a joint-map value must fall in. The runtime parser needs positive
-// gains and non-negative continuity deltas; the application parser also reads
-// signed target positions, so all three rules live here instead of a second
-// completeness check elsewhere.
+// Runtime limits can be positive or non-negative; application target
+// positions can also be signed.
 enum class JointValueRule {
   Finite,
   NonNegative,

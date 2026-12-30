@@ -495,7 +495,7 @@ For standalone Command manifests, completed PhaseAck2 records the exact identity
 and any observed source-state fact. Unknown-source/rejected standalone inputs
 are not turned into accepted targets by the coordinator: if a later Tracking
 Torque claims one as active, it must have an actual source-state fact. Runtime
-safety still decides acceptance, freshness, discontinuity, ownership, and faults.
+safety still decides acceptance, freshness, ownership, and faults.
 Coordinator does not reproduce those rules or reinterpret an ingress receipt as
 Applied. Candidate evidence is bounded to32 completed application phases, up to
 128 command/proof candidates each; the actual state index is bounded to8192,
@@ -767,8 +767,8 @@ python3 tools/sim_launch.py --config build/my-robot/run.json \
   --runtime build/robot_runtime --application build/application --python SIM_PY
 ```
 
-`USER_RUN.json` supplies the runtime and application settings. Key damping,
-safety and continuity maps by the policy's joint names; preparation does not
+`USER_RUN.json` supplies the runtime and application settings. Key damping
+and safety maps by the policy's joint names; preparation does not
 broadcast values from an example joint. If a URDF omits positive velocity or
 effort limits, pass `--model USER_MODEL.json` for those physical limits.
 `config/simulation/simulation.json` supplies preparation physics; the
@@ -795,7 +795,7 @@ launches apply on every conversion; explicit `--initial-pose` takes precedence.
 The policy `default_q` is unchanged and remains its default stance. A primitive's absent mesh id is never a mesh index.
 Live asset admission requires `collision_support_version=1`;
 re-prepare older declarations explicitly. This changes neither the physics
-profile nor the initialization/continuity acceptance criteria.
+profile nor the initialization acceptance criteria.
 Prepared assets and ONNX blobs are never committed. Generated absolute user paths
 must be updated when moving those assets; installed launcher/package paths do not
 refer back to the source checkout.

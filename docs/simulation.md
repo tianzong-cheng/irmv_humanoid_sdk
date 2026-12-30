@@ -251,6 +251,10 @@ engine, changes a configuration or reruns a model.
 
 ## Current evidence and limits
 
+The runs below predate the removal of entry checks on target changes.
+Their rejection reasons and thresholds describe historical results, not
+current acceptance rules. Regenerate configurations before rerunning them.
+
 The discovered trained model's saved env SHA-256 is
 `fa24a787b854a4a4dd121c08cdbccd7550d87c92393b1f8c9ff9d244c6df75b5`.
 It permits forward [0,1.2] m/s, lateral [0,0] m/s and yaw [-1,1] rad/s.
@@ -274,8 +278,8 @@ contract fixture completed 200ms after release using the previously empirical
 .03rad upper completion tolerance; the trained configuration stayed .02rad.
 That short backend result cannot establish 60-second trained-policy reliability.
 They do not establish learned-policy unreliability or physical motor unsafety.
-The generated configuration partly inherits 20Nm/10rad/s limits and continuity
-settings from the two-joint example; these are not verified motor limits.
+The generated configuration inherited some 20Nm/10rad/s limits from the
+two-joint example; these are not verified motor limits.
 No additional startup calibration, gain/physics/timing/limit tuning is justified
 merely to obtain a passing report. Preserve both original negative artifacts.
 
@@ -327,13 +331,10 @@ the .02rad baseline description followed by the explicit .03rad override;
 the bound per-run SDK configuration and `outcome.json` unambiguously name the
 actual .03rad experiment. The original .02rad failure remains unchanged.
 
-The user subsequently authorized disabling Discontinuity for an isolated
-diagnostic. `build/nov16-no-continuity/sdk.json` sets all three continuity maps
-to finite nonbinding 1e100, retains .03rad completion and leaves guard code,
-default/real configuration, gains, physics, torque/speed limits and watchdogs
-unchanged. This also removes initialization takeover continuity gating, not
-just the policy takeover gate; initialization was admitted earlier, so this
-is not a single-policy-handoff-only comparison.
+A subsequent isolated diagnostic retained .03rad completion but relaxed
+the former entry checks for both initialization and policy takeover.
+Initialization was admitted earlier, so this was not a comparison of
+policy handoff alone.
 
 The actual trained-policy CUDA short lifecycle passed: Ready, Locomotion,
 one continuous base release at observed control step357, 200ms of policy
@@ -353,8 +354,7 @@ the existing Ready generator and its authorized producer/epoch. It does not
 retry without another operator request, release the base, or manufacture a
 command timeout by abandoning that hold. Unit coverage includes both
 local and external candidates; the real-SDK/Fake-engine lockstep case verifies
-that the old target stream continues beyond that watchdog interval. No runtime
-continuity limit, initialization completion criterion or trained model changed.
+that the old target stream continues beyond that watchdog interval.
 
 An offline first-action replay from the preserved trained initialization sample
 (state 1224, logical 2446001us, initial last_action) gives a left ankle pitch
@@ -363,7 +363,6 @@ that ankle and 7.1011379Nm at the left knee against 5Nm. The SDK
 `verify_policy_sample` reproduced the independent observation to 2.22e-16 and
 the model action/target exactly. This is a saved-state deployment compatibility
 diagnostic, not the original calibrated handoff state or a new policy rollout.
-Fixing refusal handling does not make that first action admissible.
 Task10 changed adapter bytes: old engine hashes are stale and cannot be bypassed.
 Reference-vector agreement proves component numerics, not GPU/DDS reliability.
 A contract/toy fixture on the actual robot can prove backend integration only;
@@ -442,7 +441,7 @@ application phase, inside the existing manifest and after its normal checks. A
 target whose source-state reference is already stale is rejected before the
 phase is sealed. The producer never ticks, waits for a phase or receives a
 permit. The runtime adopts the staged target with the phase's logical stamp and
-keeps its own limits, continuity, source-state and command watchdogs; no new
+keeps its own limits, source-state and command watchdogs; no new
 target in a phase does not refresh them, and a lost source falls back to
 Damping. Selection is made once at the key press: zero or multiple eligible
 producers refuse that attempt without a fault, and a later producer never joins
@@ -474,7 +473,7 @@ Without either flag, no renderer process or optional rendering import is used.
 No direct physics editing, pause, single-step, or graphical replay is provided.
 This adapter revision changes the engine binding: explicitly re-prepare assets
 before launching; never patch or bypass an old digest. Visualization does not
-select calibration or continuity-bypass configurations automatically.
+select calibration configurations automatically.
 
 Native validation used an actual local desktop and CUDA engine: the robot was
 rendered from completed GPU snapshots, the diagnostic policy released the base,
@@ -503,11 +502,9 @@ joint dynamics and authoritative assets are not changed.
 The configured-pose spec loader is shared with the engine so display resources
 do not introduce a second pose convention. That refactor changes the adapter
 byte binding: explicitly re-prepare assets rather than editing an old digest.
-The current local diagnostic was freshly prepared at
-`build/viewer-daylight-assets/sdk.json`; use it as the template when generating
-a new run directory, not the older `build/viewer-smoke/sdk-final.json`.
-It retains the previously authorized diagnostic tolerances/continuity settings,
-not product-default or long-run acceptance settings.
+The local diagnostic at `build/viewer-daylight-assets/sdk.json` used
+historical diagnostic settings, not product defaults. Do not reuse it as
+a template for new runs.
 
 Native before/after screenshots are in `build/simulation-timing/lighting-*.png`.
 A CPU comparison found 28 physical model arrays, dimensions and timestep

@@ -447,9 +447,9 @@ when torque is removed. Host `Applied` is not motor acknowledgement.
 ### The initialization bound the operator has to respect
 
 `application.initialization.trajectory.duration_us` fixes the largest move the
-initialization can admit: its first frame must satisfy the runtime's continuity
-bounds and no frame may exceed the runtime's target velocity limits, so a start
-position too far from `application.initialization.target_position` for that
+initialization can admit: no frame may exceed the runtime's target velocity
+limits, so a start position too far from
+`application.initialization.target_position` for that
 duration is **refused** - the application prints `init=refused`, stays in
 `Damping` and sends nothing - rather than attempted. Raising `duration_us` (and
 `deadline_us` with it) admits a larger move. The shipped values are

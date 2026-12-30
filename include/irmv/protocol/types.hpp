@@ -128,7 +128,7 @@ enum class RejectReason : std::uint32_t {
   InvalidTransition = 9,
   InvalidCommand = 10,
   StaleSource = 11,
-  Discontinuity = 12,
+  // 12 is reserved on the wire.
   RecoveryNotReady = 13,
   FaultMismatch = 14,
   WriteFailed = 15,

@@ -55,20 +55,6 @@
       "minimum_frequency_hz": 400
     },
     "imu_required": false,
-    "continuity": {
-      "position_delta": {
-        "test_left": 0.1,
-        "test_right": 0.1
-      },
-      "velocity_delta": {
-        "test_left": 0.5,
-        "test_right": 0.5
-      },
-      "torque_delta": {
-        "test_left": 5,
-        "test_right": 5
-      }
-    },
     "state_window_capacity": 1024
   },
   "application": {

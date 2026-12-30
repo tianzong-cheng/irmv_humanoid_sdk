@@ -843,7 +843,8 @@ protocol::FeedbackSnapshot RealBackend::Read(protocol::TimeUs now_us) {
           fault.binding_cause == BindingFaultCause::Skew;
       const auto usable = [&](const JointFeedback &sample, std::size_t axis) {
         return !sample.connected ||
-               (sample.valid && JointWithinLimits(sample, axis, binding, fault));
+               (sample.valid &&
+                JointWithinLimits(sample, axis, binding, fault));
       };
       group.awaiting_partner = timing_gap && usable(a, 0) && usable(b, 1);
       if (fault.detail.condition != protocol::FaultCondition::None &&
@@ -926,40 +927,6 @@ protocol::FeedbackSnapshot RealBackend::Read(protocol::TimeUs now_us) {
   return snapshot;
 }
 
-void RealBackend::LimitTrackingTorque(protocol::TimeUs now_us,
-                                      TorqueOutput &mapped) const {
-  // Start at the arming zero. A delayed tick never earns a larger step.
-  auto elapsed_us = config_.control_period_us;
-  if (last_accepted_.count != 0) {
-    elapsed_us = now_us > last_accepted_us_
-                     ? std::min(elapsed_us, now_us - last_accepted_us_)
-                     : 0;
-  }
-  const double dt = static_cast<double>(elapsed_us) * 1e-6;
-  std::array<double, protocol::kMaxJoints> fraction{};
-  for (std::size_t i = 0; i < mapped.count; ++i) {
-    const auto &motor = config_.hardware->joints[i];
-    // The port divides by the effective reduction ratio after this step.
-    const double step =
-        motor.torque_slew_rate_nm_s * dt * motor.reduction_ratio;
-    const double delta = std::abs(mapped.torque[i] - last_accepted_.torque[i]);
-    fraction[i] = motor.torque_slew_rate_nm_s > 0.0 && delta > step
-                      ? step / delta
-                      : 1.0;
-  }
-  // Interpolate both actuators along the same segment in motor space.
-  for (const auto &pair : config_.parallel_bindings) {
-    const auto [a, b] = pair.active_slots;
-    fraction[a] = fraction[b] = std::min(fraction[a], fraction[b]);
-  }
-  for (std::size_t i = 0; i < mapped.count; ++i) {
-    if (fraction[i] < 1.0) {
-      const double previous = last_accepted_.torque[i];
-      mapped.torque[i] = previous + fraction[i] * (mapped.torque[i] - previous);
-    }
-  }
-}
-
 WriteResult RealBackend::Write(protocol::TimeUs now_us,
                                const TorqueOutput &output) {
   WriteResult result;
@@ -1033,33 +1000,10 @@ WriteResult RealBackend::Write(protocol::TimeUs now_us,
       mapped.torque[second] = tau_motor[1];
     }
   }
-  if (output.tracking) {
-    LimitTrackingTorque(now_us, mapped);
-    // A tracking target of zero can still leave residual motor torque.
-    // Require fresh feedback for it just as for a nonzero target.
-    for (std::size_t i = 0; i < pair_count_; ++i) {
-      const auto [a, b] = config_.parallel_bindings[i].active_slots;
-      const auto &state = pair_states_[i];
-      if ((mapped.torque[a] != 0.0 || mapped.torque[b] != 0.0) &&
-          (!state.usable ||
-           !IsFreshForWrite(state.rx_stamp_us, state.newest_rx_stamp_us,
-                            now_us, config_.timeouts.feedback_us))) {
-        result.error_code = kParallelFeedbackUnavailableError;
-        return result;
-      }
-    }
-  }
-  result = port_->SendTorque(mapped);
-  if (result.accepted) {
-    last_accepted_ = mapped;
-    last_accepted_us_ = now_us;
-  }
-  return result;
+  return port_->SendTorque(mapped);
 }
 
 void RealBackend::Close() {
-  last_accepted_ = {};
-  last_accepted_us_ = 0;
   feedback_fault_count_ = 0;
   if (port_ && (phase_ != Phase::Closed || lease_.held())) {
     port_->Close();

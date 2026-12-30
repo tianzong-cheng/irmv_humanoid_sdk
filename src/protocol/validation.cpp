@@ -65,7 +65,6 @@ bool IsValid(RejectReason value) {
     case RejectReason::InvalidTransition:
     case RejectReason::InvalidCommand:
     case RejectReason::StaleSource:
-    case RejectReason::Discontinuity:
     case RejectReason::RecoveryNotReady:
     case RejectReason::FaultMismatch:
     case RejectReason::WriteFailed:

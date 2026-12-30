@@ -200,8 +200,6 @@ const char *RejectName(protocol::RejectReason reason) {
       return "InvalidCommand";
     case protocol::RejectReason::StaleSource:
       return "StaleSource";
-    case protocol::RejectReason::Discontinuity:
-      return "Discontinuity";
     case protocol::RejectReason::RecoveryNotReady:
       return "RecoveryNotReady";
     case protocol::RejectReason::FaultMismatch:
@@ -221,8 +219,8 @@ const char *RejectName(protocol::RejectReason reason) {
 // Whether one selected source can support an EnterExternal activation at this
 // instant. Presence in the catalog is not eligibility: the target must still
 // describe this runtime's layout and size, and its source-state reference must
-// name a state the runtime has published and still retains. Exact continuity
-// and freshness of that referenced state remain the runtime's own checks.
+// name a state the runtime has published and still retains. The runtime
+// checks the freshness of that referenced state.
 bool ExternalSourceEligible(const configuration::ApplicationConfig &config,
                             const ClientView &view,
                             const protocol::ExternalSourceView &source,

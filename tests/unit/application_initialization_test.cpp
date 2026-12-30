@@ -1,9 +1,6 @@
 // The initialization trajectory, completion judgement and the Ready hold.
 //
-// The runtime accepts neither a first frame that jumps past its continuity
-// bounds nor a target computed from a state older than its source-state
-// deadline, so the generator is judged here against the runtime's own formula
-// and against states that are missing, stale or unusable.
+// Exercise the profile limits and reject missing, stale or unusable feedback.
 
 #include <array>
 #include <cmath>
@@ -121,8 +118,6 @@ int StartRefused(Initialization &initialization, const RobotState &fresh,
   return 0;
 }
 
-// The ramp length of the fake fixture within the runtime's velocity continuity
-// bound: |target - start| / duration stays far below velocity_delta.
 constexpr TimeUs kSlowDurationUs = 4'000'000;
 
 // Sets the move length together with a deadline that keeps the loader's rule
@@ -135,11 +130,8 @@ void SetDuration(ApplicationConfig &config, TimeUs duration) {
       duration * 4 + config.initialization.trajectory.stable_window_us;
 }
 
-// The first frame of a move is judged by the runtime against the damped
-// predecessor of the same feedback, so the generator must start from the
-// measured position instead of jumping to the target - and Start must hand the
-// caller exactly that frame, so a later first Step cannot replace it.
-int FirstFrameContinuity() {
+// Start emits the measured origin immediately, before the first Step.
+int FirstFrameAtOrigin() {
   ApplicationConfig config = FakeConfig();
   SetDuration(config, kSlowDurationUs);
   const JointPair measured{-0.5, 0.5};
@@ -163,33 +155,11 @@ int FirstFrameContinuity() {
   for (std::size_t index = 0; index < config.joint_count(); ++index) {
     const double position = frame.joints.q[index];
     const double measured_position = fresh.feedback.joints[index].q;
-    const double measured_velocity = fresh.feedback.joints[index].dq;
-    // Position continuity, exactly the runtime's own bound.
-    CHECK(std::fabs(position - measured_position) <=
-          config.runtime.continuity.position_delta[index]);
-    CHECK(std::fabs(frame.joints.dq[index] - measured_velocity) <=
-          config.runtime.continuity.velocity_delta[index]);
-    // The first target is the measured position: a jump of zero, and the
-    // smooth profile starts with zero velocity, so the first frame is inside
-    // the velocity bound for every start position.
     CHECK(position == measured_position);
     CHECK(frame.joints.dq[index] == 0.0);
     CHECK(frame.joints.tau_ff[index] == 0.0);
     CHECK(frame.joints.kp[index] == config.initialization.gains.kp[index]);
     CHECK(frame.joints.kd[index] == config.initialization.gains.kd[index]);
-    // Torque continuity against both possible predecessors, computed with the
-    // runtime's formula tau = kp*(q - q_fb) + kd*(dq - dq_fb) + tau_ff.
-    const double tau_new =
-        frame.joints.kp[index] * (position - measured_position) +
-        frame.joints.kd[index] * (frame.joints.dq[index] - measured_velocity) +
-        frame.joints.tau_ff[index];
-    const double tau_damping =
-        -config.runtime.damping_kd[index] * measured_velocity;
-    constexpr double tau_zero_torque = 0.0;
-    CHECK(std::fabs(tau_new - tau_damping) <=
-          config.runtime.continuity.torque_delta[index]);
-    CHECK(std::fabs(tau_new - tau_zero_torque) <=
-          config.runtime.continuity.torque_delta[index]);
   }
   // The next period continues the ramp from the frame Start emitted, and the
   // sequence keeps increasing.
@@ -201,13 +171,7 @@ int FirstFrameContinuity() {
     CHECK(initialization.Step(advanced, next, &step_frame) ==
           InitializationStatus::Running);
     CHECK(step_frame.command_seq > frame.command_seq);
-    for (std::size_t index = 0; index < config.joint_count(); ++index) {
-      CHECK(std::fabs(step_frame.joints.q[index] - measured[index]) <=
-            config.runtime.continuity.position_delta[index]);
-      CHECK(std::fabs(step_frame.joints.dq[index] -
-                      fresh.feedback.joints[index].dq) <=
-            config.runtime.continuity.velocity_delta[index]);
-    }
+    CHECK(step_frame.source_state_seq == advanced.state_seq);
   }
   // A repeated Start is the FSM's to intercept; here it must not silently move
   // the trajectory origin or restart the timing window.
@@ -224,12 +188,9 @@ int FirstFrameContinuity() {
 // The interpolation is the documented raised-cosine ramp: monotonic towards
 // the target, held inside the physical limits, with the analytic derivative as
 // its velocity command. The feedback below lags the command by one control
-// period, like a real tracker, and the position and velocity continuity bounds
-// are asserted frame by frame.
+// period, like a real tracker.
 int MonotonicInterpolation() {
   ApplicationConfig config = FakeConfig();
-  // Slow enough that even the profile's peak rate (2.25*pi/(2*8) = 0.44 rad/s)
-  // stays inside the runtime's velocity continuity bound 0.5.
   const TimeUs duration = 8'000'000;
   SetDuration(config, duration);
   config.initialization.target_q[0] = 0.25;
@@ -312,13 +273,6 @@ int MonotonicInterpolation() {
             std::fabs(previous[index] - config.initialization.target_q[index]) +
                 kTolerance);
       previous[index] = frame.joints.q[index];
-      // The frame is continuous with the state it was built from, which is what
-      // the runtime measures a first frame against.
-      CHECK(std::fabs(frame.joints.q[index] - fresh.feedback.joints[index].q) <=
-            config.runtime.continuity.position_delta[index]);
-      CHECK(
-          std::fabs(frame.joints.dq[index] - fresh.feedback.joints[index].dq) <=
-          config.runtime.continuity.velocity_delta[index]);
     }
   }
   // The ramp is finished: the target exactly, with no velocity command.
@@ -681,20 +635,13 @@ int DecisionTimeBoundary() {
   return 0;
 }
 
-// The plan Start is about to fix must be one the runtime can accept. The
-// shipped 500 ms duration with a start far from the target used to break the
-// first-frame velocity bound and the target velocity limit; the raised-cosine
-// profile is admitted there, and a plan that is genuinely un-runnable is
-// refused before any frame and without latching anything.
+// Refuse invalid origins and excessive peak rates without latching a failure.
 int AdmissionRefusals() {
   ApplicationConfig config = FakeConfig();
   const TimeUs start_us = 40'000'000;
   const JointPair still{0.0, 0.0};
 
-  // 1.5 rad from the target in the shipped 500 ms: the linear ramp's 3 rad/s
-  // first frame would have been a discontinuity against velocity_delta 0.5,
-  // while this profile starts at zero velocity and its peak rate
-  // 1.5*pi/(2*0.5) = 4.71 rad/s stays inside the 10 rad/s target limit.
+  // At 1.5 rad in 500 ms the peak rate is below the 10 rad/s target limit.
   {
     const JointPair far{1.5, -1.5};
     const TimeUs duration = config.initialization.trajectory.duration_us;
@@ -706,22 +653,8 @@ int AdmissionRefusals() {
     CHECK(initialization.Start(fresh, kEpoch, Producer(), start_us, &frame));
     for (std::size_t index = 0; index < config.joint_count(); ++index) {
       const double measured = fresh.feedback.joints[index].q;
-      const double measured_velocity = fresh.feedback.joints[index].dq;
       CHECK(frame.joints.q[index] == measured);
       CHECK(frame.joints.dq[index] == 0.0);
-      CHECK(std::fabs(frame.joints.q[index] - measured) <=
-            config.runtime.continuity.position_delta[index]);
-      CHECK(std::fabs(frame.joints.dq[index] - measured_velocity) <=
-            config.runtime.continuity.velocity_delta[index]);
-      const double tau_new =
-          frame.joints.kp[index] * (frame.joints.q[index] - measured) +
-          frame.joints.kd[index] *
-              (frame.joints.dq[index] - measured_velocity) +
-          frame.joints.tau_ff[index];
-      const double tau_old =
-          -config.runtime.damping_kd[index] * measured_velocity;
-      CHECK(std::fabs(tau_new - tau_old) <=
-            config.runtime.continuity.torque_delta[index]);
       const double peak =
           std::fabs(config.initialization.target_q[index] - measured) *
           (kPi / (2.0 * duration_seconds));
@@ -807,54 +740,16 @@ int AdmissionRefusals() {
     CHECK(initialization.active());
   }
 
-  // A first frame that would break the velocity continuity bound because the
-  // measured joint is already moving faster than the bound can absorb.
+  // Moving feedback does not change the profile's zero initial velocity.
   {
-    ApplicationConfig moving = FakeConfig();
-    SetDuration(moving, 4'000'000);
+    Initialization initialization(config);
     const JointPair origin{0.5, -0.5};
-    const JointPair fast{1.0, 0.0};
-    CHECK(std::fabs(fast[0]) > moving.runtime.continuity.velocity_delta[0]);
-    Initialization initialization(moving);
     const RobotState fresh =
-        FreshState(moving, origin, fast, start_us - 1'000, 86);
-    CHECK(StartRefused(initialization, fresh, kEpoch, start_us, Producer()) ==
-          0);
-    CHECK(!initialization.active());
-    CHECK(!initialization.failed());
-    const RobotState ok =
-        FreshState(moving, origin, JointPair{0.4, 0.0}, start_us - 1'000, 87);
-    CHECK(StartOk(initialization, ok, kEpoch, start_us, Producer()) == 0);
-    CHECK(initialization.active());
-  }
-
-  // A first frame that would break the torque continuity bound: the velocity
-  // bound is widened so only the torque clause can refuse, because
-  // kd*(0 - dq) against -damping_kd*dq gives |damping_kd - kd| * |dq| = 6.
-  {
-    ApplicationConfig torque = FakeConfig();
-    SetDuration(torque, 4'000'000);
-    for (std::size_t index = 0; index < torque.joint_count(); ++index) {
-      torque.runtime.continuity.velocity_delta[index] = 100.0;
-      torque.runtime.continuity.torque_delta[index] = 0.1;
-    }
-    const JointPair origin{0.5, -0.5};
-    const JointPair fast{6.0, 0.0};
-    Initialization initialization(torque);
-    const RobotState fresh =
-        FreshState(torque, origin, fast, start_us - 1'000, 88);
-    CHECK(StartRefused(initialization, fresh, kEpoch, start_us, Producer()) ==
-          0);
-    CHECK(!initialization.active());
-    CHECK(!initialization.failed());
-    // Inside the torque bound the same plan is admitted.
-    for (std::size_t index = 0; index < torque.joint_count(); ++index) {
-      torque.runtime.continuity.torque_delta[index] = 10.0;
-    }
-    const RobotState ok =
-        FreshState(torque, origin, fast, start_us - 1'000, 89);
-    CHECK(StartOk(initialization, ok, kEpoch, start_us, Producer()) == 0);
-    CHECK(initialization.active());
+        FreshState(config, origin, JointPair{6.0, 0.0}, start_us - 1'000, 86);
+    JointCommand frame{};
+    CHECK(initialization.Start(fresh, kEpoch, Producer(), start_us, &frame));
+    CHECK(frame.joints.q[0] == origin[0]);
+    CHECK(frame.joints.dq[0] == 0.0);
   }
 
   // A target outside the physical limits is admitted too, while the measured
@@ -980,8 +875,6 @@ int AdmissionRefusals() {
 // out-of-tolerance sample restarts.
 int StableWindowAndCompletion() {
   ApplicationConfig config = FakeConfig();
-  // The ramp rate (0.5 rad over 2 s) stays inside the runtime's velocity
-  // continuity bound, so these are frames the runtime would accept.
   const TimeUs duration = 2'000'000;
   const TimeUs window = 100'000;
   SetDuration(config, duration);
@@ -1392,8 +1285,7 @@ int BoundaryArithmetic() {
 // emits nothing while it stays failed.
 int DeadlineFails() {
   ApplicationConfig config = FakeConfig();
-  // A ramp rate inside the runtime's velocity continuity bound, with a deadline
-  // that leaves the tolerance window plenty of room to stay unmet.
+  // Leave ample time for the tolerance window after the ramp.
   const TimeUs duration = 4'000'000;
   const TimeUs deadline = 6'000'000;
   config.initialization.trajectory.duration_us = duration;
@@ -1473,7 +1365,6 @@ int DeadlineFails() {
 // frame from a new state, with the target unmoved.
 int ReadyHold() {
   ApplicationConfig config = FakeConfig();
-  // A ramp rate inside the runtime's velocity continuity bound.
   const TimeUs duration = 2'000'000;
   const TimeUs window = 100'000;
   SetDuration(config, duration);
@@ -1640,10 +1531,7 @@ int ReadyHold() {
   return 0;
 }
 
-// The profile's admission rule is not cosmetic: the runtime's own state machine
-// accepts the first frame the generator emits and refuses the frame the linear
-// ramp used to emit for the same start. Driven in process through the real
-// HandleTracking path, on the fixture's simulated clock, with no threads.
+// Both zero and nonzero initial target velocities can authorize tracking.
 int RuntimeAcceptsTheGeneratedFirstFrame() {
   const ApplicationConfig app = FakeConfig();
   const double duration_seconds =
@@ -1680,9 +1568,7 @@ int RuntimeAcceptsTheGeneratedFirstFrame() {
     CHECK(fixture.state().epoch == first.epoch);
   }
 
-  // (b) The same start position with the linear ramp's first velocity command
-  // is refused as a discontinuity - the shape the raised-cosine profile exists
-  // to avoid.
+  // (b) A linear ramp starts immediately at its nonzero target velocity.
   {
     RuntimeFixture fixture;
     fixture.SetCommandEnabled(false);
@@ -1713,24 +1599,16 @@ int RuntimeAcceptsTheGeneratedFirstFrame() {
       linear.joints.kp[index] = app.initialization.gains.kp[index];
       linear.joints.kd[index] = app.initialization.gains.kd[index];
     }
-    // The frame really is the one the guard stops: same position as the
-    // measured state, a velocity command the continuity bound cannot absorb,
-    // and still inside the runtime's target velocity limit (so the refusal can
-    // only be the discontinuity).
-    CHECK(std::fabs(linear.joints.q[0] - fresh.feedback.joints[0].q) <=
-          app.runtime.continuity.position_delta[0]);
-    CHECK(std::fabs(linear.joints.dq[0] - fresh.feedback.joints[0].dq) >
-          app.runtime.continuity.velocity_delta[0]);
+    CHECK(linear.joints.dq[0] != fresh.feedback.joints[0].dq);
     CHECK(std::fabs(linear.joints.dq[0]) <=
           app.runtime.target_velocity_limits[0]);
 
     auto request = fixture.MakeRequest(Operation::Tracking);
     request.first_command = linear;
     const auto result = fixture.Send(request);
-    CHECK(result.status == ResultStatus::Rejected);
-    CHECK(result.reason == RejectReason::Discontinuity);
-    // A refused request authorizes nothing.
-    CHECK(fixture.state().execution_state == ExecutionState::Damping);
+    CHECK(result.status == ResultStatus::Applied);
+    CHECK(result.reason == RejectReason::None);
+    CHECK(fixture.state().execution_state == ExecutionState::Tracking);
   }
   return 0;
 }
@@ -1739,7 +1617,7 @@ int RuntimeAcceptsTheGeneratedFirstFrame() {
 
 int main() {
   int failures = 0;
-  failures += FirstFrameContinuity();
+  failures += FirstFrameAtOrigin();
   failures += MonotonicInterpolation();
   failures += FrameCompleteness();
   failures += UnusableFeedbackFails();

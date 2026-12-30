@@ -85,7 +85,7 @@ def check_locomotion_rejection(output, *, attempted, released, attempt_offset=0)
     """Fail on observed admission/command protection, not after the host deadline."""
     if attempted and not released:
         for line in output[attempt_offset:].splitlines():
-            if "reject=Discontinuity" in line or "stop=CommandTimeout" in line:
+            if "reject=InvalidCommand" in line or "stop=CommandTimeout" in line:
                 raise AssertionError("Locomotion protection: " + line)
 
 
@@ -179,18 +179,11 @@ def lifecycle(build, config, scope="trained_policy"):
             init = cfg["application"]["initialization"]
             runnable = all(
                 joint["position_min"] <= q <= joint["position_max"]
-                and abs(dq)
-                <= 0.8 * cfg["runtime"]["continuity"]["velocity_delta"][name]
-                and abs(
-                    (init["gains"][name]["kd"] - cfg["runtime"]["damping"]["kd"][name])
-                    * dq
-                )
-                <= 0.8 * cfg["runtime"]["continuity"]["torque_delta"][name]
                 and abs(init["target_position"][name] - q)
                 * math.pi
                 / (2 * init["trajectory"]["duration_us"] / 1e6)
                 <= 0.8 * cfg["runtime"]["safety"]["target_velocity_limits"][name]
-                for name, joint, q, dq in zip(names, joints, f.q, f.dq)
+                for name, joint, q in zip(names, joints, f.q)
             )
             if runnable:
                 if admissible_since is None:
@@ -222,9 +215,6 @@ def lifecycle(build, config, scope="trained_policy"):
                             step=c.step,
                             q=f.q,
                             dq=f.dq,
-                            continuity_velocity_limit=cfg["runtime"]["continuity"][
-                                "velocity_delta"
-                            ],
                             position_limits=joints,
                         )
                         print(

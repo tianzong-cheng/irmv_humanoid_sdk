@@ -74,8 +74,7 @@ const Id kRuntimeId = MakeId(0x20);
 const Id kGrantedSession = MakeId(0x40);
 
 // The position the runtime reports while the cases do not move it: away from
-// the configured target, inside its position limits and inside the continuity
-// and velocity bounds of the first frame.
+// the configured target and inside its position limits.
 constexpr double kMeasuredPosition = -0.5;
 
 // Records every payload that leaves the loop: the requests the FSM decided on,
@@ -880,11 +879,11 @@ int RejectedRequestKeepsBehaviour() {
   }
   CHECK(request->operation == Operation::Tracking);
 
-  CHECK(h.Reject(RejectReason::Discontinuity));
+  CHECK(h.Reject(RejectReason::InvalidCommand));
   const BehaviorStep step = h.Step();
   CHECK(step.state == BehaviorState::Damping);
   CHECK(step.fault_cause == FaultCause::None);
-  CHECK(step.last_reject_reason == RejectReason::Discontinuity);
+  CHECK(step.last_reject_reason == RejectReason::InvalidCommand);
   CHECK(!step.send_command);
   // A refused authorization leaves no frames behind.
   CHECK(h.sink().commands.empty());
@@ -2143,10 +2142,10 @@ int ExternalModeRefusalAndTimeout() {
         ExternalFrame(h, producer, 100, h.published().state_seq, 0.3),
         h.now_us());
     static_cast<void>(h.Step(InputEvent::StartExternal));
-    CHECK(h.Reject(RejectReason::Discontinuity));
+    CHECK(h.Reject(RejectReason::InvalidCommand));
     BehaviorStep step = h.Step();
     CHECK(step.state == BehaviorState::Ready);
-    CHECK(step.last_reject_reason == RejectReason::Discontinuity);
+    CHECK(step.last_reject_reason == RejectReason::InvalidCommand);
     CHECK(!h.fsm().external_owned());
     CHECK(!h.client().request_pending());
     CHECK(h.sink().requests.size() == requests + 1);
@@ -2306,7 +2305,7 @@ int ExternalPendingDoesNotDelayReadyHold() {
 
   // The refusal moves the behaviour back to the old hold without losing its
   // schedule: the next due hold is still emitted.
-  CHECK(h.Reject(RejectReason::Discontinuity));
+  CHECK(h.Reject(RejectReason::InvalidCommand));
   step = h.Step(InputEvent::None, h.config().supervision.target_period_us);
   CHECK(step.state == BehaviorState::Ready);
   CHECK(!h.fsm().external_owned());
@@ -2803,10 +2802,10 @@ int RejectedLocomotionPreservesReadyHold() {
         LocomotionFrame(h, 0.25, 0, candidate_producer), h.now_us());
     CHECK(h.Step(InputEvent::StartLocomotion).locomotion_armed);
     CHECK(h.client().request_pending());
-    CHECK(h.Reject(RejectReason::Discontinuity));
+    CHECK(h.Reject(RejectReason::InvalidCommand));
     BehaviorStep step = h.Step();
     CHECK(step.state == BehaviorState::Ready);
-    CHECK(step.last_reject_reason == RejectReason::Discontinuity);
+    CHECK(step.last_reject_reason == RejectReason::InvalidCommand);
     CHECK(!step.locomotion_armed);
     CHECK(h.fsm().locomotion_epoch() == 0);
     const std::size_t requests = h.sink().requests.size();

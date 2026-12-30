@@ -486,59 +486,25 @@ int main() {
     backend.Close();
   }
 
-  // Tracking ramps from the last accepted physical frame, even across
-  // producer switches. Safety outputs bypass the ramp and update its origin.
+  // A reversal reaches the port in one write even at the same timestamp.
   {
-    auto limited = TwoJointConfig();
-    limited.control_period_us = 2000;
-    limited.hardware->joints[0].torque_slew_rate_nm_s = 200;
-    limited.hardware->joints[1].torque_slew_rate_nm_s = 100;
     auto port = std::make_unique<ScriptedDriverPort>();
     auto *script = port.get();
-    RealBackend backend(limited, std::move(port));
+    RealBackend backend(config, std::move(port));
     backend.Initialize();
     backend.Arm();
-    const auto matches = [&](double left, double right) {
-      const auto &sent = script->sends.back().output.torque;
-      return std::abs(sent[0] - left) < 1e-10 &&
-             std::abs(sent[1] - right) < 1e-10;
-    };
-    const TorqueOutput target{2, {20, -10}, true};
-    for (int tick = 1; tick <= 50; ++tick) {
-      CHECK(backend.Write(tick * 2000, target).accepted);
-      CHECK(matches(0.4 * tick, -0.2 * tick));
-    }
-    const TorqueOutput reverse{2, {-20, 10}, true};
-    CHECK(backend.Write(101000, reverse).accepted);
-    CHECK(matches(19.8, -9.9));
-    CHECK(backend.Write(101000, reverse).accepted);
-    CHECK(matches(19.8, -9.9));
-    script->next_result = {false, 1};
-    CHECK(!backend.Write(103000, reverse).accepted);
-    script->next_result = {true, 0};
-    CHECK(backend.Write(200000, reverse).accepted);
-    CHECK(matches(19.4, -9.7));
-    CHECK(backend.Write(202000, TorqueOutput{2, {}, true}).accepted);
-    CHECK(matches(19, -9.5));
-    CHECK(backend.Write(202000, TorqueOutput{2, {}}).accepted);
-    CHECK(matches(0, 0));
-    CHECK(backend.Write(204000, TorqueOutput{2, {-2, 3}}).accepted);
-    CHECK(matches(-2, 3));
-    CHECK(backend.Write(206000, target).accepted);
-    CHECK(matches(-1.6, 2.8));
-    backend.Close();
-    backend.Initialize();
-    backend.Arm();
-    CHECK(backend.Write(208000, target).accepted);
-    CHECK(matches(0.4, -0.2));
+    CHECK(backend.Write(2000, TorqueOutput{2, {20, -10}}).accepted);
+    CHECK(script->sends.back().output.torque[0] == 20);
+    CHECK(script->sends.back().output.torque[1] == -10);
+    CHECK(backend.Write(2000, TorqueOutput{2, {-20, 10}}).accepted);
+    CHECK(script->sends.back().output.torque[0] == -20);
+    CHECK(script->sends.back().output.torque[1] == 10);
   }
 
-  // Both ankle motors share the smaller allowed fraction after mapping.
+  // Both control spaces deliver the full mapped step and stop immediately
+  // even if the feedback has since expired.
   for (bool logical : {false, true}) {
     auto pair = PairConfig(logical);
-    pair.control_period_us = 2000;
-    pair.hardware->joints[0].torque_slew_rate_nm_s = 100;
-    pair.hardware->joints[1].torque_slew_rate_nm_s = 100;
     const auto pose =
         irmv::kinematics::SolveActuators(TestGeometry(), {0.06, -0.03});
     CHECK(pose);
@@ -554,16 +520,15 @@ int main() {
     backend.Read(1000);
     const auto request = logical ? ExpectedTauPr(pose->jacobian, {2, -1})
                                  : irmv::kinematics::AxisPair{2, -1};
-    CHECK(backend.Write(1000, TorqueOutput{2, {request[0], request[1]}, true})
-              .accepted);
+    const TorqueOutput step{2, {request[0], request[1]}};
+    CHECK(backend.Write(1000, step).accepted);
     const auto &sent = script->sends.back().output.torque;
-    CHECK(std::abs(sent[0] - 0.2) < 1e-8);
-    CHECK(std::abs(sent[1] + 0.1) < 1e-8);
-    CHECK(backend.Write(3000, TorqueOutput{2, {request[0], request[1]}, true})
-              .accepted);
-    CHECK(!backend.Write(50000, TorqueOutput{2, {}, true}).accepted);
+    CHECK(std::abs(sent[0] - 2) < 1e-8);
+    CHECK(std::abs(sent[1] + 1) < 1e-8);
+    CHECK(!backend.Write(50000, step).accepted);
     CHECK(backend.Write(50000, TorqueOutput{2, {}}).accepted);
     CHECK(script->sends.back().output.torque[0] == 0);
+    CHECK(script->sends.back().output.torque[1] == 0);
   }
 
   // A failed Open closes what it opened and releases the lease.

@@ -69,8 +69,7 @@ The numbers in this illustrative example are not calibrated values.
   ],
   "motor_profiles": {
     "ankle": {
-      "torque_constant": 0.4902, "current_sense_gain": 20,
-      "torque_slew_rate_nm_s": 100
+      "torque_constant": 0.4902, "current_sense_gain": 20
     }
   },
   "actuators": {
@@ -206,7 +205,7 @@ exactly unless every binding is `logical_joint`, in which case the base
 document is used and no profile is consulted. A profile replaces the named
 map or section wholesale — no per-axis merge with the base. The only allowed
 targets are `joint_position_limits`, `runtime.damping`, `runtime.safety`,
-`runtime.continuity`, `application.initialization` and `application.policy`.
+`application.initialization` and `application.policy`.
 Paths resolve against `run.json`. Unused profiles are not part of the
 configuration identity.
 
@@ -233,25 +232,6 @@ The deployment may narrow, never widen them:
   feed-forward torque exceeds `tau_ff` is rejected as `InvalidCommand`; it is
   never clamped or partially applied. `tau_ff` may not exceed the joint's
   `torque_limits`.
-- `runtime.safety.command_slew_limits` is optional and disabled unless all
-  three joint maps are present. When configured, it bounds a later frame of one
-  authorized tracking context against the last accepted target and the runtime
-  clock time elapsed since that target was accepted: `position_rate` (rad/s),
-  `velocity_rate` (rad/s²) and `torque_rate` (N·m/s). Every frame the runtime
-  processes in one tick shares the same committed baseline and interval, so
-  several in-budget updates are accepted with the last one winning instead of
-  their changes accumulating. The torque rate applies to
-  the change of `kp*(q_target-q)+kd*(dq_target-dq)+tau_ff` between the candidate
-  and the accepted target at the same measured feedback, so a gain-only or
-  combined target/gain change cannot evade it. It bounds the command-induced
-  torque step only, not feedback-induced or physical actuator torque. A frame
-  outside any of the three bounds is rejected as `InvalidCommand`; it does not
-  refresh the command deadline or advance the accepted target, and the owning
-  session faults. This is opt-in: do not invent Real rates from torque limits
-  or the control period, because the deployment must sign per-unit values
-  first. Unlike this in-session bound, the separate
-  `runtime.continuity.{position,velocity,torque}_delta` check applies only to
-  the first frame when entering Tracking or changing authorization.
   `runtime.safety` is a closed object: an unknown or misspelled key is a
   configuration error, never a silently ignored bound.
 - For a `logical_joint` binding, the logical joint bounds define the allowed
@@ -275,8 +255,7 @@ Paired safety behavior on Real:
   preserving direction. If a nonzero logical command cannot be transformed, the
   whole bus write is refused before any frame is submitted; the runtime's
   existing write-failure and zero-torque fallback then applies. A safety zero
-  is delivered even for an invalid pair. A tracking ramp toward zero still
-  requires fresh pair feedback while either motor command remains nonzero.
+  is delivered even for an invalid pair.
 - `direct_motor` output also checks the mechanism workspace, but never
   transforms the command through the logical coordinates.
 
@@ -318,7 +297,7 @@ deployment that intends to use it must run the approved producer on the same
 DDS domain and interface (see
 [network isolation and trust boundary](../packaging/README.md#network-isolation-and-trust-boundary)).
 The producer reads `RobotState` read-only and publishes unarmed targets; the
-runtime's position, velocity, torque, continuity, source-state and watchdog
+runtime's position, velocity, torque, source-state and watchdog
 rules still apply to every adopted target.
 
 The local ONNX policy must carry the `irmv.deployment` contract. The SDK
@@ -366,33 +345,14 @@ a second time.
 ### Motor profiles and tracking torque on Real
 
 Each entry in `motor_profiles` requires a positive `torque_constant` and may
-set `current_sense_gain` and `torque_slew_rate_nm_s`. Explicit values on an
-actuator override those in its profile. Inline models remain supported.
-Omitting the rate leaves that motor without an
-individual slew limit. A supplied rate must be finite and positive.
+set `current_sense_gain`. Explicit values on an actuator override those in
+its profile. Inline models remain supported.
 
-The shipped profiles use these provisional settings for offline evaluation.
+The Real backend applies the mapped, capped torque in the same control tick.
+A producer switch or a new target can therefore cause an abrupt torque step.
 Verify torque response and closed-loop stability on a supported bench before
-motion. A lower rate can delay corrective torque during balance control.
-
-| Profile | Tracking rate | Maximum change per 2 ms tick |
-| --- | ---: | ---: |
-| 8520 | 200 N·m/s | 0.4 N·m |
-| 6020 | 100 N·m/s | 0.2 N·m |
-
-The Real backend limits tracking torque after ankle mapping and actuator
-caps. Each step starts from the last accepted motor command, including
-across producer changes. The interval is the smaller of elapsed time and
-one nominal control period. The first step starts at the arming zero.
-Both ankle motors move by the same fraction of their requested changes,
-using the tighter constraint. Damping, stops and fault fallbacks take
-effect immediately. Rejected writes never advance the ramp.
-
-The command gate still validates incoming targets independently. Recorded
-`output_torque` is the runtime request before motor mapping and slew limiting.
-The limit applies to the motor command before current encoding. It does
-not bound supply power or guarantee physical torque. Fake and Sim keep
-their existing output behavior.
+motion. Recorded `output_torque` is the runtime request before motor mapping,
+not a measurement of physical torque.
 
 ### Current sensing on Real
 

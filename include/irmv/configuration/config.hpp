@@ -59,8 +59,6 @@ struct HardwareJointConfig {
   double torque_constant{0.0};
   // DRV8353 current sense amplifier gain in V/V (2 milliohm shunt).
   double current_sense_gain{20.0};
-  // Motor-side tracking limit. Zero internally means absent in legacy models.
-  double torque_slew_rate_nm_s{0.0};
 };
 
 struct ImuConfig {
@@ -125,32 +123,6 @@ struct BootConfig {
 struct RecoveryConfig {
   protocol::TimeUs healthy_window_us{0};
   double minimum_frequency_hz{0.0};
-};
-
-struct ContinuityConfig {
-  JointArray position_delta{};
-  JointArray velocity_delta{};
-  JointArray torque_delta{};
-};
-
-// Optional in-session slew bounds of one authorized tracking target. The
-// section is opt-in: it is disabled unless the configuration supplies all three
-// maps, because a guessed per-unit rate would silently claim a safety property
-// the deployment has not signed off. Rates are per second of runtime time:
-// position_rate in rad/s, velocity_rate in rad/s^2 and torque_rate in Nm/s.
-//
-// torque_rate bounds the change of the command-induced torque
-// kp*(q_target-q) + kd*(dq_target-dq) + tau_ff, evaluated for the new and the
-// last accepted target against the same measured feedback. Gains are part of
-// that expression on purpose: a gain-only change or a combined target/gain
-// change must not evade the bound. It is not an actuator torque bound: the
-// measured state and the physical plant still contribute, and the final torque
-// remains clamped to torque_limits.
-struct CommandSlewLimitsConfig {
-  bool enabled{false};
-  JointArray position_rate{};
-  JointArray velocity_rate{};
-  JointArray torque_rate{};
 };
 
 // Severity of a log event, declared from the most verbose to the most severe:
@@ -278,13 +250,6 @@ struct RuntimeConfig {
   BootConfig boot;
   RecoveryConfig recovery;
   bool imu_required{false};
-  // Applies the continuity deltas when a Tracking or External context is
-  // entered or re-authorized. Disabling skips only that entry guard; absolute
-  // command bounds and the measured-feedback protections stay in force.
-  bool enforce_continuity{true};
-  ContinuityConfig continuity;
-  // Optional and disabled by default; see CommandSlewLimitsConfig.
-  CommandSlewLimitsConfig command_slew_limits;
   std::size_t state_window_capacity{0};
 
   TelemetryConfig telemetry;

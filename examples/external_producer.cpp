@@ -38,7 +38,6 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -89,8 +88,8 @@ constexpr int kExitStartup = 3;
 constexpr TimeUs kLoopSleepUs = 1'000;
 
 // A small slow cycle around the initialized stance: enough to be distinct from
-// the hold the application publishes, far inside every configured position,
-// velocity and continuity bound. It is a demonstration target, not a policy.
+// the hold the application publishes. It is a demonstration target, not a
+// policy.
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kStepAmplitude = 0.02;  // rad
 constexpr double kStepFrequencyHz = 0.2;
@@ -330,12 +329,7 @@ class ExternalProducer {
         target_writer_(publisher_, target_topic_,
                        external_target_codec::WriterQos()),
         state_reader_(subscriber_, state_topic_,
-                      codec::ToReaderQos(kRobotStateTopic.qos)) {
-    // The walk is measured from the target the configuration initializes to:
-    // the first frame is the stance itself, and every later frame is clamped
-    // against the one before so the stream never jumps.
-    last_q_ = config_.initialization.target_q;
-  }
+                      codec::ToReaderQos(kRobotStateTopic.qos)) {}
 
   int Run() {
     Print("producer=started id=" + IdHex(own_id_));
@@ -497,10 +491,7 @@ class ExternalProducer {
   }
 
   // The target: the initialization stance plus a small slow per-joint cycle.
-  // Every frame is clamped against the configuration's position and target
-  // velocity limits and against the continuity delta of the previous frame, so
-  // consecutive frames stay inside the guards the runtime applies anyway, and
-  // no value is ever non-finite.
+  // Clamp to the configured position and target velocity limits.
   void FillTarget(TimeUs now_us) {
     const std::size_t count = config_.joint_count();
     const double elapsed_s = static_cast<double>(now_us - start_us_) / 1e6;
@@ -531,15 +522,6 @@ class ExternalProducer {
       const double velocity_limit =
           config_.runtime.target_velocity_limits[index];
       dq = std::min(std::max(dq, -velocity_limit), velocity_limit);
-      const double step_limit =
-          config_.runtime.continuity.position_delta[index];
-      const double delta = q - last_q_[index];
-      if (delta > step_limit) {
-        q = last_q_[index] + step_limit;
-      } else if (delta < -step_limit) {
-        q = last_q_[index] - step_limit;
-      }
-      last_q_[index] = q;
       target_.joints.q[index] = q;
       target_.joints.dq[index] = dq;
       target_.joints.tau_ff[index] = 0.0;
@@ -574,9 +556,7 @@ class ExternalProducer {
   dds::pub::DataWriter<wire::ExternalTarget> target_writer_;
   dds::sub::DataReader<wire::RobotState> state_reader_;
 
-  // The walk's state: the last frame this process produced, and the monotonic
-  // origin its phase is measured from.
-  std::array<double, irmv::protocol::kMaxJoints> last_q_{};
+  // The monotonic origin of the walk's phase.
   TimeUs start_us_{0};
   TimeUs next_publish_us_{0};
   ExternalTarget target_{};

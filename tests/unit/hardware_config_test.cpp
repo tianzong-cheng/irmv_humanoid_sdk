@@ -98,10 +98,6 @@ Json Deployment() {
         {"recovery",
          {{"healthy_window_us", 100000}, {"minimum_frequency_hz", 400}}},
         {"imu_required", false},
-        {"continuity",
-         {{"position_delta", {{"test_left", 0.1}, {"test_right", 0.1}}},
-          {"velocity_delta", {{"test_left", 0.5}, {"test_right", 0.5}}},
-          {"torque_delta", {{"test_left", 5}, {"test_right", 5}}}}},
         {"state_window_capacity", 1024}}},
       {"telemetry",
        {{"level", "INFO"},
@@ -200,7 +196,8 @@ int main() {
     const auto logical = ResolveFaultLocation(config, 0);
     CHECK(logical.motors[0] == &config.hardware->joints[1]);
     CHECK(logical.motors[1] == &config.hardware->joints[0]);
-    const auto group = ResolveFaultLocation(config, 0, FaultCoordinate::Binding);
+    const auto group =
+        ResolveFaultLocation(config, 0, FaultCoordinate::Binding);
     CHECK(group.motors == logical.motors);
     CHECK(!group.joint);
     const auto physical =
@@ -266,43 +263,35 @@ int main() {
   {
     Json model = HardwareModel();
     auto &profile = model["motor_profiles"]["test"];
-    profile = {{"torque_constant", 0.1}, {"current_sense_gain", 40},
-               {"torque_slew_rate_nm_s", 100}};
+    profile = {{"torque_constant", 0.1}, {"current_sense_gain", 40}};
     auto &left = model["actuators"]["test_left"];
     left.erase("torque_constant");
     left["motor_profile"] = "test";
     auto &right = model["actuators"]["test_right"];
     right["motor_profile"] = "test";
-    right["torque_slew_rate_nm_s"] = 200;
     const TemporaryLayers file(Deployment(), RealInstance(), model);
     const auto config = LoadConfig(file.path());
     const auto &motors = config.hardware->joints;
     CHECK(motors[0].torque_constant == 0.1);
     CHECK(motors[1].torque_constant == 0.13);
     CHECK(motors[0].current_sense_gain == 40);
-    CHECK(motors[0].torque_slew_rate_nm_s == 100);
-    CHECK(motors[1].torque_slew_rate_nm_s == 200);
+    CHECK(motors[1].current_sense_gain == 40);
     Json flat = HardwareModel();
-    for (auto &[name, motor] : flat["actuators"].items()) {
+    for (auto &motor : flat["actuators"]) {
       motor["current_sense_gain"] = 40;
-      motor["torque_slew_rate_nm_s"] = name == "test_left" ? 100 : 200;
     }
     const TemporaryLayers inline_file(Deployment(), RealInstance(), flat);
     CHECK(LoadConfig(inline_file.path()).config_id == config.config_id);
-    profile["torque_slew_rate_nm_s"] = 150;
+    profile["current_sense_gain"] = 20;
     const TemporaryLayers changed(Deployment(), RealInstance(), model);
     CHECK(LoadConfig(changed.path()).config_id != config.config_id);
-    profile["torque_slew_rate_nm_s"] = 0;
+    profile["current_sense_gain"] = 0;
     CHECK(ThrowsAt(Deployment(), RealInstance(), model,
-                   "robot_model.motor_profiles.test.torque_slew_rate_nm_s"));
-    profile["torque_slew_rate_nm_s"] = 100;
+                   "robot_model.motor_profiles.test.current_sense_gain"));
+    profile["current_sense_gain"] = 40;
     left["motor_profile"] = "unknown";
     CHECK(ThrowsAt(Deployment(), RealInstance(), model,
                    "robot_model.actuators.test_left.motor_profile"));
-    left["motor_profile"] = "test";
-    left["torque_slew_rate_nm_s"] = -1;
-    CHECK(ThrowsAt(Deployment(), RealInstance(), model,
-                   "robot_model.actuators.test_left.torque_slew_rate_nm_s"));
   }
 
   // Conditionally required fields and cross-field facts.

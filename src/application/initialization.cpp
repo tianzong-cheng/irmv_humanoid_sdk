@@ -72,20 +72,18 @@ bool Initialization::Usable(const protocol::RobotState &fresh,
   return true;
 }
 
-bool Initialization::PlanRunnable(
-    const protocol::RobotState &fresh,
-    const std::array<double, protocol::kMaxJoints> &origin) const {
+bool Initialization::PlanRunnable(const protocol::RobotState &fresh) const {
   const configuration::RuntimeConfig &runtime = config_.runtime;
   const configuration::TrajectoryConfig &trajectory =
       config_.initialization.trajectory;
   const double duration_seconds =
       static_cast<double>(trajectory.duration_us) / 1'000'000.0;
   for (std::size_t index = 0; index < config_.joint_count(); ++index) {
-    const double measured = origin[index];
+    const double measured = fresh.feedback.joints[index].q;
     const double target = config_.initialization.target_q[index];
     // The measured origin is actual feedback and must stay inside its
     // configured position range; the target itself may exceed it.
-    if (!std::isfinite(measured) || measured < runtime.position_min[index] ||
+    if (measured < runtime.position_min[index] ||
         measured > runtime.position_max[index]) {
       return false;
     }
@@ -98,30 +96,6 @@ bool Initialization::PlanRunnable(
     const double peak_rate = PeakRate(delta, duration_seconds);
     if (!std::isfinite(peak_rate) ||
         peak_rate > runtime.target_velocity_limits[index]) {
-      return false;
-    }
-    // The first frame the runtime judges is the measured position, a zero
-    // velocity command and no feed-forward torque, against the damped
-    // predecessor of that same feedback.
-    const protocol::JointFeedback &feedback = fresh.feedback.joints[index];
-    constexpr double kCommandVelocity = 0.0;
-    constexpr double kFeedForward = 0.0;
-    if (!(std::fabs(measured - feedback.q) <=
-          runtime.continuity.position_delta[index])) {
-      return false;
-    }
-    if (!(std::fabs(kCommandVelocity - feedback.dq) <=
-          runtime.continuity.velocity_delta[index])) {
-      return false;
-    }
-    const double tau_new =
-        config_.initialization.gains.kp[index] * (measured - feedback.q) +
-        config_.initialization.gains.kd[index] *
-            (kCommandVelocity - feedback.dq) +
-        kFeedForward;
-    const double tau_old = -runtime.damping_kd[index] * feedback.dq;
-    if (!(std::fabs(tau_new - tau_old) <=
-          runtime.continuity.torque_delta[index])) {
       return false;
     }
   }
@@ -219,19 +193,13 @@ bool Initialization::Start(const protocol::RobotState &fresh,
   if (producer_id == protocol::kNoId) {
     return false;
   }
-  if (!Usable(fresh, now_us)) {
+  // Validate before changing the generator so refusal leaves it untouched.
+  if (!Usable(fresh, now_us) || !PlanRunnable(fresh)) {
     return false;
   }
-  std::array<double, protocol::kMaxJoints> origin{};
   for (std::size_t index = 0; index < config_.joint_count(); ++index) {
-    origin[index] = fresh.feedback.joints[index].q;
+    start_q_[index] = fresh.feedback.joints[index].q;
   }
-  // Everything the runtime would refuse is refused here, before a single member
-  // is touched, so a refused plan leaves the generator exactly as it was.
-  if (!PlanRunnable(fresh, origin)) {
-    return false;
-  }
-  start_q_ = origin;
   producer_id_ = producer_id;
   epoch_ = epoch;
   // Safe only because an accepted Start follows a fresh authorization: the
@@ -247,8 +215,7 @@ bool Initialization::Start(const protocol::RobotState &fresh,
   active_ = true;
   failed_ = false;
   ready_ = false;
-  // Emit the frame the guard just validated, so the first frame a caller can
-  // send is exactly the one admission approved. BeginFrame can only fail when
+  // Emit the first frame of the admitted plan. BeginFrame can only fail when
   // the frozen layout text does not fit, which no loaded configuration can do;
   // if it ever did, it leaves the command untouched and the move failed rather
   // than half-started.

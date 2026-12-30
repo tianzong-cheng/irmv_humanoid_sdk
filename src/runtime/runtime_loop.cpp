@@ -209,8 +209,6 @@ const char *RejectReasonName(protocol::RejectReason reason) {
       return "InvalidCommand";
     case protocol::RejectReason::StaleSource:
       return "StaleSource";
-    case protocol::RejectReason::Discontinuity:
-      return "Discontinuity";
     case protocol::RejectReason::RecoveryNotReady:
       return "RecoveryNotReady";
     case protocol::RejectReason::FaultMismatch:
@@ -1141,9 +1139,8 @@ void LogFaultObservations(telemetry::Logger &logger,
       char number[32];
       record.Field("observed", DoubleText(detail.observed_value, number, 32));
       record.Field("limit", DoubleText(detail.limit, number, 32));
-      std::snprintf(values.data(), values.size(),
-                    " observed=%.12g limit=%.12g", detail.observed_value,
-                    detail.limit);
+      std::snprintf(values.data(), values.size(), " observed=%.12g limit=%.12g",
+                    detail.observed_value, detail.limit);
     }
     std::array<char, 32> error{};
     if (detail.error_code != 0) {
@@ -1155,15 +1152,14 @@ void LogFaultObservations(telemetry::Logger &logger,
     if (std::string_view(reason) != condition) {
       std::snprintf(refinement.data(), refinement.size(), " (%s)", condition);
     }
-    StderrFormat("robot_runtime: %s %s%s%s%s%s\n", warning ? "warning" : "fault",
-                 reason,
-                 refinement.data(), location.Format().data(), values.data(),
-                 error.data());
+    StderrFormat("robot_runtime: %s %s%s%s%s%s\n",
+                 warning ? "warning" : "fault", reason, refinement.data(),
+                 location.Format().data(), values.data(), error.data());
     if (detail.condition == protocol::FaultCondition::CommandInvalid &&
         detail.error_code != 0) {
       record.Field("reason",
-                   RejectReasonName(static_cast<protocol::RejectReason>(
-                       detail.error_code)));
+                   RejectReasonName(
+                       static_cast<protocol::RejectReason>(detail.error_code)));
     }
     logger.TryLog(record.event());
   }
@@ -1337,10 +1333,11 @@ void ReportMotorFeedback(const configuration::RuntimeConfig &config,
     if (fresh(i)) {
       const double hz = feedback.joints[i].freq_hz;
       if (hz < config.boot.minimum_frequency_hz) {
-        StderrFormat("robot_runtime: feedback slow %s 0x%03X %s %.1f Hz "
-                     "(minimum %.1f Hz)\n",
-                     motor.bus.c_str(), motor.motor_id, motor.name.c_str(), hz,
-                     config.boot.minimum_frequency_hz);
+        StderrFormat(
+            "robot_runtime: feedback slow %s 0x%03X %s %.1f Hz "
+            "(minimum %.1f Hz)\n",
+            motor.bus.c_str(), motor.motor_id, motor.name.c_str(), hz,
+            config.boot.minimum_frequency_hz);
       }
       continue;
     }

@@ -356,9 +356,6 @@ Json CanonicalConfig(const RuntimeConfig &config) {
       joint["encoder_offset"] = mapping.encoder_offset;
       joint["torque_constant"] = mapping.torque_constant;
       joint["current_sense_gain"] = mapping.current_sense_gain;
-      if (mapping.torque_slew_rate_nm_s > 0.0) {
-        joint["torque_slew_rate_nm_s"] = mapping.torque_slew_rate_nm_s;
-      }
     }
     joints.push_back(std::move(joint));
   }
@@ -411,30 +408,7 @@ Json CanonicalConfig(const RuntimeConfig &config) {
        {{"healthy_window_us", config.recovery.healthy_window_us},
         {"minimum_frequency_hz", config.recovery.minimum_frequency_hz}}},
       {"imu_required", config.imu_required},
-      {"continuity",
-       {{"position_delta",
-         JointMap(config.joint_names, config.continuity.position_delta)},
-        {"velocity_delta",
-         JointMap(config.joint_names, config.continuity.velocity_delta)},
-        {"torque_delta",
-         JointMap(config.joint_names, config.continuity.torque_delta)}}},
       {"state_window_capacity", config.state_window_capacity}};
-  // A disabled section is omitted: its absence is the documented opt-in state,
-  // so adding guessed values here would change every deployment identity
-  // without changing behavior. When enabled, the rates are part of identity.
-  // The entry guard is on by default; only its disabled state is named.
-  if (!config.enforce_continuity) {
-    runtime["continuity"]["enforce"] = false;
-  }
-  if (config.command_slew_limits.enabled) {
-    runtime["safety"]["command_slew_limits"] = {
-        {"position_rate", JointMap(config.joint_names,
-                                   config.command_slew_limits.position_rate)},
-        {"velocity_rate", JointMap(config.joint_names,
-                                   config.command_slew_limits.velocity_rate)},
-        {"torque_rate",
-         JointMap(config.joint_names, config.command_slew_limits.torque_rate)}};
-  }
   return {
       {"schema_version", config.schema_version},
       {"deployment", config.deployment},
@@ -672,10 +646,6 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
       }
       mapping.encoder_offset =
           FiniteMember(joint, "encoder_offset", instance_path);
-      if (joint.contains("torque_slew_rate_nm_s")) {
-        mapping.torque_slew_rate_nm_s =
-            FiniteMember(joint, "torque_slew_rate_nm_s", model_path);
-      }
       mapping.current_sense_gain =
           FiniteMember(joint, "current_sense_gain", model_path);
       mapping.torque_constant =
@@ -727,6 +697,9 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
   config.hardware = std::move(hardware);
 
   const Json &runtime = ObjectMember(run, "runtime", "");
+  RejectUnknown(runtime, "runtime",
+                {"control_hz", "damping", "safety", "boot", "recovery",
+                 "imu_required", "state_window_capacity"});
   config.control_hz = FiniteMember(runtime, "control_hz", "runtime");
   if (config.control_hz <= 0.0 || config.control_hz > 1'000'000.0) {
     Fail("runtime.control_hz", "must be in (0, 1000000]");
@@ -748,10 +721,9 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
   const Json &safety = ObjectMember(runtime, "safety", "runtime");
   // A misspelled section name must not silently disable it: the safety object
   // is closed over exactly the keys this loader (and the run schema) accepts.
-  RejectUnknown(
-      safety, "runtime.safety",
-      {"joint_velocity_limits", "torque_limits", "target_velocity_limits",
-       "command_limits", "timeouts", "command_slew_limits"});
+  RejectUnknown(safety, "runtime.safety",
+                {"joint_velocity_limits", "torque_limits",
+                 "target_velocity_limits", "command_limits", "timeouts"});
   ReadJointMap(Member(safety, "joint_velocity_limits", "runtime.safety"),
                "runtime.safety.joint_velocity_limits", config.joint_names,
                JointValueRule::Positive, config.joint_velocity_limits);
@@ -789,30 +761,6 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
       Fail("runtime.safety.command_limits.tau_ff." + config.joint_names[i],
            "exceeds the joint torque limit");
     }
-  }
-  // In-session slew bounds are optional. Their absence leaves the machine with
-  // only the per-command bounds above, which is the documented behavior of a
-  // deployment that has not signed per-unit rates yet; this loader never
-  // invents them from torque limits or control period.
-  if (safety.contains("command_slew_limits")) {
-    constexpr auto slew_path = "runtime.safety.command_slew_limits";
-    const Json &slew =
-        ObjectMember(safety, "command_slew_limits", "runtime.safety");
-    RejectUnknown(slew, slew_path,
-                  {"position_rate", "velocity_rate", "torque_rate"});
-    config.command_slew_limits.enabled = true;
-    ReadJointMap(Member(slew, "position_rate", slew_path),
-                 std::string(slew_path) + ".position_rate", config.joint_names,
-                 JointValueRule::Positive,
-                 config.command_slew_limits.position_rate);
-    ReadJointMap(Member(slew, "velocity_rate", slew_path),
-                 std::string(slew_path) + ".velocity_rate", config.joint_names,
-                 JointValueRule::Positive,
-                 config.command_slew_limits.velocity_rate);
-    ReadJointMap(Member(slew, "torque_rate", slew_path),
-                 std::string(slew_path) + ".torque_rate", config.joint_names,
-                 JointValueRule::Positive,
-                 config.command_slew_limits.torque_rate);
   }
 
   const Json &timeouts = ObjectMember(safety, "timeouts", "runtime.safety");
@@ -866,21 +814,6 @@ RuntimeConfig LoadConfig(const std::filesystem::path &path,
     Fail("robot_instance.imu", "is required when runtime.imu_required is true");
   }
 
-  const Json &continuity = ObjectMember(runtime, "continuity", "runtime");
-  ReadJointMap(Member(continuity, "position_delta", "runtime.continuity"),
-               "runtime.continuity.position_delta", config.joint_names,
-               JointValueRule::NonNegative, config.continuity.position_delta);
-  ReadJointMap(Member(continuity, "velocity_delta", "runtime.continuity"),
-               "runtime.continuity.velocity_delta", config.joint_names,
-               JointValueRule::NonNegative, config.continuity.velocity_delta);
-  ReadJointMap(Member(continuity, "torque_delta", "runtime.continuity"),
-               "runtime.continuity.torque_delta", config.joint_names,
-               JointValueRule::NonNegative, config.continuity.torque_delta);
-  // Absent means enabled: an older deployment keeps the entry guard.
-  if (continuity.contains("enforce")) {
-    config.enforce_continuity =
-        BoolMember(continuity, "enforce", "runtime.continuity");
-  }
   config.state_window_capacity = static_cast<std::size_t>(PositiveIntegerMember(
       runtime, "state_window_capacity", "runtime", 8192U));
   const auto required_samples =

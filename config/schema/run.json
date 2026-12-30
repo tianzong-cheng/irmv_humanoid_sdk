@@ -122,9 +122,6 @@
                   },
                   "safety": {
                     "$ref": "#/properties/runtime/properties/safety"
-                  },
-                  "continuity": {
-                    "$ref": "#/properties/runtime/properties/continuity"
                   }
                 }
               },
@@ -148,6 +145,7 @@
     },
     "runtime": {
       "type": "object",
+      "additionalProperties": false,
       "required": [
         "control_hz",
         "damping",
@@ -155,7 +153,6 @@
         "boot",
         "recovery",
         "imu_required",
-        "continuity",
         "state_window_capacity"
       ],
       "properties": {
@@ -217,30 +214,6 @@
                 }
               },
               "$comment": "Per-joint maxima of one accepted tracking command. Target velocities are bounded by target_velocity_limits; these three bound the gains and feed-forward term. Position targets are not bounded here; measured feedback positions are protected by the runtime safety check. A rejected command faults CommandInvalid in the owning session instead of being run with a clamped or truncated request."
-            },
-            "command_slew_limits": {
-              "type": "object",
-              "required": [
-                "position_rate",
-                "velocity_rate",
-                "torque_rate"
-              ],
-              "additionalProperties": false,
-              "properties": {
-                "position_rate": {
-                  "$ref": "#/$defs/positiveJointMap",
-                  "$comment": "rad/s; per-second bound on the change of the position target from the last accepted target of the same authorization."
-                },
-                "velocity_rate": {
-                  "$ref": "#/$defs/positiveJointMap",
-                  "$comment": "rad/s^2; per-second bound on the change of the velocity target from the last accepted target of the same authorization."
-                },
-                "torque_rate": {
-                  "$ref": "#/$defs/positiveJointMap",
-                  "$comment": "Nm/s; per-second bound on the change of kp*(q_target-q)+kd*(dq_target-dq)+tau_ff evaluated for the new and last accepted target at the same measured feedback. This catches gain-only and combined target/gain changes; it is a command-induced torque rate, not an actuator or feedback-induced torque bound."
-                }
-              },
-              "$comment": "Optional in-session slew bounds. Absent means disabled; when present all three maps are required and must name every configured joint. Elapsed time is the runtime tick clock since the last accepted target, never a packet receive stamp or a per-packet delta. All frames of one runtime tick share the same committed baseline and interval, so several in-budget updates are accepted with the last winning without cumulative escape. A violating frame is rejected as InvalidCommand and does not refresh the command deadline or advance the accepted target. Do not supply guessed Real rates: the deployment must sign per-unit values first."
             },
             "timeouts": {
               "type": "object",
@@ -311,29 +284,6 @@
         },
         "imu_required": {
           "type": "boolean"
-        },
-        "continuity": {
-          "type": "object",
-          "required": [
-            "position_delta",
-            "velocity_delta",
-            "torque_delta"
-          ],
-          "properties": {
-            "position_delta": {
-              "$ref": "#/$defs/nonNegativeJointMap"
-            },
-            "velocity_delta": {
-              "$ref": "#/$defs/nonNegativeJointMap"
-            },
-            "torque_delta": {
-              "$ref": "#/$defs/nonNegativeJointMap"
-            },
-            "enforce": {
-              "type": "boolean",
-              "$comment": "Default true. When false, the entry/re-authorization continuity guard is skipped; absolute command bounds and measured-feedback protections still apply."
-            }
-          }
         },
         "state_window_capacity": {
           "type": "integer",

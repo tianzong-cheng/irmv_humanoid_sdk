@@ -565,16 +565,22 @@ bool RoundTripSamples() {
     }
   }
 
-  const RejectReason reasons[] = {
-      RejectReason::None,           RejectReason::VersionMismatch,
-      RejectReason::Malformed,      RejectReason::WrongInstance,
-      RejectReason::WrongSession,   RejectReason::SessionBusy,
-      RejectReason::StaleRequest,   RejectReason::RequestConflict,
-      RejectReason::EpochMismatch,  RejectReason::InvalidTransition,
-      RejectReason::InvalidCommand, RejectReason::StaleSource,
-      RejectReason::Discontinuity,  RejectReason::RecoveryNotReady,
-      RejectReason::FaultMismatch,  RejectReason::WriteFailed,
-      RejectReason::QueueFull};
+  const RejectReason reasons[] = {RejectReason::None,
+                                  RejectReason::VersionMismatch,
+                                  RejectReason::Malformed,
+                                  RejectReason::WrongInstance,
+                                  RejectReason::WrongSession,
+                                  RejectReason::SessionBusy,
+                                  RejectReason::StaleRequest,
+                                  RejectReason::RequestConflict,
+                                  RejectReason::EpochMismatch,
+                                  RejectReason::InvalidTransition,
+                                  RejectReason::InvalidCommand,
+                                  RejectReason::StaleSource,
+                                  RejectReason::RecoveryNotReady,
+                                  RejectReason::FaultMismatch,
+                                  RejectReason::WriteFailed,
+                                  RejectReason::QueueFull};
   for (const RejectReason value : reasons) {
     const ExecutionResult expected =
         MakeResult(ExecutionState::Tracking, OutputAction::ZeroTorque,

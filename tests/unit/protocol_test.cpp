@@ -100,6 +100,7 @@ int main() {
   CHECK(!IsValid(static_cast<ResultStatus>(99)));
   CHECK(IsValid(RejectReason::None));
   CHECK(IsValid(RejectReason::QueueFull));
+  CHECK(!IsValid(static_cast<RejectReason>(12)));
   CHECK(!IsValid(static_cast<RejectReason>(99)));
   CHECK(IsValid(FaultReason::None));
   CHECK(IsValid(FaultReason::ProtocolExhausted));

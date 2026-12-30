@@ -62,11 +62,6 @@ constexpr std::string_view kConfigTemplate = R"({
       "deadline_us": 2000000, "minimum_frequency_hz": 400},
     "recovery": {"healthy_window_us": 100000, "minimum_frequency_hz": 400},
     "imu_required": false,
-    "continuity": {
-      "position_delta": {"test_left": 0.1, "test_right": 0.1},
-      "velocity_delta": {"test_left": 0.5, "test_right": 0.5},
-      "torque_delta": {"test_left": 5, "test_right": 5}
-    },
     "state_window_capacity": 1024
   },
 @@APPLICATION@@
@@ -318,10 +313,6 @@ nlohmann::json RuntimeBody(const std::vector<std::string>& names, double gain) {
           {"recovery",
            {{"healthy_window_us", 100000}, {"minimum_frequency_hz", 400.0}}},
           {"imu_required", false},
-          {"continuity",
-           {{"position_delta", JointMap(names, 0.1)},
-            {"velocity_delta", JointMap(names, 0.5)},
-            {"torque_delta", JointMap(names, 5.0)}}},
           {"state_window_capacity", 1024}};
 }
 
@@ -1130,11 +1121,7 @@ int main() {
                  {"source_state_us", 150000},
                  {"feedback_us", 20000},
                  {"imu_us", 20000},
-                 {"supervisor_us", 300000}}}}},
-             {"continuity",
-              {{"position_delta", JointMap(mixed, 0.1)},
-               {"velocity_delta", JointMap(mixed, 0.5)},
-               {"torque_delta", JointMap(mixed, 5.0)}}}}},
+                 {"supervisor_us", 300000}}}}}}},
            {"application",
             {{"initialization", ApplicationBody(mixed, "")["initialization"]},
              {"policy",

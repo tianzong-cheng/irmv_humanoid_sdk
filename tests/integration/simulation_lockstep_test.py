@@ -22,14 +22,14 @@ from launch_fixture import policy_contract, prepare, update_simulation  # noqa: 
 from simulation.main import Runner, load_bootstrap  # noqa: E402
 
 
-def run(build, delay=0, worker_delay=False, stop_pending=False, rejected_handoff=False):
+def run(build, delay=0, worker_delay=False, stop_pending=False, offset_handoff=False):
     with tempfile.TemporaryDirectory(prefix="irmv-t7-") as directory:
         d = Path(directory)
         config = prepare(
             ROOT,
             build,
             d,
-            offset=[0.25, 0.25] if rejected_handoff else None,
+            offset=[0.25, 0.25] if offset_handoff else None,
         )
         cfg = json.loads(config.read_text())
         cfg["dds"]["domain"] = 223
@@ -200,32 +200,21 @@ def run(build, delay=0, worker_delay=False, stop_pending=False, rejected_handoff
                 output,
             )
             assert not runner.coordinator.failure, runner.coordinator.failure
-            if rejected_handoff:
-                assert "reject=Discontinuity" in output, output
+            if offset_handoff:
                 assert "stop=CommandTimeout" not in output, output
                 assert "behavior=Fault" not in output, output
-                assert runner.coordinator.release_state == "Fixed", output
-                assert runner.coordinator.states[-1]["execution_state"] == 3, output
-                proposals = [
-                    c for s, c in runner.commands if s >= 120 and c["sequence"] == 1
-                ]
-                assert len(proposals) == 1, (
-                    "rejected takeover was retried",
-                    proposals,
-                    output,
-                )
-                held = [(s, t["command"]) for s, t in runner.facts if s >= 130]
+                assert runner.coordinator.release_state == "Released", output
                 before = next(t["command"] for s, t in runner.facts if s == 110)
-                assert held and all(
-                    c["epoch"] == before["epoch"]
-                    and c["producer_id"] == before["producer_id"]
-                    for _, c in held
-                ), held
-                assert held[-1][1]["sequence"] > held[0][1]["sequence"], held
-                print(
-                    "PASS actual SDK rejected policy handoff preserves Ready hold without retry/release/watchdog expiry"
+                proposed_at, takeover = next(
+                    (s, c)
+                    for s, c in runner.commands
+                    if s >= 120 and c["sequence"] == 1
                 )
-                return None
+                adopted = next(
+                    t["command"] for s, t in runner.facts if s == proposed_at + 1
+                )
+                assert adopted == takeover, (adopted, takeover)
+                assert takeover["epoch"] != before["epoch"], (before, takeover)
             adoptions = []
             last = None
             for step, torque in runner.facts:
@@ -608,5 +597,5 @@ if __name__ == "__main__":
     assert common >= 5, (baseline, delayed)
     assert baseline[:common] == delayed[:common], (baseline, delayed)
     run(build, stop_pending=True)
-    run(build, rejected_handoff=True)
+    run(build, offset_handoff=True)
     run_parallel(build)

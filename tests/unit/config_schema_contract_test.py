@@ -98,9 +98,10 @@ def main() -> int:
     assert level == {"enum": ["TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "FATAL"]}
     assert fixture_run["telemetry"]["level"] in level["enum"]
 
-    # In-session slew bounds are an optional all-or-nothing section: absence is
-    # the disabled state, so it must not join the required list.
-    safety = run["properties"]["runtime"]["properties"]["safety"]
+    runtime = run["properties"]["runtime"]
+    assert runtime["additionalProperties"] is False
+    assert set(runtime["properties"]) == set(runtime["required"])
+    safety = runtime["properties"]["safety"]
     assert safety["additionalProperties"] is False
     assert set(safety["required"]) == {
         "joint_velocity_limits",
@@ -109,17 +110,7 @@ def main() -> int:
         "command_limits",
         "timeouts",
     }
-    assert "command_slew_limits" not in safety["required"]
-    slew = safety["properties"]["command_slew_limits"]
-    assert set(slew["required"]) == {
-        "position_rate",
-        "velocity_rate",
-        "torque_rate",
-    }
-    assert set(slew["properties"]) == set(slew["required"])
-    assert slew["additionalProperties"] is False
-    for name in slew["required"]:
-        assert slew["properties"][name]["$ref"] == "#/$defs/positiveJointMap"
+    assert set(safety["properties"]) == set(safety["required"])
 
     limits = run["properties"]["joint_position_limits"]
     assert limits["propertyNames"] == {"$ref": "#/$defs/jointName"}
@@ -151,7 +142,6 @@ def main() -> int:
     assert set(overrides["properties"]["runtime"]["properties"]) == {
         "damping",
         "safety",
-        "continuity",
     }
     assert set(overrides["properties"]["application"]["properties"]) == {
         "initialization",
@@ -221,10 +211,7 @@ def main() -> int:
     ]
     profiles = model["properties"]["motor_profiles"]["additionalProperties"]
     assert profiles["required"] == ["torque_constant"]
-    for record in (profiles, actuator):
-        assert record["properties"]["torque_slew_rate_nm_s"]["$ref"] == (
-            "#/$defs/positiveNumber"
-        )
+    assert set(profiles["properties"]) == {"torque_constant", "current_sense_gain"}
     for key in ("position_min", "position_max", "velocity_limit", "torque_limit"):
         assert key in actuator["properties"], key
     limit_fields = {"position_min", "position_max", "velocity_limit", "torque_limit"}

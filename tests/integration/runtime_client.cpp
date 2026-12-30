@@ -280,8 +280,6 @@ const char *ReasonName(RejectReason reason) {
       return "InvalidCommand";
     case RejectReason::StaleSource:
       return "StaleSource";
-    case RejectReason::Discontinuity:
-      return "Discontinuity";
     case RejectReason::RecoveryNotReady:
       return "RecoveryNotReady";
     case RejectReason::FaultMismatch:
@@ -1457,9 +1455,7 @@ JointCommand Client::MakeFirstCommand(const RobotState &state,
                                       Sequence command_seq,
                                       Sequence proposed_epoch) {
   // The entry frame of a tracking authorization reproduces the damping torque
-  // of the measured state: it is the only frame the runtime checks for
-  // continuity, and that check compares the torque the frame would produce with
-  // the torque the current state produces.
+  // of the measured state.
   JointCommand command;
   command.protocol_version = irmv::protocol::kProtocolVersion;
   command.runtime_id = state.runtime_id;

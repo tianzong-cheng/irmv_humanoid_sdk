@@ -202,7 +202,6 @@ int CheckNormalPath() {
   CHECK(tracking.applied());
   CHECK(tracking.execution_state == kTracking);
   CHECK(tracking.output_action == kActionTracking);
-  CHECK(f.last_tick().output.tracking);
   CHECK(tracking.epoch == 2);
   CHECK(tracking.producer_id == irmv::test::FixtureProducerId());
   CHECK(f.state().execution_state == kTracking);
@@ -223,7 +222,6 @@ int CheckNormalPath() {
   const FixtureResult stopped = f.StopRequest(Operation::Damping);
   CHECK(stopped.applied());
   CHECK(stopped.execution_state == kDamping);
-  CHECK(!f.last_tick().output.tracking);
   CHECK(stopped.epoch == 3);
   CHECK(stopped.output_action == kActionDamping);
   CHECK(f.state().execution_state == kDamping);
@@ -849,63 +847,20 @@ int CheckSourceStateTimeout() {
   return 0;
 }
 
-// ---- (k) first-frame continuity -----------------------------------------
-
-int CheckContinuityGuards() {
+int CheckAtomicProducerSwitch() {
   RuntimeFixture f;
   f.BootToZeroTorque();
   f.Acquire();
   CHECK(f.Request(Operation::Damping).applied());
   CHECK(f.StartTracking().applied());
-  const Id producer = f.state().producer_id;
   const Sequence epoch = f.state().epoch;
 
-  // Position delta
-  {
-    ExecutionRequest jump =
-        f.MakeRequest(Operation::Tracking, irmv::test::kAutoSequence,
-                      irmv::test::FixtureSecondProducerId());
-    jump.first_command.joints.q[1] += 0.11;
-    const FixtureResult result = f.Send(jump);
-    CHECK(result.rejected());
-    CHECK(result.reason == RejectReason::Discontinuity);
-  }
-  // Velocity delta
-  {
-    ExecutionRequest jump =
-        f.MakeRequest(Operation::Tracking, irmv::test::kAutoSequence,
-                      irmv::test::FixtureSecondProducerId());
-    jump.first_command.joints.dq[0] = irmv::test::kFixtureDq[0] + 0.51;
-    const FixtureResult result = f.Send(jump);
-    CHECK(result.rejected());
-    CHECK(result.reason == RejectReason::Discontinuity);
-  }
-  // Torque delta
-  {
-    ExecutionRequest jump =
-        f.MakeRequest(Operation::Tracking, irmv::test::kAutoSequence,
-                      irmv::test::FixtureSecondProducerId());
-    jump.first_command.joints.tau_ff[0] = 10.0;
-    const FixtureResult result = f.Send(jump);
-    CHECK(result.rejected());
-    CHECK(result.reason == RejectReason::Discontinuity);
-  }
-
-  // Every rejection left the authorized context untouched: same producer, same
-  // watermark, same target, and the owner's commands still hold the target.
-  CHECK(f.state().execution_state == kTracking);
-  CHECK(f.state().producer_id == producer);
-  CHECK(f.state().epoch == epoch);
-  f.Advance(10 * f.ControlPeriodUs());
-  CHECK(f.state().execution_state == kTracking);
-  CHECK(f.state().producer_id == producer);
-  CHECK(f.state().epoch == epoch);
-
-  // A compliant new source switches atomically: the same tick commands the new
+  // A new source switches atomically: the same tick commands the new
   // gains and the new producer owns the new epoch.
   ExecutionRequest compliant =
       f.MakeRequest(Operation::Tracking, irmv::test::kAutoSequence,
                     irmv::test::FixtureSecondProducerId());
+  compliant.first_command.joints.q[1] += 0.25;
   compliant.first_command.joints.kp[0] = 0.0;
   compliant.first_command.joints.kd[0] = 2.0;
   const FixtureResult switched = f.Send(compliant);
@@ -1330,30 +1285,14 @@ int CheckOwnedInvalidCommandLatches() {
   return 0;
 }
 
-// Several owner commands in one tick are compared with one immutable slew
-// baseline: non-identical in-budget updates are accepted with the last one
-// winning, while a later change that would need a carried-over budget faults
-// the session before any violating target is held or written.
-int CheckCommandSlewBatchCannotBypass() {
-  RuntimeConfig config = RuntimeFixture::LoadFixtureConfig();
-  config.command_slew_limits.enabled = true;
-  for (std::size_t index = 0; index < config.joint_count(); ++index) {
-    config.command_slew_limits.position_rate[index] = 2.0;
-    config.command_slew_limits.velocity_rate[index] = 1'000.0;
-    config.command_slew_limits.torque_rate[index] = 1'000.0;
-  }
-  RuntimeFixture f(std::move(config));
+int CheckLastOwnerCommandWins() {
+  RuntimeFixture f;
   f.BootToZeroTorque();
   f.Acquire();
   CHECK(f.Request(Operation::Damping).applied());
   CHECK(f.StartTracking().applied());
   f.SetCommandEnabled(false);
-  const Sequence epoch = f.state().epoch;
   const JointCommand accepted = f.last_frame();
-
-  // Fifty milliseconds of runtime budget is 0.1 rad of position target, and
-  // stays inside the 100 ms command deadline of the target accepted at entry.
-  f.Advance(25 * f.ControlPeriodUs());
 
   JointCommand first = accepted;
   first.command_seq = accepted.command_seq + 1;
@@ -1361,11 +1300,9 @@ int CheckCommandSlewBatchCannotBypass() {
   first.joints.q[0] = accepted.joints.q[0] + 0.05;
   f.QueueCommand(first);
 
-  // Both are inside the same 0.1 rad budget measured from the entry target,
-  // so the second is accepted and becomes the target of the tick.
   JointCommand second = first;
   second.command_seq = first.command_seq + 1;
-  second.joints.q[0] = accepted.joints.q[0] + 0.09;
+  second.joints.q[0] = accepted.joints.q[0] - 0.5;
   f.QueueCommand(second);
   f.Step();
 
@@ -1375,29 +1312,6 @@ int CheckCommandSlewBatchCannotBypass() {
   CHECK(f.fsm().current_target().joints.q[0] == second.joints.q[0]);
   CHECK(f.state().last_applied_command_seq == second.command_seq);
 
-  // A distinct Tick carrying the same clock stamp starts a new batch with zero
-  // elapsed time. This target is inside the previous batch's budget (0.05 rad
-  // from the entry target) but not inside the new one from the accepted target
-  // (0.04 rad backwards at zero interval), so it must not reuse the stale
-  // baseline or feedback torque.
-  JointCommand same_stamp = first;
-  same_stamp.command_seq = second.command_seq + 1;
-  same_stamp.source_state_seq = f.state().state_seq;
-  f.QueueCommand(same_stamp);
-  f.Step();
-
-  CHECK(f.state().execution_state == kFault);
-  const RuntimeEvent *latched =
-      FindEvent(f.last_tick(), EventCode::FaultLatched);
-  CHECK(latched != nullptr);
-  CHECK(latched->fault_reason == FaultReason::CommandInvalid);
-  // The violating target is never held or commanded: the fault revokes the
-  // motion context and commands zero torque.
-  CHECK(!f.fsm().has_target());
-  CHECK(f.state().producer_id == irmv::protocol::kNoId);
-  CHECK(f.state().epoch == epoch);
-  CHECK(f.state().output_action == kActionZeroTorque);
-  CHECK(IsZeroTorque(f.last_tick().output));
   return 0;
 }
 
@@ -1579,72 +1493,6 @@ int CheckConfirmedStopStaysApplied() {
   // The confirmed answers stay replayable and the older one stays stale.
   CHECK(f.Send(zero, true).applied());
   CHECK(f.Send(damping, true).reason == RejectReason::StaleRequest);
-  return 0;
-}
-
-// F3: the continuity guard compares the new frame against the torque of the
-// current context, not against zero.
-int CheckContinuityOldContextTorque() {
-  {  // Damping: the reference is the damping output -kd * dq.
-    RuntimeFixture f;
-    f.BootToZeroTorque();
-    f.Acquire();
-    CHECK(f.Request(Operation::Damping).applied());
-    CHECK(f.last_tick().output.torque[0] == kDampingTorque0);
-
-    ExecutionRequest frame =
-        f.MakeRequest(Operation::Tracking, irmv::test::kAutoSequence,
-                      irmv::test::FixtureSecondProducerId());
-    for (std::size_t index = 0; index < 2; ++index) {
-      frame.first_command.joints.q[index] = irmv::test::kFixtureQ[index];
-      frame.first_command.joints.dq[index] = irmv::test::kFixtureDq[index];
-    }
-    // A target equal to the measured state has no PD term, so the expected new
-    // torque is exactly tau_ff = 5.0: |5.0 - (-0.4)| = 5.4 > 5 while
-    // |5.0 - 0.0| = 5.0 <= 5.
-    frame.first_command.joints.tau_ff[0] = 5.0;
-    const FixtureResult result = f.Send(frame);
-    CHECK(result.rejected());
-    CHECK(result.reason == RejectReason::Discontinuity);
-    CHECK(f.state().execution_state == kDamping);
-    CHECK(f.state().producer_id == irmv::protocol::kNoId);
-  }
-  {  // Tracking: the reference is the accepted target's unclamped torque.
-    RuntimeFixture f;
-    f.BootToZeroTorque();
-    f.Acquire();
-    CHECK(f.Request(Operation::Damping).applied());
-
-    ExecutionRequest first = f.MakeRequest(Operation::Tracking);
-    for (std::size_t index = 0; index < 2; ++index) {
-      first.first_command.joints.q[index] = irmv::test::kFixtureQ[index];
-      first.first_command.joints.kp[index] = 0.0;
-      first.first_command.joints.kd[index] = 4.0;
-    }
-    CHECK(f.Send(first).applied());
-    CHECK(f.state().execution_state == kTracking);
-    // The accepted target holds 4 * (0 - dq): -0.8 for joint 0, +0.4 for joint
-    // 1 (the damping reference for joint 0 is only -0.4).
-    CHECK(f.last_tick().output.torque[0] == -0.8);
-
-    ExecutionRequest frame =
-        f.MakeRequest(Operation::Tracking, irmv::test::kAutoSequence,
-                      irmv::test::FixtureSecondProducerId());
-    for (std::size_t index = 0; index < 2; ++index) {
-      frame.first_command.joints.q[index] = irmv::test::kFixtureQ[index];
-      frame.first_command.joints.dq[index] = irmv::test::kFixtureDq[index];
-      frame.first_command.joints.kp[index] = 0.0;
-      frame.first_command.joints.kd[index] = 0.0;
-    }
-    // Joint 0: |4.5 - (-0.8)| = 5.3 > 5, while |4.5 - 0.0| = 4.5 and
-    // |4.5 - (-0.4)| = 4.9 both stay inside the bound.
-    frame.first_command.joints.tau_ff[0] = 4.5;
-    const FixtureResult result = f.Send(frame);
-    CHECK(result.rejected());
-    CHECK(result.reason == RejectReason::Discontinuity);
-    CHECK(f.state().execution_state == kTracking);
-    CHECK(f.state().producer_id == irmv::test::FixtureProducerId());
-  }
   return 0;
 }
 
@@ -2457,8 +2305,7 @@ int CheckSameProducerNewEpoch() {
     CHECK(f.last_tick().output.torque[0] == expected_torque);
   }
 
-  // Rejected switches: a repeated epoch, a discontinuous frame and an expired
-  // source state.
+  // Rejected switches: a repeated epoch and an expired source state.
   {
     ExecutionRequest same_epoch =
         f.MakeRequest(Operation::Tracking, irmv::test::kAutoSequence, producer,
@@ -2466,15 +2313,6 @@ int CheckSameProducerNewEpoch() {
     FixtureResult result = f.Send(same_epoch);
     CHECK(result.rejected());
     CHECK(result.reason == RejectReason::EpochMismatch);
-  }
-  {
-    ExecutionRequest jump =
-        f.MakeRequest(Operation::Tracking, irmv::test::kAutoSequence, producer,
-                      irmv::test::FixtureSupervisorId(), epoch + 2, epoch + 3);
-    jump.first_command.joints.q[0] += 0.2;
-    const FixtureResult result = f.Send(jump);
-    CHECK(result.rejected());
-    CHECK(result.reason == RejectReason::Discontinuity);
   }
   {
     f.SetSourceStateLagTicks(100);
@@ -3138,9 +2976,6 @@ RuntimeConfig MakeWideFaultConfig() {
     config.joint_velocity_limits[index] = 10.0;
     config.torque_limits[index] = 20.0;
     config.target_velocity_limits[index] = 10.0;
-    config.continuity.position_delta[index] = 0.1;
-    config.continuity.velocity_delta[index] = 0.5;
-    config.continuity.torque_delta[index] = 5.0;
   }
   return config;
 }
@@ -3559,19 +3394,7 @@ int CheckExternalEntryRejectionsKeepTheOldContext() {
   CHECK(stale.rejected());
   CHECK(stale.reason == RejectReason::StaleSource);
 
-  // A discontinuous frame is refused before the authorization changes. Each
-  // case uses its own producer identity so one rejected frame cannot hide the
-  // next under the catalog's per-source ordering.
-  const Id jump_producer = irmv::test::MakeId(0x66);
-  ExternalTarget jump = f.MakeExternalTarget(jump_producer, 1);
-  jump.joints.q[0] += 0.11;
-  CHECK(f.OfferExternalTarget(jump) == ExternalOfferResult::Accepted);
-  const FixtureResult discontinuous = f.StartExternal(jump_producer);
-  CHECK(discontinuous.rejected());
-  CHECK(discontinuous.reason == RejectReason::Discontinuity);
-
-  // A frame outside the configured non-position command limits is invalid,
-  // not a discontinuity.
+  // A frame outside the configured non-position command limits is invalid.
   const Id unbounded_producer = irmv::test::MakeId(0x67);
   ExternalTarget unbounded = f.MakeExternalTarget(unbounded_producer, 1);
   unbounded.joints.kp[0] = f.config.max_kp[0] + 1.0;
@@ -3959,26 +3782,8 @@ int CheckExternalSimRequiresFreshRawFrame() {
   return 0;
 }
 
-// Disabling the entry continuity guard admits a discontinuous first frame, but
-// never skips the absolute command bounds that run before it.
-int CheckContinuitySwitchSkipsOnlyTheEntryGuard() {
-  RuntimeConfig config = RuntimeFixture::LoadFixtureConfig();
-  CHECK(config.enforce_continuity);
-  config.enforce_continuity = false;
-
-  RuntimeFixture f(config);
-  CHECK(ReachLocalTracking(f) == 0);
-  f.SetCommandEnabled(false);
-  ExternalTarget jump = f.MakeExternalTarget(FixtureSecondProducerId(), 1);
-  jump.joints.q[0] += 0.11;
-  CHECK(f.OfferExternalTarget(jump) == ExternalOfferResult::Accepted);
-  const FixtureResult applied = f.StartExternal();
-  CHECK(applied.applied());
-  CHECK(f.fsm().external_active());
-  CHECK(f.state().producer_id == FixtureSecondProducerId());
-  CHECK(f.state().execution_state == kTracking);
-
-  RuntimeFixture wide(config);
+int CheckExternalPositionTargetNotBounded() {
+  RuntimeFixture wide;
   CHECK(ReachLocalTracking(wide) == 0);
   wide.SetCommandEnabled(false);
   ExternalTarget outside =
@@ -3988,16 +3793,6 @@ int CheckContinuitySwitchSkipsOnlyTheEntryGuard() {
   CHECK(wide.StartExternal().applied());
   CHECK(wide.state().execution_state == kTracking);
 
-  RuntimeFixture bounded(config);
-  CHECK(ReachLocalTracking(bounded) == 0);
-  bounded.SetCommandEnabled(false);
-  ExternalTarget invalid =
-      bounded.MakeExternalTarget(FixtureSecondProducerId(), 1);
-  invalid.joints.kp[0] = bounded.config.max_kp[0] + 1.0;
-  CHECK(bounded.OfferExternalTarget(invalid) == ExternalOfferResult::Accepted);
-  CHECK(bounded.StartExternal().rejected());
-  CHECK(bounded.last_result().reason == RejectReason::InvalidCommand);
-  CHECK(!bounded.fsm().external_active());
   return 0;
 }
 
@@ -4060,7 +3855,7 @@ int main() {
   CHECK(CheckHeartbeatStampedAfterTheTick() == 0);
   CHECK(CheckCommandTimeout() == 0);
   CHECK(CheckSourceStateTimeout() == 0);
-  CHECK(CheckContinuityGuards() == 0);
+  CHECK(CheckAtomicProducerSwitch() == 0);
   CHECK(CheckForeignPacketsChangeNothing() == 0);
   CHECK(CheckFaultOutputStartsAtZeroTorque() == 0);
   CHECK(CheckZeroTorqueOnLaterObservation() == 0);
@@ -4069,13 +3864,12 @@ int main() {
   CHECK(CheckEpochWatermarkExhaustion() == 0);
   CHECK(CheckStateRulesAndPublication() == 0);
   CHECK(CheckOwnedInvalidCommandLatches() == 0);
-  CHECK(CheckCommandSlewBatchCannotBypass() == 0);
+  CHECK(CheckLastOwnerCommandWins() == 0);
   CHECK(CheckBoundedResultCapacity() == 0);
   CHECK(CheckSameTickDuplicateIsConfirmedOnce() == 0);
   CHECK(CheckTrackingSupersededByCommandFault() == 0);
   CHECK(CheckTrackingSupersededBySupervisorTimeout() == 0);
   CHECK(CheckConfirmedStopStaysApplied() == 0);
-  CHECK(CheckContinuityOldContextTorque() == 0);
   CHECK(CheckForeignSupervisorIsNotTheOwnersReplay() == 0);
   CHECK(CheckAcquireRequiresEmptySession() == 0);
   CHECK(CheckHeartbeatSupervisorOwnership() == 0);
@@ -4115,7 +3909,7 @@ int main() {
   CHECK(CheckExternalContinuationStaleSourceBeforeShape() == 0);
   CHECK(CheckExternalSimIgnoresNestedCandidateHint() == 0);
   CHECK(CheckExternalSimRequiresFreshRawFrame() == 0);
-  CHECK(CheckContinuitySwitchSkipsOnlyTheEntryGuard() == 0);
+  CHECK(CheckExternalPositionTargetNotBounded() == 0);
   CHECK(CheckExternalCatalogCapacityFailsClosed() == 0);
   return 0;
 }

@@ -149,8 +149,6 @@ const char *ReasonName(RejectReason reason) {
       return "InvalidCommand";
     case RejectReason::StaleSource:
       return "StaleSource";
-    case RejectReason::Discontinuity:
-      return "Discontinuity";
     case RejectReason::RecoveryNotReady:
       return "RecoveryNotReady";
     case RejectReason::FaultMismatch:
@@ -672,8 +670,7 @@ bool ScenarioStopPreemption(Fixture &fx, Id *session_id) {
     return false;
   }
 
-  // The first frame of the authorization holds the measured position and
-  // velocity, so the continuity bounds of the runtime accept it.
+  // The first frame holds the measured position and velocity.
   JointCommand frame;
   frame.protocol_version = irmv::protocol::kProtocolVersion;
   frame.producer_id = kProducerId;

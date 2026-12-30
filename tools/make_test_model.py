@@ -323,10 +323,6 @@ def write_fake_deployment(directory: Path, config_path: Path, domain: int) -> No
     out_dimension = document["model"]["output"]["dimension"]
     directory.mkdir(parents=True, exist_ok=True)
     model_path = (directory / "policy.onnx").resolve()
-    # The weights are small on purpose: the first frame this model produces has
-    # to be a continuous target from the pose the initialization left the joints
-    # in, and the runtime refuses a jump beyond runtime.continuity.position_delta
-    # - which is a safety boundary this generator must respect, never relax.
     save(
         directory,
         "policy.onnx",
@@ -355,10 +351,6 @@ def write_fake_deployment(directory: Path, config_path: Path, domain: int) -> No
     for key in ("kp", "kd", "tau_ff"):
         config["runtime"]["safety"]["command_limits"][key] = spread(
             config["runtime"]["safety"]["command_limits"][key]
-        )
-    for key in ("position_delta", "velocity_delta", "torque_delta"):
-        config["runtime"]["continuity"][key] = spread(
-            config["runtime"]["continuity"][key]
         )
     config["application"]["initialization"]["target_position"] = {
         name: 0.0 for name in joints

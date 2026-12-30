@@ -92,8 +92,7 @@
         "required": ["torque_constant"],
         "properties": {
           "torque_constant": { "$ref": "#/$defs/positiveNumber" },
-          "current_sense_gain": { "enum": [20, 40] },
-          "torque_slew_rate_nm_s": { "$ref": "#/$defs/positiveNumber" }
+          "current_sense_gain": { "enum": [20, 40] }
         }
       }
     },
@@ -433,10 +432,6 @@
           "type": "string",
           "minLength": 1,
           "description": "Named motor profile. Explicit actuator values override profile fields."
-        },
-        "torque_slew_rate_nm_s": {
-          "$ref": "#/$defs/positiveNumber",
-          "description": "Motor-side tracking torque change limit in N*m/s."
         },
         "motor_model": {
           "type": "string",

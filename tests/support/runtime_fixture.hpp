@@ -266,9 +266,7 @@ class RuntimeFixture {
 
   // ---- request builders --------------------------------------------------
 
-  // Builds a full first frame for a tracking authorization: it sits on the
-  // current measured state, has finite gains and is therefore acceptable for
-  // the entry continuity guards unless the caller changes it.
+  // Builds a tracking entry frame at the current measured positions.
   JointCommand MakeFirstFrame(Id producer_id, Sequence epoch = kAutoSequence,
                               Sequence command_seq = kAutoSequence,
                               Sequence source_state_seq = kAutoSequence) const {
@@ -296,8 +294,7 @@ class RuntimeFixture {
     return command;
   }
 
-  // Builds one raw external target sitting on the current measured state, so
-  // its frame is a legal continuity candidate unless the caller changes it.
+  // Builds a raw external target at the current measured positions.
   // Zero source_state_seq and stamp mean "the newest published state" and
   // "now".
   ExternalTarget MakeExternalTarget(Id producer_id, Sequence sequence,

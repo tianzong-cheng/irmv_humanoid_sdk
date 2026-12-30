@@ -82,7 +82,7 @@ class ValidationTest(unittest.TestCase):
         ready = "[application] behavior=Ready runtime=Tracking reject=- stop=-"
         rejected = (
             ready
-            + "\n[application] behavior=Ready runtime=Tracking reject=Discontinuity stop=-"
+            + "\n[application] behavior=Ready runtime=Tracking reject=InvalidCommand stop=-"
         )
         timeout = (
             ready
@@ -100,7 +100,7 @@ class ValidationTest(unittest.TestCase):
         guard = runpy.run_path(
             str(ROOT / "tests/integration/simulation_mujoco_warp_test.py")
         )["check_locomotion_rejection"]
-        historical = "reject=Discontinuity\nbehavior=Ready reject=-\n"
+        historical = "reject=InvalidCommand\nbehavior=Ready reject=-\n"
         guard(
             historical, attempted=True, released=False, attempt_offset=len(historical)
         )

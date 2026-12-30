@@ -255,13 +255,11 @@
  "motor_profiles": {
   "8520": {
    "torque_constant": 2.2,
-   "current_sense_gain": 20,
-   "torque_slew_rate_nm_s": 200.0
+   "current_sense_gain": 20
   },
   "6020": {
    "torque_constant": 0.4902,
-   "current_sense_gain": 20,
-   "torque_slew_rate_nm_s": 100.0
+   "current_sense_gain": 20
   }
  },
  "actuators": {

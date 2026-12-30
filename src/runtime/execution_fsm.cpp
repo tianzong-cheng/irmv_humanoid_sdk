@@ -1,7 +1,6 @@
 #include "irmv/runtime/execution_fsm.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -70,8 +69,8 @@ TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
   //    history is updated before the check: the tick that carries an input's
   //    first sample judges it, so only an input that was never observed can
   //    still be waiting for its first frame.
-  const bool real_boot = state_ == protocol::ExecutionState::Boot &&
-                         config_.backend == "real";
+  const bool real_boot =
+      state_ == protocol::ExecutionState::Boot && config_.backend == "real";
   const bool passive_boot = real_boot && backend.ReceiveOnly();
   // Once Real has armed, even its first zero-torque tick is fully checked.
   const bool boot_grace =
@@ -222,7 +221,6 @@ TickResult ExecutionFsm::Tick(protocol::TimeUs now_us,
 
   // 9. Output for the resulting state.
   out.output = ComputeStateOutput(scope);
-  out.output.tracking = output_action_ == protocol::OutputAction::Tracking;
   if (bench_latched_ || backend.ReceiveOnly()) {
     // Both states prohibit every torque submission. Only Bench has physical
     // disable evidence. Receive-only can commit session and reset requests,
@@ -310,15 +308,11 @@ void ExecutionFsm::ProcessRequests(TickScope &scope, const TickInput &input) {
 }
 
 void ExecutionFsm::ProcessCommands(TickScope &scope, const TickInput &input) {
-  // One command batch per runtime tick: the gate snapshots the committed slew
-  // baseline once and reuses it for every packet below. A distinct Tick that
-  // happens to carry the same clock stamp still starts a new batch.
-  gate_.BeginCommandBatch();
   const std::size_t count =
       std::min(input.command_count, kCommandBatchCapacity);
   for (std::size_t index = 0; index < count; ++index) {
     const GateResult gate_result =
-        gate_.Accept(input.commands[index], scope.now_us, scope.feedback);
+        gate_.Accept(input.commands[index], scope.now_us);
     if (gate_result.accepted()) {
       last_applied_command_seq_ = input.commands[index].value.command_seq;
       continue;
@@ -734,9 +728,8 @@ void ExecutionFsm::HandleReset(
   SetState(next, scope, EventCode::None);
   stop_applied_this_tick_ = true;
   EmitEvent(scope, EventCode::ResetApplied, previous, next,
-            protocol::RejectReason::None,
-            protocol::FaultReason::None, protocol::StopReason::None,
-            request.request_id);
+            protocol::RejectReason::None, protocol::FaultReason::None,
+            protocol::StopReason::None, request.request_id);
   QueueApplied(scope, request);
 }
 
@@ -756,10 +749,8 @@ void ExecutionFsm::HandleTracking(
   // The producer that already owns the motion authorization is not a mode: the
   // same component may enter a new behavior execution stage by proposing a
   // newer epoch here, exactly like a different one may take the authorization
-  // over. The session, the monotonic watermark, the first frame and the
-  // continuity bounds decide; a true replay is answered from the stored record
-  // above, and a request that only repeats the current epoch is refused by the
-  // watermark guard.
+  // over. A true replay is answered from the stored record above; a request
+  // that only repeats the current epoch is refused by the watermark guard.
   if (request.expected_epoch != epoch_ || request.proposed_epoch <= epoch_) {
     QueueRejected(scope, request, protocol::RejectReason::EpochMismatch);
     return;
@@ -792,17 +783,13 @@ void ExecutionFsm::HandleTracking(
     QueueRejected(scope, request, protocol::RejectReason::StaleSource);
     return;
   }
-  if (!CheckContinuity(scope, first)) {
-    QueueRejected(scope, request, protocol::RejectReason::Discontinuity);
-    return;
-  }
 
   // Every guard passed before the authorization change: commit the producer,
   // the epoch, the gate context and the accepted target atomically.
   gate_.Authorize(runtime_id_, session_id_, request.producer_id,
                   request.proposed_epoch);
   const GateResult gate_result =
-      gate_.Accept({first, packet.rx_us}, scope.now_us, scope.feedback);
+      gate_.Accept({first, packet.rx_us}, scope.now_us);
   if (!gate_result.accepted()) {
     // Every gate precondition was validated above, so this is defensive. The
     // motion context is dropped together with the gate: the FSM never names an
@@ -902,10 +889,6 @@ void ExecutionFsm::HandleEnterExternal(
     QueueRejected(scope, request, protocol::RejectReason::StaleSource);
     return;
   }
-  if (!CheckContinuity(scope, first)) {
-    QueueRejected(scope, request, protocol::RejectReason::Discontinuity);
-    return;
-  }
 
   // Reserve the adopted-sequence watermark before the authorization changes.
   // A full table of still-viable identities fails the entry closed: authorizing
@@ -921,8 +904,7 @@ void ExecutionFsm::HandleEnterExternal(
   // the epoch, the gate context and the accepted target atomically.
   gate_.Authorize(runtime_id_, session_id_, request.producer_id,
                   request.proposed_epoch);
-  const GateResult gate_result =
-      gate_.Accept({first, rx_us}, scope.now_us, scope.feedback);
+  const GateResult gate_result = gate_.Accept({first, rx_us}, scope.now_us);
   if (!gate_result.accepted()) {
     if (watermark_created) {
       ReleaseExternalWatermark(request.producer_id);
@@ -948,7 +930,6 @@ void ExecutionFsm::HandleEnterExternal(
 }
 
 void ExecutionFsm::ProcessExternalContinuation(TickScope &scope) {
-  gate_.BeginCommandBatch();
   protocol::ExternalSourceView view;
   // Catalog freshness is host-clock state; the adopted watermark and the gate
   // watchdog remain on the tick clock.
@@ -979,9 +960,8 @@ void ExecutionFsm::ProcessExternalContinuation(TickScope &scope) {
                EventCode::FaultLatched, report);
     return;
   }
-  const GateResult gate_result =
-      gate_.Accept({command, ExternalGateRxUs(view, scope.now_us)},
-                   scope.now_us, scope.feedback);
+  const GateResult gate_result = gate_.Accept(
+      {command, ExternalGateRxUs(view, scope.now_us)}, scope.now_us);
   if (gate_result.accepted()) {
     last_applied_command_seq_ = command.command_seq;
     RecordExternalSequence(producer_id_, view.target.sequence, scope.now_us);
@@ -995,11 +975,10 @@ void ExecutionFsm::ProcessExternalContinuation(TickScope &scope) {
     const bool wrong_count = command.joints.count != config_.joint_count();
     if (wrong_count) {
       field = "count";
-    } else if (gate_result.reason == protocol::RejectReason::InvalidCommand) {
-      field = configuration::WithinJointTargetLimits(config_, command.joints,
-                                                     &violation)
-                  ? "slew"
-                  : violation.field;
+    } else if (gate_result.reason == protocol::RejectReason::InvalidCommand &&
+               !configuration::WithinJointTargetLimits(config_, command.joints,
+                                                       &violation)) {
+      field = violation.field;
     }
     const auto count = static_cast<double>(config_.joint_count());
     const double value = wrong_count ? command.joints.count : violation.value;
@@ -1658,50 +1637,6 @@ void ExecutionFsm::ExpireSession(TickScope &scope) {
   stop_reason_ = state_ == protocol::ExecutionState::Fault
                      ? stop_reason_
                      : protocol::StopReason::SupervisorTimeout;
-}
-
-bool ExecutionFsm::CheckContinuity(
-    TickScope &scope, const protocol::JointCommand &command) const {
-  if (!config_.enforce_continuity) {
-    return true;
-  }
-  const protocol::FeedbackSnapshot &feedback = *scope.feedback;
-  const std::size_t joint_count = config_.joint_count();
-  if (joint_count == 0 || joint_count > protocol::kMaxJoints ||
-      feedback.count != joint_count || command.joints.count != joint_count) {
-    return false;
-  }
-  for (std::size_t index = 0; index < joint_count; ++index) {
-    if (!(std::fabs(command.joints.q[index] - feedback.joints[index].q) <=
-          config_.continuity.position_delta[index])) {
-      return false;
-    }
-    if (!(std::fabs(command.joints.dq[index] - feedback.joints[index].dq) <=
-          config_.continuity.velocity_delta[index])) {
-      return false;
-    }
-  }
-  for (std::size_t index = 0; index < joint_count; ++index) {
-    const double expected_new =
-        RawTrackingTorque(command.joints, feedback, index);
-    const double expected_old = ExpectedCurrentTorque(feedback, index);
-    if (!(std::fabs(expected_new - expected_old) <=
-          config_.continuity.torque_delta[index])) {
-      return false;
-    }
-  }
-  return true;
-}
-
-double ExecutionFsm::ExpectedCurrentTorque(
-    const protocol::FeedbackSnapshot &feedback, std::size_t index) const {
-  if (state_ == protocol::ExecutionState::Tracking && gate_.has_target()) {
-    return RawTrackingTorque(gate_.current_target().joints, feedback, index);
-  }
-  if (state_ == protocol::ExecutionState::Damping) {
-    return -config_.damping_kd[index] * feedback.joints[index].dq;
-  }
-  return 0.0;
 }
 
 // ---- Bench ----------------------------------------------------------------

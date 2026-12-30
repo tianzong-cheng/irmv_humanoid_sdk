@@ -191,9 +191,8 @@ Reject reasons (frozen set, `REJECT_NONE` for an applied request):
 | `REQUEST_CONFLICT` | the same `request_id` of the same supervisor with a different payload |
 | `EPOCH_MISMATCH` | `expected_epoch` does not equal the watermark, or `proposed_epoch` does not exceed it |
 | `INVALID_TRANSITION` | the operation is not allowed in the current state |
-| `INVALID_COMMAND` | the target payload is invalid for the configured layout or command bounds (unknown or repeated joints, non-finite values, count mismatch, velocity/gain/feed-forward bound, or a configured in-session slew bound) |
+| `INVALID_COMMAND` | the target payload is invalid for the configured layout or command bounds (unknown or repeated joints, non-finite values, count mismatch, position, velocity, gain or feed-forward bound) |
 | `STALE_SOURCE` | the source state the target was computed from is older than the source-state deadline |
-| `DISCONTINUITY` | the first frame, or a jump beyond the configured continuity limits |
 | `RECOVERY_NOT_READY` | the request needs the recovery/healthy window that has not elapsed yet |
 | `FAULT_MISMATCH` | a `RESET` that does not match the latched fault (instance, session, `fault_id`) |
 | `WRITE_FAILED` | the backend refused the torque write implementing the request |
@@ -254,12 +253,12 @@ Stop reasons: `STOP_NONE`, `STOP_REQUESTED`, `COMMAND_TIMEOUT`,
   captured before the stop can never be replayed after it.
 * A stop accepted in a control tick owns that tick: a `TRACKING` request handled
   later in the same tick is answered `INVALID_TRANSITION`, even when it carries
-  exactly the watermark the stop produced and a continuous first frame. The rule
+  exactly the watermark the stop produced and a valid first frame. The rule
   expires with the tick - the next tick authorizes the same frame - and refused
   traffic never triggers it.
 * A `TRACKING` request from the producer that already owns the authorization is
-  an ordinary guarded re-authorization: `expected_epoch`, `proposed_epoch`, the
-  first frame and the continuity bounds decide it, so a component entering a new
+  an ordinary guarded re-authorization: `expected_epoch`, `proposed_epoch` and
+  the first frame decide it, so a component entering a new
   behaviour execution stage moves to a new epoch per the rule above without a
   `DAMPING` stop in between. Producer identity is a component, not a mode. The
   old epoch stops being executable the moment the switch is committed, and a
@@ -280,11 +279,10 @@ The runtime re-checks the selected source at execution time. For a normal
 runtime it samples the newest raw target of exactly that producer, not the
 nested `first_command`, and requires the target to be fresh, to reference a
 state generation the runtime still retains inside
-`runtime.timeouts.source_state_us`, to pass every command bound, and to satisfy
-the ordinary first-frame continuity checks. A missing or expired target, an
-unadoptable sequence or a stale source reference is `STALE_SOURCE`; an invalid
-frame is `INVALID_COMMAND`; a jump beyond the continuity limits is
-`DISCONTINUITY`. A refused entry changes no authorization and the existing
+`runtime.timeouts.source_state_us`, and to pass every command bound.
+A missing or expired target, an unadoptable sequence or a stale source
+reference is `STALE_SOURCE`; an invalid frame is `INVALID_COMMAND`.
+A refused entry changes no authorization and the existing
 `Ready` hold keeps its output.
 
 Only a fully accepted entry commits the producer identity, the new epoch, the
@@ -316,30 +314,9 @@ bound is rejected as `InvalidCommand`; it is never clamped or partially applied.
 The torque the runtime computes for an accepted frame is still limited to
 `torque_limits` before it is sent.
 
-The continuity bounds (`runtime.continuity.{position,velocity,torque}_delta`)
-apply only when a `Tracking` context is authorized: the first frame is compared
-with the measured feedback and with the degraded output it replaces. They are a
-separate entry/reauthorization check, not a continuous slew limit on later
-frames of the same context. `runtime.continuity.enforce` defaults to `true`;
-setting it to `false` skips that entry/reauthorization guard only. Absolute
-command bounds, source freshness and the measured-feedback protections stay in
-force. A deployment may opt into a per-frame limit with
-`runtime.safety.command_slew_limits`: each later frame is then compared with the
-last accepted target of the same authorization over the runtime-clock interval
-since it was accepted. All frames processed in one tick share that committed
-baseline and interval, so several in-budget updates are accepted with the last
-one winning; their changes cannot accumulate. `position_rate` and
-`velocity_rate` bound the target
-changes; `torque_rate` bounds the change of
-`kp*(q_target-q)+kd*(dq_target-dq)+tau_ff` at the same measured feedback, so
-gain-only and combined target/gain changes are included. The last bound is a
-command-induced torque rate, not an actuator or feedback-induced torque bound;
-every written torque remains limited by `torque_limits`. A frame beyond any
-bound is rejected as `InvalidCommand`, does not refresh the command deadline or
-advance the accepted target, and faults the owning session. The section is
-absent unless explicitly configured, and no guessed Real rates are shipped. The
-application's `target_velocity_limits` also bound initialization trajectories,
-and they are the same runtime command rejection threshold described above.
+The same absolute bounds apply to first and subsequent frames. Producers
+must plan smooth transitions themselves. The application also uses
+`target_velocity_limits` when planning initialization trajectories.
 
 ## Timeouts and fallbacks
 
@@ -505,7 +482,7 @@ initialization to `Ready` and a new press of `start_external`, which starts a ne
 selection and a new epoch. A loss of the supervisor lease, an explicit stop or
 a fault follows the same rule against automatic takeover.
 
-The runtime remains authoritative for every limit, continuity check, source
+The runtime remains authoritative for every limit, source
 state, watchdog and fault rule. The application's pre-checks only reject a
 reference it already knows the runtime would refuse; they never authorize a
 frame the runtime would not accept.
@@ -519,7 +496,7 @@ inventory, permit and message-consistency checks. A target whose source-state
 reference is already stale is rejected before the phase is sealed. The staged
 frame reaches the runtime through the protected execution lane and the runtime
 adopts it with the phase's logical stamp; the producer never participates in a
-simulation tick or phase and is never sent one. Limits, continuity, source-state
+simulation tick or phase and is never sent one. Limits, source-state
 and command watchdogs still run in the runtime. No new target in a phase is not
 an error and does not refresh the watchdog; a lost source falls back exactly as
 in Real.

@@ -429,14 +429,6 @@ class ExecutionFsm {
   // and stops Tracking.
   void ExpireSession(TickScope &scope);
 
-  // ---- continuity --------------------------------------------------------
-
-  bool CheckContinuity(TickScope &scope,
-                       const protocol::JointCommand &command) const;
-
-  double ExpectedCurrentTorque(const protocol::FeedbackSnapshot &feedback,
-                               std::size_t index) const;
-
   // ---- per-state implementation, one file per state ----------------------
 
   // boot.cpp
