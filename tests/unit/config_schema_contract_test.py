@@ -239,7 +239,7 @@ def main() -> int:
         if path.is_file():
             robot = load(path)
             for name, motor in robot["actuators"].items():
-                large = "_hip_" in name or "_knee_" in name
+                large = "_hip_" in name or "_knee_" in name or name == "waist_yaw_motor"
                 key = motor["motor_profile"]
                 assert key == ("8520" if large else "6020")
                 effective = {**robot["motor_profiles"][key], **motor}

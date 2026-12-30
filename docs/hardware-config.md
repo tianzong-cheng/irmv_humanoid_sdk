@@ -400,8 +400,8 @@ Set `current_sense_gain` per physical actuator to match the DRV8353 gain in
 V/V. Both supported settings assume a 2 mΩ shunt and a 3.3 V ADC reference.
 Omitting the field preserves the legacy 20 V/V conversion. The shipped
 lower-body and fixed-neck models use 20 V/V for both motor families.
-Hips and knees use the 8520 profile at 2.2 N·m/A. All other motors,
-including the fixed-neck waist, use the 6020 profile at 0.4902 N·m/A.
+Hips, knees and the fixed-neck waist yaw motor use the 8520 profile at
+2.2 N·m/A. All other motors use the 6020 profile at 0.4902 N·m/A.
 
 The pinned RuntimeIo codec assumes 20 V/V. The adapter passes it
 `torque_constant * 20 / current_sense_gain` for encoding and multiplies
