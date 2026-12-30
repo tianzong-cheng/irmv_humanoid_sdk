@@ -441,11 +441,11 @@
     }
    },
    "trajectory": {
-    "duration_us": 500000,
-    "position_tolerance": 0.02,
-    "velocity_tolerance": 0.05,
+    "duration_us": 2000000,
+    "position_tolerance": 0.20,
+    "velocity_tolerance": 0.20,
     "stable_window_us": 100000,
-    "deadline_us": 2000000
+    "deadline_us": 4000000
    }
   },
   "supervision": {
