@@ -20,8 +20,8 @@ const SIN_YAW = Math.sin(CAMERA_YAW);
 const COS_PITCH = Math.cos(CAMERA_PITCH);
 const SIN_PITCH = Math.sin(CAMERA_PITCH);
 
-// Camera basis in world coordinates, matching the original overlay projection.
-const CAMERA_X = [COS_YAW, SIN_YAW, 0];
+// Screen right × screen up points toward the camera (increasing depth).
+const CAMERA_X = [-COS_YAW, -SIN_YAW, 0];
 const CAMERA_Y = [SIN_YAW * SIN_PITCH, -COS_YAW * SIN_PITCH, COS_PITCH];
 const CAMERA_Z = [-SIN_YAW * COS_PITCH, COS_YAW * COS_PITCH, SIN_PITCH];
 
@@ -101,13 +101,16 @@ void main() {
 `;
 }
 
-function Project(point) {
-  const x = point[0] * COS_YAW + point[1] * SIN_YAW;
-  const depth = -point[0] * SIN_YAW + point[1] * COS_YAW;
+function Dot(a, b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+export function Project(point) {
+  // Use the WebGL basis directly. Canvas Y increases downward.
   return {
-    x,
-    y: -(point[2] * COS_PITCH - depth * SIN_PITCH),
-    depth: depth * COS_PITCH + point[2] * SIN_PITCH,
+    x: Dot(point, CAMERA_X),
+    y: -Dot(point, CAMERA_Y),
+    depth: Dot(point, CAMERA_Z),
   };
 }
 

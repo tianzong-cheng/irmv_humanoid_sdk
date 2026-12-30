@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { Project } from '../src/bench_pose_canvas.js';
 import { BenchPoseView } from '../src/bench_pose.js';
 
 import {
@@ -8,6 +9,18 @@ import {
   ComputePose,
   SelectPoseMeasurements,
 } from '../src/bench_pose_model.js';
+
+test('bench camera preserves handedness from above the front-left side', () => {
+  const forward = Project([1, 0, 0]);
+  const left = Project([0, 1, 0]);
+  const up = Project([0, 0, 1]);
+  // The camera is on the positive X, Y and Z side of the robot.
+  assert.ok(forward.depth > 0 && left.depth > 0 && up.depth > 0);
+  assert.ok(up.y < 0);
+  // Canvas Y grows downward. X cross Y must point along positive Z.
+  const area = forward.y * left.x - forward.x * left.y;
+  assert.ok(Math.abs(area - up.depth) < 1e-12);
+});
 
 const URDF = {
   robot_name: 'bench-mini',
