@@ -536,9 +536,7 @@ def child_main(fd, input_fd=None):
                 window.set_pose(newest, message["physics_dt_us"])
                 last = newest["physics_step"]
             window.render()
-            # swap_buffers already paces against the display; this only keeps
-            # a fallback yield so a disabled vsync cannot spin a core.  The
-            # short interval also keeps the 30 ms heartbeat cadence.
+            # Keep polling input between rate-limited draws.
             time.sleep(0.002)
         channel.send(encode("closed", run_id, asset))
         return 0

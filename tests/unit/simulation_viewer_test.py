@@ -8,6 +8,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from simulation.glfw_viewer import (
@@ -18,6 +19,7 @@ from simulation.glfw_viewer import (
     RATE_STALE_US,
     RATE_UNKNOWN,
     ViewerInput,
+    ViewerWindow,
     display_rate,
     rate_suffix,
 )
@@ -30,6 +32,25 @@ from simulation.viewer import (
     encode,
     receive_latest,
 )
+
+
+class RenderTimingTest(unittest.TestCase):
+    def test_render_cap_keeps_input_live_and_skips_missed_frames(self):
+        window = ViewerWindow.__new__(ViewerWindow)
+        window.window = object()
+        window.glfw = Mock()
+        window.glfw.window_should_close.return_value = False
+        window.glfw.get_framebuffer_size.return_value = (800, 600)
+        window.input_stream = Mock()
+        window._draw = Mock()
+        with patch("simulation.glfw_viewer.time.monotonic") as clock:
+            for ms in (0, 16, 33, 34, 200, 201):
+                clock.return_value = ms / 1000
+                self.assertTrue(window.render())
+        self.assertEqual(window._draw.call_count, 3)
+        self.assertEqual(window.glfw.swap_buffers.call_count, 3)
+        self.assertEqual(window.glfw.poll_events.call_count, 6)
+        self.assertGreaterEqual(window.input_stream.poll.call_count, 6)
 
 
 class RecordingChannel:

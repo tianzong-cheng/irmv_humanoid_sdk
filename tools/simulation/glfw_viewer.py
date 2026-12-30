@@ -202,6 +202,8 @@ class ViewerInput:
 class ViewerWindow:
     """A directly-owned GLFW window rendering with MuJoCo's mjv/mjr calls."""
 
+    _next_draw = 0.0
+
     def __init__(
         self,
         model,
@@ -298,6 +300,11 @@ class ViewerWindow:
         glfw.poll_events()
         if glfw.window_should_close(self.window):
             return False
+        # Cap draw starts, not event handling or the input lease heartbeat.
+        now = time.monotonic()
+        if now < self._next_draw:
+            return True
+        self._next_draw = now + 1 / 30
         width, height = glfw.get_framebuffer_size(self.window)
         if width <= 0 or height <= 0:
             glfw.swap_buffers(self.window)
