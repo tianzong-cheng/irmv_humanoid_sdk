@@ -33,6 +33,18 @@ for f in p.golden_frames():
             check=True,
         )
         assert bytes.fromhex(result.stdout) == wire, f.kind
+# Fixed-width packing must not silently pad or truncate a nested identity.
+for key, size in (("runtime_id", 16), ("content_digest", 32)):
+    for invalid in (bytes(size - 1), bytes(size + 1), bytearray(size)):
+        manifest = p.golden_frames()[p.KINDS.index("Manifest")]
+        manifest.payload["message"][key] = invalid
+        try:
+            p.encode(manifest)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError((key, invalid))
+
 for offset, value in [(0, 0), (4, 1), (6, 255)]:
     bad = bytearray(p.encode(p.golden_frames()[0]))
     bad[offset] = value

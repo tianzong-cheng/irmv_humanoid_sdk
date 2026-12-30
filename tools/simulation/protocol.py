@@ -4,6 +4,7 @@ import math
 import struct
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
+from operator import itemgetter
 
 VERSION = 2
 MAX_PACKET_BYTES = 65536
@@ -158,6 +159,28 @@ _HEADER = struct.Struct("<IHH")
 _FRAME_HEAD = struct.Struct("<QIQQQ")
 _ENUM_LIMITS = {"Role": 3, "MessageKind": 5, "Disposition": 2}
 
+# Decode flat records (notably the 18-field MessageIdentity) in one call.
+# Only integer and fixed-byte fields qualify; floats and booleans retain
+# their per-value checks in the general codec.
+_FIXED_FORMAT = {"u32": "I", "u64": "Q", "Id": "16s", "Digest": "32s"}
+_FIXED_FORMAT.update(dict.fromkeys(_ENUM_LIMITS, "I"))
+
+
+def _fixed_layout(fields):
+    names = tuple(key for _, key in fields)
+    packed = struct.Struct("<" + "".join(_FIXED_FORMAT[t] for t, _ in fields))
+    sizes = tuple(
+        (key, 16 if t == "Id" else 32) for t, key in fields if t in ("Id", "Digest")
+    )
+    return packed, names, itemgetter(*names), sizes
+
+
+_FIXED = {
+    name: _fixed_layout(fields)
+    for name, fields in _LAYOUT.items()
+    if len(fields) > 1 and all(t in _FIXED_FORMAT for t, _ in fields)
+}
+
 
 def _enum_paths(name, prefix=()):
     paths = []
@@ -243,6 +266,14 @@ def _pack(t, v):
             return body + (struct.pack("<Q", stamp) if stamp else b"")
         if set(v) != _FIELDS[t]:
             raise ValueError("payload fields")
+        fixed = _FIXED.get(t)
+        if fixed is not None:
+            packed, _, values, sizes = fixed
+            # struct's s format silently pads or truncates invalid identities.
+            for key, size in sizes:
+                if not isinstance(v[key], bytes) or len(v[key]) != size:
+                    raise ValueError("identity size")
+            return packed.pack(*values(v))
         return b"".join([_pack(t2, v[n]) for t2, n in spec])
     if t in ("Id", "Digest"):
         if not isinstance(v, bytes) or len(v) != (16 if t == "Id" else 32):
@@ -352,6 +383,12 @@ def encode(frame: Frame) -> bytes:
 def _unpack(t, payload, pos):
     spec = _LAYOUT.get(t)
     if spec is not None:
+        fixed = _FIXED.get(t)
+        if fixed is not None:
+            packed, names, _, _ = fixed
+            if packed.size > len(payload) - pos:
+                raise ValueError("truncated")
+            return dict(zip(names, packed.unpack_from(payload, pos))), pos + packed.size
         value = {}
         for field, key in spec:
             value[key], pos = _unpack(field, payload, pos)
