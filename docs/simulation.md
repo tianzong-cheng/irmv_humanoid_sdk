@@ -9,6 +9,9 @@ assets. `mujoco_warp` retains the Python coordinator and CUDA physics.
 `mujoco_cpu` runs the local bridge, phase checks, evidence writer and MuJoCo
 physics in `simulation_cpu`. Python still prepares the model, supervises the
 processes and optionally displays poses, but does not issue CPU tick permits.
+The CPU backend caps simulation speed at 1× real time, with or without the
+viewer. If computation falls behind, simulation slows down rather than skipping
+physics steps or accumulating a backlog to replay at high speed.
 
 ### Native CPU launch
 

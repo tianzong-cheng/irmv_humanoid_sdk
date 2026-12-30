@@ -80,6 +80,21 @@ def run(build, directory):
             raise
     assert context["protocol_replay_complete"], context
     assert context["summary"]["measured_feedback_complete"]
+    # The initial pose precedes peer startup. No subsequent physics result
+    # may represent more elapsed time than has passed on the host.
+    origin = None
+    with (exp.directory / "simulation.jsonl").open() as stream:
+        for line in stream:
+            if '"event_feedback"' not in line:
+                continue
+            feedback = json.loads(line)["feedback"]
+            if origin is None:
+                assert feedback["physics_step"] == 0
+                origin = feedback["host_stamp_us"]
+            elapsed = feedback["host_stamp_us"] - origin
+            simulated = feedback["physics_step"] * bootstrap.physics_dt_us
+            assert simulated <= elapsed, (simulated, elapsed)
+    assert origin is not None
     if exp.snapshot:
         shutil.rmtree(exp.snapshot.directory)
 

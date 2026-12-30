@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <exception>
@@ -76,8 +77,11 @@ class NativeWorker {
     return started_;
   }
   void Shutdown() {
-    std::lock_guard lock(mutex_);
-    shutdown_ = true;
+    {
+      std::lock_guard lock(mutex_);
+      shutdown_ = true;
+    }
+    ready_.notify_one();
   }
   Completion Take() {
     notice_.Drain();
@@ -121,6 +125,8 @@ class NativeWorker {
     }
   }
   void Run() {
+    using Clock = std::chrono::steady_clock;
+    std::optional<Clock::time_point> due;
     for (;;) {
       Completion out;
       NativeAction job;
@@ -128,6 +134,17 @@ class NativeWorker {
         std::unique_lock lock(mutex_);
         ready_.wait(lock, [&] { return exit_ || pending_; });
         if (exit_) return;
+        if (pending_->kind == NativeAction::Kind::Step && !shutdown_) {
+          // Pace simulated time, not rendering. Absolute deadlines absorb
+          // wakeup jitter; a late interval never banks time for a burst.
+          const auto period = std::chrono::microseconds(engine_->PhysicsDtUs() *
+                                                        pending_->substeps);
+          const auto now = Clock::now();
+          due = std::max(now, due.value_or(now) + period);
+          if (*due > now)
+            ready_.wait_until(lock, *due, [&] { return exit_ || shutdown_; });
+          if (exit_) return;
+        }
         job = *pending_;
         pending_.reset();
         out.cancelled = shutdown_ && job.kind == NativeAction::Kind::Step;
