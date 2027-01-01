@@ -718,7 +718,9 @@ int RefusalStretches() {
 int WriteFailureIsReported() {
   const std::filesystem::path directory = MakeDirectory();
   Recorder recorder;
+  DrainGate gate(recorder);
   CHECK(StartRecorder(&recorder, directory));
+  CHECK(gate.WaitBefore(1));
   // A directory where the chunk's file has to go: the worker writes and flushes
   // its temporary file, but the rename into place cannot land on a directory.
   // That is the failure a full disk or a permission change produces, and the
@@ -738,8 +740,9 @@ int WriteFailureIsReported() {
       CHECK(Offer(&recorder, &offers, seq));
       ++seq;
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(70));
+    CHECK(gate.Drain());
   }
+  gate.Release();
   CHECK(recorder.Stop());
   CHECK(recorder.recorded() == rows);
   CHECK(recorder.chunks() == 0);

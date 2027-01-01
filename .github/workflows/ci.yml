@@ -127,6 +127,9 @@ jobs:
       - name: Deterministic non-GPU core
         run: ctest --test-dir build -L core --no-tests=error --output-on-failure
 
+      - name: Install the policy package verifier runtime
+        run: python -m pip install onnxruntime==1.22.0
+
       - name: Fake and process integration (serial)
         run: ctest --test-dir build -L integration --no-tests=error --output-on-failure
 
