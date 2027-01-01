@@ -61,8 +61,9 @@ class IrmvDriverPort final : public DriverPort {
       upstream::JointOptions &target = options.joints[index];
       target.bus_index = bus->second;
       target.motor_id = joint.motor_id;
-      target.torque_constant = DriverCurrentScale{joint.current_sense_gain}
-                                   .DriverTorqueConstant(joint.torque_constant);
+      target.torque_constant =
+          DriverCurrentScale{joint.current_sense_gain}.DriverTorqueConstant(
+              joint.torque_constant);
     }
     options.joint_count = hardware.joints.size();
 

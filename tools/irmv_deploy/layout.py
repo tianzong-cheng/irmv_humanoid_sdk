@@ -277,10 +277,16 @@ def copy_config_dir(config_dir: Path, version_dir: Path, source: Path) -> list[s
         model = _read_config(model_path)
         urdf_ref = model.get("urdf_path")
         bundled = source / "deps/irmv-humanoid-v3-description"
-        for relative in ("urdf/irmv_v3.urdf", "irmv_v3.urdf", "irmv_v3_fixed_neck.urdf"):
-            if not isinstance(urdf_ref, str) or (
-                model_path.parent / urdf_ref
-            ).resolve() != (bundled / relative).resolve():
+        for relative in (
+            "urdf/irmv_v3.urdf",
+            "irmv_v3.urdf",
+            "irmv_v3_fixed_neck.urdf",
+        ):
+            if (
+                not isinstance(urdf_ref, str)
+                or (model_path.parent / urdf_ref).resolve()
+                != (bundled / relative).resolve()
+            ):
                 continue
             target = version_dir / "share/irmv/robot_description" / relative
             # The lower-body example also ships with the older ROS layout.

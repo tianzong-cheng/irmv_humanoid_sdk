@@ -1,37 +1,36 @@
 name: CI
 
-# Quoted so that the workflow parses identically under YAML 1.1 and 1.2.
 "on":
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Restricted acceptance (main only)
+        required: true
+        type: choice
+        options: [model, robot, gpu]
 
-# Two configurations of the same commands that are documented in README.md: the
-# Debug build with the full test suite, the format check and the install step,
-# and a sanitizer build of the deterministic core suite. Nothing is skipped
-# silently: the pinned matched CycloneDDS 11.0.1 pair is built during
-# configure (a failed fetch or build fails the step), and the DDS-backed tests
-# are asserted to be registered before they are run.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ inputs.target || 'hosted' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
-  build-and-test:
-    name: Debug build, tests, format check and install
+  format:
+    name: Formatting and workflow lint
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 15
     steps:
-      - name: Check out the repository
-        uses: actions/checkout@v4
-
-      - name: Install the build toolchain
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake git python3 python3-venv
-
-      - name: Set up Node.js for the Web formatter
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: "22"
-
+          node-version: '22'
+      - name: Check workflows
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.9 -color .github/workflows/*.yml
       - name: Check repository formatting
         run: |
           python3 -m venv .tools/format
@@ -39,9 +38,52 @@ jobs:
             -r tools/requirements-format.txt
           .tools/format/bin/pre-commit run --all-files --show-diff-on-failure
 
-      # The pinned dependencies are fetched and built here; a failed fetch, a
-      # failed dependency build or a missing DDS install is a configuration
-      # error of this project and fails this step.
+  studio:
+    name: Studio unit and browser tests
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - uses: ./.github/actions/sdk-setup
+        with:
+          build-dir: build
+          application: 'false'
+      - name: Build the browser fixture reader
+        working-directory: .
+        run: |
+          cmake -S . -B build -DIRMV_BUILD_APPLICATION=OFF
+          cmake --build build --target web_record_query -j2
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: studio-browser-evidence
+          path: |
+            web/test-results
+            web/playwright-report
+
+  build-and-test:
+    name: Debug build, tests and install
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    if: github.event_name != 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/sdk-setup
+        with:
+          build-dir: build
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DIRMV_TEST_SIMULATION_GPU=OFF -DIRMV_TEST_SIMULATION_API=OFF -DIRMV_TEST_SIMULATION_POLICY_ACCEPTANCE=OFF
 
@@ -67,6 +109,9 @@ jobs:
                       device_lease_test real_backend_test maintenance_test \
                       launcher_test hardware_package_test \
                       record_alignment_test fault_recording_test \
+                      application_fsm_test robot_client_test onnx_model_test inference_test \
+                      integration_application_normal integration_application_fault application_flow_test \
+                      policy_package_test recorder_test experiment_web_server_test simulation_lockstep_test \
                       scenario_test; do
             grep -Eq "Test +#[0-9]+: ${test}$" registered-tests.txt
           done
@@ -74,15 +119,16 @@ jobs:
       - name: Assert ordinary Fake CI excludes optional GPU dependencies
         run: |
           ctest --test-dir build -N > registered-tests.txt
-          if grep -Eq 'simulation_mujoco_warp_test|simulation_policy_acceptance_test|mujoco_warp_capability_test|simulation_engine_test' registered-tests.txt; then
+          ctest --test-dir build -N -L gpu | grep -qx 'Total Tests: 0'
+          if grep -Eq 'simulation_observation_test|simulation_mujoco_warp_test|simulation_policy_acceptance_test|mujoco_warp_capability_test|simulation_engine_test' registered-tests.txt; then
             echo "Optional simulation dependency leaked into default CI"; exit 1
           fi
 
       - name: Deterministic non-GPU core
-        run: ctest --test-dir build -L core --output-on-failure
+        run: ctest --test-dir build -L core --no-tests=error --output-on-failure
 
       - name: Fake and process integration (serial)
-        run: ctest --test-dir build -L integration --output-on-failure
+        run: ctest --test-dir build -L integration --no-tests=error --output-on-failure
 
       - name: Install to a staging prefix
         run: cmake --install build --prefix "${RUNNER_TEMP}/irmv-sdk-stage"
@@ -98,25 +144,23 @@ jobs:
             build/CMakeCache.txt
             build/Testing/Temporary/LastTest.log
             build/Testing/Temporary/LastTestsFailed.log
-            build/cyclonedds-build
+            build/integration/**/*.log
 
   runtime-only:
     name: runtime-only build and movable install
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    if: github.event_name != 'workflow_dispatch'
     steps:
-      - name: Check out the repository
-        uses: actions/checkout@v4
-
-      - name: Install the build toolchain
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake git python3
-
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/sdk-setup
+        with:
+          build-dir: build-runtime-only
+          application: 'false'
       - name: Configure without the application or ONNX Runtime
-        run: cmake -S . -B build-runtime-only -DCMAKE_BUILD_TYPE=Debug \
-               -DIRMV_BUILD_APPLICATION=OFF
+        run: |
+          cmake -S . -B build-runtime-only -DCMAKE_BUILD_TYPE=Debug -DIRMV_BUILD_APPLICATION=OFF
+          grep -qx 'IRMV_BUILD_APPLICATION:BOOL=OFF' build-runtime-only/CMakeCache.txt
 
       - name: Build every runtime-only test target
         run: cmake --build build-runtime-only -j2
@@ -133,22 +177,27 @@ jobs:
         run: |
           ctest --test-dir build-runtime-only -R \
             '^(hardware_config|device_lease|real_backend|maintenance|runtime_cli|real_backend_contract|launcher)_test$' \
-            --output-on-failure
+            --no-tests=error --output-on-failure
+
+      - name: Relocate runtime without the application
+        run: |
+          cmake --install build-runtime-only --prefix "$RUNNER_TEMP/stage"
+          cd "$RUNNER_TEMP"
+          mv stage runtime
+          test ! -e runtime/bin/application
+          test -z "$(find runtime -name 'libonnxruntime*' -print -quit)"
+          env -u LD_LIBRARY_PATH runtime/bin/robot_runtime --build-manifest
 
   sanitizers:
     name: address+undefined sanitizers on the core suite
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    if: github.event_name != 'workflow_dispatch'
     steps:
-      - name: Check out the repository
-        uses: actions/checkout@v4
-
-      - name: Install the build toolchain
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake git python3
-
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/sdk-setup
+        with:
+          build-dir: build-sanitize
       - name: Configure with the sanitizers
         run: |
           cmake -S . -B build-sanitize -DCMAKE_BUILD_TYPE=Debug \
@@ -169,12 +218,12 @@ jobs:
                       command_gate_test execution_fsm_test logger_test \
                       channel_test config_schema_contract_test \
                       hardware_config_test device_lease_test real_backend_test \
-                      maintenance_test; do
+                      maintenance_test application_fsm_test inference_test recorder_test; do
             grep -Eq "Test +#[0-9]+: ${test}$" core-tests.txt
           done
 
       - name: Test the core suite under the sanitizers
-        run: ctest --test-dir build-sanitize -L core --output-on-failure
+        run: ctest --test-dir build-sanitize -L core --no-tests=error --output-on-failure
 
       - name: Keep the evidence of a failure
         if: failure()
@@ -183,24 +232,125 @@ jobs:
           name: sanitizer-evidence
           if-no-files-found: ignore
           path: |
+            core-tests.txt
             build-sanitize/CMakeCache.txt
             build-sanitize/Testing/Temporary/LastTest.log
             build-sanitize/Testing/Temporary/LastTestsFailed.log
 
+  sim-release:
+    name: Sim release, CPU, API and Studio package
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/sdk-setup
+        with: {build-dir: build/sim}
+      - name: Build the simulation release
+        run: |
+          python -m pip install -r tools/simulation/requirements.txt
+          cmake --preset sim -DIRMV_SIMULATION_PYTHON="$(command -v python)" -DIRMV_TEST_SIMULATION_API=ON
+          cmake --build --preset sim -j2
+      - name: Require each CPU, API and Studio package check
+        run: |
+          for test in simulation_cpu_engine_test simulation_native_record_test \
+                      native_coordinator_test simulation_engine_test experiment_web_package_test; do
+            ctest --test-dir build/sim --no-tests=error -R "^${test}$" --output-on-failure
+          done
+      - name: Run from a relocated prefix with bundled libraries
+        run: |
+          cmake --install build/sim --prefix "$RUNNER_TEMP/stage"
+          cd "$RUNNER_TEMP"
+          mv stage sim
+          unset LD_LIBRARY_PATH PYTHONPATH PYTHONHOME
+          for entry in irmv sim_launch.py prepare_simulation_asset.py simulation_normalize \
+                       simulation_cpu robot_runtime application irmv_experiment_web web_record_query; do
+            test -x "sim/bin/$entry"
+          done
+          test -s sim/share/irmv/experiment-web/web/index.html
+          sim/bin/irmv --help
+          sim/bin/irmv-sdk --help
+          sim/bin/robot_runtime --build-manifest > runtime.json
+          sim/bin/application --build-manifest > application.json
+          cmp runtime.json application.json
+          check_libs() {
+            local binary=$1
+            shift
+            ldd "sim/bin/$binary" > "$binary.ldd"
+            if grep -F 'not found' "$binary.ldd"; then exit 1; fi
+            for lib in "$@"; do
+              path=$(awk -v name="lib$lib.so" '$1 == name || index($1, name ".") == 1 {print $3}' "$binary.ldd")
+              [[ $(realpath -e "$path") == "$PWD/sim/lib/lib$lib.so"* ]]
+            done
+          }
+          check_libs simulation_cpu mujoco
+          check_libs robot_runtime ddsc ddscxx
+          check_libs application ddsc ddscxx onnxruntime
+
+  sim-model:
+    name: Fixed-neck CPU acceptance
+    environment: model
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.target == 'model'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require description access and a pinned gitlink
+        id: model
+        env:
+          DEPLOY_KEY: ${{ secrets.IRMV_DESCRIPTION_DEPLOY_KEY }}
+        run: |
+          : "${DEPLOY_KEY:?IRMV_DESCRIPTION_DEPLOY_KEY is required}"
+          revision=$(git ls-tree HEAD -- deps/irmv-humanoid-v3-description | awk '$1 == "160000" && $2 == "commit" {print $3}')
+          echo "revision=${revision:?Missing description gitlink}" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/sdk-setup
+        with: {build-dir: build/sim}
+      - name: Build before fetching private assets
+        run: |
+          python -m pip install -r tools/simulation/requirements.txt
+          cmake --preset sim -DIRMV_SIMULATION_PYTHON="$(command -v python)" -DIRMV_TEST_SIMULATION_API=ON
+          cmake --build --preset sim -j2 --target simulation_cpu simulation_normalize robot_runtime application
+      - uses: actions/checkout@v4
+        with:
+          repository: tianzong-cheng/irmv-humanoid-v3-description
+          path: deps/irmv-humanoid-v3-description
+          ref: ${{ steps.model.outputs.revision }}
+          ssh-key: ${{ secrets.IRMV_DESCRIPTION_DEPLOY_KEY }}
+          persist-credentials: false
+      - name: Verify the revision and run fixed-neck acceptance without publishing model logs
+        run: |
+          test "$(git -C deps/irmv-humanoid-v3-description rev-parse HEAD)" = "${{ steps.model.outputs.revision }}"
+          ctest --test-dir build/sim --no-tests=error -R '^simulation_cpu_test$'
+
   real-dependencies:
     name: real backend with pinned dependencies
-    # Requires a runner with the Codeup deploy key and the vendor hardware
-    # library; absent credentials mean the gate is reported as not verified,
-    # never as a green real build.
-    if: vars.IRMV_REAL_CI == 'on'
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      inputs.target == 'robot' && vars.IRMV_REAL_CI == 'on'
+    environment: robot
     runs-on: self-hosted
     timeout-minutes: 120
     steps:
-      - name: Check out the repository and its pinned dependencies
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          submodules: recursive
-          ssh-key: ${{ secrets.IRMV_CODUP_DEPLOY_KEY }}
+          persist-credentials: false
+
+      - name: Check out only the pinned Codeup hardware modules
+        env:
+          CODEUP_KEY: ${{ secrets.IRMV_CODUP_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          key="$(mktemp)"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "${CODEUP_KEY:?missing Codeup deploy key}" > "$key"
+          unset CODEUP_KEY
+          export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -i '$key'"
+          git submodule sync -- deps/irmv_control deps/yis_imu_driver
+          git submodule update --init --checkout -- deps/irmv_control deps/yis_imu_driver
 
       - name: Verify dependency pins and vendor digest
         run: python3 tools/verify_hardware_dependencies.py .
@@ -271,7 +421,7 @@ jobs:
           test -f "$prefix/lib/libcontrolcanfd.so"
           unit="$prefix/lib/systemd/system/irmv-sdk.service"
           test -f "$unit"
-          grep -q '^ExecStart=/opt/irmv/bin/irmv-sdk --config /opt/irmv/etc/irmv/run.json --stop-all$' "$unit"
+          grep -Fxq 'ExecStart=/opt/irmv/bin/irmv-sdk --config /opt/irmv/etc/irmv/run.json --stop-all --require-network-namespace /run/netns/irmv-dds' "$unit"
           if grep -qF -- "$stage" "$unit"; then
             echo "the installed unit leaked the DESTDIR staging path"; exit 1
           fi
@@ -282,16 +432,7 @@ jobs:
           env -u PYTHONPATH -u PYTHONHOME "$prefix/bin/application" \
             --build-manifest > "$RUNNER_TEMP/destdir-application.json"
           cmp "$RUNNER_TEMP/destdir-runtime.json" "$RUNNER_TEMP/destdir-application.json"
-          python3 - "$RUNNER_TEMP/destdir-runtime.json" <<'PY'
-          import json
-          import sys
-
-          manifest = json.loads(open(sys.argv[1], encoding="utf-8").read())
-          assert manifest["schema"] == "irmv-build-manifest/2", manifest.get("schema")
-          assert manifest["source_dirty"] == "FALSE", manifest.get("source_dirty")
-          assert manifest["hardware"]["backend"] == "real"
-          print("the DESTDIR-staged release tree runs and names its inputs")
-          PY
+          env -u PYTHONPATH -u PYTHONHOME python3 tests/integration/robot_release_manifest.py "$prefix" "$PWD"
 
       # The unit is rendered during `cmake --install`, so it must name the
       # prefix this staging step selected, not the configure-time default. The
@@ -345,289 +486,39 @@ jobs:
           grep -q -- '--locomotion-source' "$stage/launcher-component-help.txt"
           grep -q -- '--stop-all' "$stage/launcher-component-help.txt"
 
-      # The manifest is the release identity. It is read through the installed
-      # entry points (never by parsing source or build files) and compared with
-      # the checkout, the pins and the vendor library that was actually
-      # installed.
       - name: Verify the installed release manifest
-        run: |
-          set -euo pipefail
-          python3 - "$IRMV_ROBOT_PREFIX" "$PWD" <<'PY'
-          import hashlib
-          import json
-          import subprocess
-          import sys
-          from pathlib import Path
+        run: python3 tests/integration/robot_release_manifest.py "$IRMV_ROBOT_PREFIX" "$PWD"
 
-          prefix = Path(sys.argv[1]).resolve()
-          source = Path(sys.argv[2]).resolve()
-
-          def field(document, path):
-              value = document
-              for part in path.split("."):
-                  if not isinstance(value, dict) or part not in value:
-                      raise SystemExit(f"manifest has no {path}")
-                  value = value[part]
-              return value
-
-          def manifest(binary):
-              completed = subprocess.run(
-                  [str(prefix / "bin" / binary), "--build-manifest"],
-                  capture_output=True,
-                  text=True,
-                  timeout=30,
-                  cwd=str(prefix),
-              )
-              if completed.returncode != 0:
-                  raise SystemExit(
-                      f"{binary} --build-manifest exited {completed.returncode}:\n"
-                      + completed.stdout
-                      + completed.stderr
-                  )
-              if not completed.stdout.endswith("\n") or completed.stdout.count("\n") != 1:
-                  raise SystemExit(f"{binary} --build-manifest is not one JSON line")
-              return json.loads(completed.stdout)
-
-          runtime = manifest("robot_runtime")
-          application = manifest("application")
-          failures = []
-          if runtime != application:
-              failures.append("the runtime and application manifests disagree")
-
-          head = subprocess.check_output(
-              ["git", "-C", str(source), "rev-parse", "HEAD"], text=True
-          ).strip()
-
-          def cache(name):
-              for line in (source / "build/robot/CMakeCache.txt").read_text().splitlines():
-                  if line.startswith(name + ":"):
-                      return line.split("=", 1)[1]
-              raise SystemExit(f"the build cache has no {name}")
-
-          pins_path = Path(cache("IRMV_PINS_FILE"))
-          pins = json.loads(pins_path.read_text(encoding="utf-8"))
-
-          onnx_version = cache("IRMV_ONNXRUNTIME_VERSION")
-          onnx_sha256 = cache("IRMV_ONNXRUNTIME_SHA256")
-          expected = {
-              "schema": "irmv-build-manifest/2",
-              "sdk_git_sha": head,
-              "source_dirty": "FALSE",
-              "clean_gate": "required",
-              "build_type": "Release",
-              "flags.real_backend": True,
-              "flags.application": True,
-              "flags.maintenance": True,
-              "flags.sanitize": "unknown",
-              "cyclonedds.version": "11.0.1",
-              "onnxruntime.used": True,
-              "onnxruntime.version": onnx_version,
-              "onnxruntime.sha256": onnx_sha256,
-              "hardware.backend": "real",
-              "hardware.pins_file": str(cache("IRMV_PINS_FILE")),
-              "hardware.pins_sha256": hashlib.sha256(
-                  pins_path.read_bytes()
-              ).hexdigest(),
-              "hardware.irmv_control.commit": pins["irmv_control"]["commit"],
-              "hardware.yis_imu_driver.commit": pins["yis_imu_driver"]["commit"],
-              "hardware.vendor_library.sha256": pins["vendor_library"]["sha256"],
-              "hardware.vendor_library.elf_machine": pins["vendor_library"][
-                  "elf_machine"
-              ],
-          }
-          for path, wanted in expected.items():
-              actual = field(runtime, path)
-              if actual != wanted:
-                  failures.append(f"{path}: {actual!r} != {wanted!r}")
-
-          for path in (
-              "compiler",
-              "cyclonedds.c",
-              "cyclonedds.cxx",
-              "nlohmann_json",
-              "hardware.irmv_control.path",
-              "hardware.yis_imu_driver.path",
-              "hardware.vendor_library.path",
-          ):
-              value = field(runtime, path)
-              if not isinstance(value, str) or not value or value == "unknown":
-                  failures.append(f"{path}: unusable value {value!r}")
-
-          # Absolute checkout paths are build-input facts, not constants: assert
-          # their shape and that they are inside this checkout.
-          for path in (
-              "hardware.irmv_control.path",
-              "hardware.yis_imu_driver.path",
-              "hardware.vendor_library.path",
-          ):
-              value = Path(field(runtime, path))
-              if not value.is_absolute() or not value.is_relative_to(source):
-                  failures.append(f"{path}: {value} is not inside the checkout")
-          vendor_manifest_path = field(runtime, "hardware.vendor_library.path")
-          if not vendor_manifest_path.endswith(
-              "ThirdParty/controlcanfd/libs/libcontrolcanfd.so"
-          ):
-              failures.append(
-                  "hardware.vendor_library.path does not name the pinned vendor library"
-              )
-
-          # The installed binary must carry the same commit it reports.
-          binary = (prefix / "bin/robot_runtime").read_bytes()
-          if f'"sdk_git_sha":"{head}"'.encode() not in binary:
-              failures.append("the installed runtime does not embed the reported commit")
-
-          vendor = prefix / cache("CMAKE_INSTALL_LIBDIR") / "libcontrolcanfd.so"
-          if not vendor.is_file():
-              failures.append("the installed vendor library is missing")
-          else:
-              digest = hashlib.sha256(vendor.read_bytes()).hexdigest()
-              if digest != pins["vendor_library"]["sha256"]:
-                  failures.append(
-                      f"installed vendor SHA-256 {digest} != pin "
-                      f"{pins['vendor_library']['sha256']}"
-                  )
-              if digest != field(runtime, "hardware.vendor_library.sha256"):
-                  failures.append(
-                      "the installed vendor SHA-256 differs from the manifest"
-                  )
-
-          if failures:
-              raise SystemExit(
-                  "release manifest check failed:\n  " + "\n  ".join(failures)
-              )
-          print(
-              "release manifest matches the checkout, the pins and the installed "
-              "vendor library"
-          )
-          PY
-
-      # Every illegal invocation below is rejected before a device, a DDS entity
-      # or a log directory exists. The installed Fake deployment is then started
-      # for real, stopped through the documented signal, and required to report
-      # its ordered shutdown. Nothing is armed.
       - name: Smoke the installed release binaries without a device
-        run: |
-          set -euo pipefail
-          prefix="$IRMV_ROBOT_PREFIX"
-          work="$(mktemp -d)"
-          trap 'rm -rf "$work"' EXIT
-
-          set +e
-          "$prefix/bin/robot_runtime" > "$work/runtime-usage.txt" 2>&1
-          runtime_usage=$?
-          set -e
-          test "$runtime_usage" -eq 2
-          grep -q 'usage: robot_runtime' "$work/runtime-usage.txt"
-
-          set +e
-          "$prefix/bin/robot_runtime" \
-            --config "$prefix/etc/irmv/missing-run.json" \
-            > "$work/runtime-config-error.txt" 2>&1
-          runtime_error=$?
-          set -e
-          test "$runtime_error" -eq 1
-          grep -q 'configuration error' "$work/runtime-config-error.txt"
-
-          # Usage validation is a real exit code, not a swallowed failure.
-          set +e
-          "$prefix/bin/irmv_maintenance" > "$work/maintenance-usage.txt" 2>&1
-          maintenance_usage=$?
-          set -e
-          test "$maintenance_usage" -eq 2
-          grep -q 'usage: irmv_maintenance' "$work/maintenance-usage.txt"
-          grep -q -- '--isolated-bench' "$work/maintenance-usage.txt"
-
-          # The ordinary launcher answers from outside the source and build tree
-          # with no PYTHONPATH, so its console module and forwarded options are
-          # part of the installed component.
-          (
-            cd "$work"
-            env -u PYTHONPATH -u PYTHONHOME "$prefix/bin/irmv-sdk" --help \
-              > launcher-help.txt
-          )
-          grep -q -- '--locomotion-source' "$work/launcher-help.txt"
-          grep -q -- '--stop-all' "$work/launcher-help.txt"
-
-          python3 - "$prefix" "$work" <<'PY'
-          import os
-          import signal
-          import subprocess
-          import sys
-          import tempfile
-          import time
-          from pathlib import Path
-
-          prefix = Path(sys.argv[1]).resolve()
-          work = Path(sys.argv[2]).resolve()
-          environment = dict(os.environ)
-          environment.pop("PYTHONPATH", None)
-          environment.pop("PYTHONHOME", None)
-          with tempfile.TemporaryDirectory(dir=work) as run:
-              log = Path(run) / "runtime.log"
-              with log.open("w", encoding="utf-8") as stream:
-                  process = subprocess.Popen(
-                      [
-                          str(prefix / "bin/robot_runtime"),
-                          "--config",
-                          str(prefix / "etc/irmv/fake/run.json"),
-                          "--domain",
-                          "97",
-                      ],
-                      cwd=run,
-                      env=environment,
-                      stdin=subprocess.DEVNULL,
-                      stdout=stream,
-                      stderr=subprocess.STDOUT,
-                  )
-              deadline = time.monotonic() + 30
-              booted = False
-              while time.monotonic() < deadline:
-                  output = log.read_text(encoding="utf-8", errors="replace")
-                  if "BootCompleted" in output and 'from="Boot"' in output:
-                      booted = True
-                      break
-                  if process.poll() is not None:
-                      break
-                  time.sleep(0.1)
-              try:
-                  if not booted:
-                      raise SystemExit(
-                          "the installed Fake runtime did not boot:\n"
-                          + log.read_text(encoding="utf-8", errors="replace")[-4000:]
-                      )
-                  process.send_signal(signal.SIGTERM)
-                  process.wait(timeout=30)
-              finally:
-                  if process.poll() is None:
-                      process.kill()
-                      process.wait()
-              output = log.read_text(encoding="utf-8", errors="replace")
-              if process.returncode != 0:
-                  raise SystemExit(
-                      f"the installed Fake runtime exited {process.returncode}:\n"
-                      + output[-4000:]
-                  )
-              if "clean shutdown" not in output:
-                  raise SystemExit(
-                      "the installed Fake runtime did not report a clean shutdown:\n"
-                      + output[-4000:]
-                  )
-              print("the installed Fake deployment started and stopped cleanly")
-          PY
+        run: python3 tests/integration/robot_release_smoke.py "$IRMV_ROBOT_PREFIX"
 
   simulation-gpu:
     name: Explicit MuJoCo Warp GPU and policy acceptance
-    if: vars.IRMV_SIMULATION_GPU_CI == 'on'
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      inputs.target == 'gpu' && vars.IRMV_SIMULATION_GPU_CI == 'on'
+    environment: gpu
     runs-on: [self-hosted, gpu]
     timeout-minutes: 45
+    env:
+      # Site-provided scheduler check must verify the runner's assigned device.
+      GPU_RESERVATION_CHECK: ${{ vars.IRMV_GPU_RESERVATION_CHECK }}
     steps:
+      - name: Require an active reservation for this runner's assigned GPU
+        run: '"${GPU_RESERVATION_CHECK:?missing runner reservation check}"'
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Configure explicit prepared assets and isolated pinned Python
         env:
           SIM_PYTHON: ${{ vars.IRMV_SIMULATION_PYTHON }}
           SIM_CONFIG: ${{ vars.IRMV_SIMULATION_TEST_CONFIG }}
           SIM_SPEC: ${{ vars.IRMV_SIMULATION_ACCEPTANCE_MANIFEST }}
         run: |
+          set -euo pipefail
+          test -x "${SIM_PYTHON:?missing simulation interpreter}"
+          test -f "${SIM_CONFIG:?missing prepared simulation config}"
+          test -f "${SIM_SPEC:?missing acceptance manifest}"
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug \
             -DIRMV_TEST_SIMULATION_GPU=ON -DIRMV_TEST_SIMULATION_POLICY_ACCEPTANCE=ON \
             -DIRMV_SIMULATION_PYTHON="$SIM_PYTHON" \
@@ -635,4 +526,7 @@ jobs:
             -DIRMV_SIMULATION_ACCEPTANCE_MANIFEST="$SIM_SPEC"
           cmake --build build -j2
       - name: GPU checks (no skipped-success or parallel DDS)
-        run: WARP_CACHE_PATH="$PWD/build/warp-cache" ctest --test-dir build -L gpu --output-on-failure
+        run: |
+          set -euo pipefail
+          "$GPU_RESERVATION_CHECK"
+          WARP_CACHE_PATH="$PWD/build/warp-cache" ctest --test-dir build -L gpu --no-tests=error --output-on-failure

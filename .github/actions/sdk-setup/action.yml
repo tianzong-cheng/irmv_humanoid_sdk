@@ -1,0 +1,29 @@
+name: SDK build environment
+description: Prepare the hosted Ubuntu toolchain and reuse pinned dependency prefixes
+inputs:
+  build-dir:
+    description: CMake binary directory
+    required: true
+  application:
+    description: Install Python model fixture dependencies
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+        cache: pip
+        cache-dependency-path: |
+          .github/actions/sdk-setup/action.yml
+          tools/simulation/requirements.txt
+    - if: inputs.application == 'true'
+      shell: bash
+      run: python -m pip install numpy==2.4.4 onnx==1.21.0
+    # CMake validates both prefix manifests against cmake/Dependencies.cmake.
+    - uses: actions/cache@v5
+      with:
+        path: |
+          ${{ inputs.build-dir }}/cyclonedds-prefix
+          ${{ inputs.build-dir }}/onnxruntime-prefix
+        key: ubuntu-24.04-${{ runner.arch }}-${{ inputs.build-dir }}-${{ hashFiles('cmake/Dependencies.cmake') }}

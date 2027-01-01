@@ -517,7 +517,9 @@ def test_fault_latch_keeps_running(workspace):
                 "overspeed fault", runtime, "the runtime did not stay in Fault"
             ),
         )
-        check_fault_shutdown(workspace, runtime, indexes, "zero torque accepted by host")
+        check_fault_shutdown(
+            workspace, runtime, indexes, "zero torque accepted by host"
+        )
 
 
 def test_write_failure_keeps_running(workspace):

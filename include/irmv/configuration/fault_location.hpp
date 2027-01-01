@@ -45,7 +45,8 @@ inline FaultLocation ResolveFaultLocation(
     FaultCoordinate coordinate = FaultCoordinate::Axis) {
   FaultLocation result;
   auto motor = [&](std::size_t slot) -> const HardwareJointConfig * {
-    if (!config.hardware || slot >= config.hardware->joints.size()) return nullptr;
+    if (!config.hardware || slot >= config.hardware->joints.size())
+      return nullptr;
     return &config.hardware->joints[slot];
   };
   auto pair = [&](const ParallelBindingConfig &binding) {
@@ -62,11 +63,13 @@ inline FaultLocation ResolveFaultLocation(
   if (index >= config.joint_count()) return result;
   result.joint = config.joint_names[index].c_str();
   if (config.simulation && index < config.simulation->joint_mapping.size()) {
-    result.sim_actuator = config.simulation->joint_mapping[index].actuator.c_str();
+    result.sim_actuator =
+        config.simulation->joint_mapping[index].actuator.c_str();
   }
   for (const auto &binding : config.parallel_bindings) {
     if (binding.control_space != ParallelControlSpace::LogicalJoint ||
-        (binding.active_slots[0] != index && binding.active_slots[1] != index)) {
+        (binding.active_slots[0] != index &&
+         binding.active_slots[1] != index)) {
       continue;
     }
     if (coordinate == FaultCoordinate::Axis) {

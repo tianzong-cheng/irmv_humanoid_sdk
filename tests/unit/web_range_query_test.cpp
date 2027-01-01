@@ -454,7 +454,8 @@ int main(int /*argc*/, char ** /*argv*/) {
 
   const auto partial_id = RunIdByName(catalog, partial_run.filename().string());
   const Json measured = {"runtime/left_hip/measured_q",
-                         "runtime/right_hip/measured_q", "runtime//feedback_valid"};
+                         "runtime/right_hip/measured_q",
+                         "runtime//feedback_valid"};
   Json live = Call(&query, {{"op", "range"},
                             {"run_id", partial_id},
                             {"signal_ids", measured},

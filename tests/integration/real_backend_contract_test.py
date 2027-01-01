@@ -200,7 +200,9 @@ def check_fault_supervision(source, workspace, helper, application, config):
             launcher.stdin.flush()
             check(
                 wait_until(
-                    lambda: "behavior=Standby runtime=ZeroTorque" in terminal.read_text(),
+                    lambda: (
+                        "behavior=Standby runtime=ZeroTorque" in terminal.read_text()
+                    ),
                     5,
                 ),
                 "Reset failed to complete Boot\n" + terminal.read_text(),
@@ -282,8 +284,11 @@ def main() -> int:
                             address = f"motor={joint} bus={bus} motor_id={motor}"
                             check(
                                 any(
-                                    line.startswith("robot_runtime: warning DriverError")
-                                    and address in line and "error_code=2147483648" in line
+                                    line.startswith(
+                                        "robot_runtime: warning DriverError"
+                                    )
+                                    and address in line
+                                    and "error_code=2147483648" in line
                                     for line in output.splitlines()
                                 ),
                                 f"missing driver warning for {address}\n" + output,
@@ -320,8 +325,11 @@ def main() -> int:
                             address = f"motor={joint} bus={bus} motor_id={motor}"
                             check(
                                 any(
-                                    line.startswith("robot_runtime: warning DriverError")
-                                    and address in line and "error_code=2147483648" in line
+                                    line.startswith(
+                                        "robot_runtime: warning DriverError"
+                                    )
+                                    and address in line
+                                    and "error_code=2147483648" in line
                                     for line in output.splitlines()
                                 ),
                                 f"missing driver warning for {address}\n" + output,
@@ -476,7 +484,8 @@ def main() -> int:
                     )
                     check(
                         runtime.wait_for("startup fault: " + fault, timeout=2),
-                        f"{script}: missing supervised fault status\n" + runtime.output(),
+                        f"{script}: missing supervised fault status\n"
+                        + runtime.output(),
                     )
                     if script in ("position", "overspeed"):
                         output = runtime.output()
@@ -487,26 +496,31 @@ def main() -> int:
                             check(
                                 any(
                                     line.startswith("robot_runtime: fault ")
-                                    and fault in line and address in line
+                                    and fault in line
+                                    and address in line
                                     for line in output.splitlines()
                                 ),
-                                f"{script}: missing terminal address {address}\n" + output,
+                                f"{script}: missing terminal address {address}\n"
+                                + output,
                             )
                             check(
                                 any(
-                                    fault in line and 'condition="' in line
+                                    fault in line
+                                    and 'condition="' in line
                                     and log_field(line, "motor") == joint
                                     and log_field(line, "bus") == bus
                                     and log_field(line, "motor_id") == motor
                                     for line in output.splitlines()
                                 ),
-                                f"{script}: missing structured motor details\n" + output,
+                                f"{script}: missing structured motor details\n"
+                                + output,
                             )
                         if script == "position":
                             check(
                                 any(
                                     "startup fault: JointPositionExceeded" in line
-                                    and "joint=test_left motor=test_left bus=can0 motor_id=1" in line
+                                    and "joint=test_left motor=test_left bus=can0 motor_id=1"
+                                    in line
                                     for line in output.splitlines()
                                 ),
                                 "position: missing startup motor\n" + output,

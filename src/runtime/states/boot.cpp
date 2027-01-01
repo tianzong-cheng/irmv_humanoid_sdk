@@ -94,7 +94,8 @@ hardware::TorqueOutput ExecutionFsm::StepBoot(TickScope &scope) {
   }
   output_action_ = protocol::OutputAction::ZeroTorque;
   // Activation starts a fresh, bounded self-check under zero-torque writes.
-  const bool passive = config_.backend == "real" && scope.backend->ReceiveOnly();
+  const bool passive =
+      config_.backend == "real" && scope.backend->ReceiveOnly();
   if (!passive &&
       scope.now_us - self_check_start_us_ > config_.boot.deadline_us) {
     const protocol::FaultReport report = MakeFaultReport(
