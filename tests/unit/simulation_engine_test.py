@@ -62,6 +62,7 @@ class ValidationTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     engine.apply_torque(torque)
             engine.apply_torque([0.01])
+            self.assertFalse(engine._ctrl_host.pinned)
             self.assertAlmostEqual(
                 float(engine._data.ctrl.numpy()[0, 0]), 0.01, places=8
             )

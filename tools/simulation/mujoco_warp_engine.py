@@ -366,7 +366,7 @@ class MujocoWarpEngine:
             np.zeros(shape, dtype=np.float32),
             dtype=self._wp.float32,
             device="cpu",
-            pinned=True,
+            pinned=self._device.is_cuda,
         )
         self._ctrl_host = host
         self._ctrl_scratch = np.zeros(shape, dtype=np.float32)

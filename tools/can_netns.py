@@ -198,6 +198,8 @@ def transfer(expected, release):
 
 
 # linux/can/error.h. Error notifications are driver dependent.
+# Linux UAPI <linux/can/raw.h>; Python 3.12 omits this socket option.
+CAN_RAW_ERR_FILTER = 2
 CAN_ERR_ACK = 0x20
 CAN_ERR_BUSOFF = 0x40
 
@@ -208,7 +210,7 @@ def observe_errors(seconds):
     with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as listener:
         listener.setsockopt(socket.SOL_CAN_RAW, socket.CAN_RAW_FILTER, b"")
         listener.setsockopt(
-            socket.SOL_CAN_RAW, socket.CAN_RAW_ERR_FILTER, CAN_ERR_ACK | CAN_ERR_BUSOFF
+            socket.SOL_CAN_RAW, CAN_RAW_ERR_FILTER, CAN_ERR_ACK | CAN_ERR_BUSOFF
         )
         listener.bind(("",))
         deadline = time.monotonic() + seconds

@@ -360,8 +360,8 @@ jobs:
           cmake -S . -B build-real -DCMAKE_BUILD_TYPE=Debug \
             -DIRMV_ENABLE_REAL_BACKEND=ON \
             -DIRMV_BUILD_MAINTENANCE=ON \
-            -DIRMV_IRMV_CONTROL_SOURCE_DIR=$PWD/deps/irmv_control \
-            -DIRMV_YIS_IMU_SOURCE_DIR=$PWD/deps/yis_imu_driver
+            -DIRMV_IRMV_CONTROL_SOURCE_DIR="$PWD/deps/irmv_control" \
+            -DIRMV_YIS_IMU_SOURCE_DIR="$PWD/deps/yis_imu_driver"
 
       - name: Build and test the real path
         run: |
@@ -375,8 +375,8 @@ jobs:
       - name: Configure the robot release preset
         run: |
           cmake --preset robot \
-            -DIRMV_IRMV_CONTROL_SOURCE_DIR=$PWD/deps/irmv_control \
-            -DIRMV_YIS_IMU_SOURCE_DIR=$PWD/deps/yis_imu_driver
+            -DIRMV_IRMV_CONTROL_SOURCE_DIR="$PWD/deps/irmv_control" \
+            -DIRMV_YIS_IMU_SOURCE_DIR="$PWD/deps/yis_imu_driver"
 
       - name: Build the robot release preset
         run: cmake --build --preset robot -j2
